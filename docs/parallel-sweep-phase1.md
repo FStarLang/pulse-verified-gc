@@ -1186,3 +1186,21 @@ On these heaps fix 1 removes little, because `prepass` was already cheap except 
 - Steps 1 and 2 (`run.sh byte|native check N [K]`), with N = 1 (k 1, 4, 64, default), 2 and 4 (default, 64), and 8 (default, 64, 1, 2): every configuration passes, with every collection equal to the sequential sweep, 148 in bytecode and 117 in native. The check control still aborts at the first collection.
 - `make test` and `make test-native`, with the setting off and with `VERGC_PAR_SWEEP_THREADS=4`, on the shipped runtimes and on the test runtime: all pass. On the test runtime, bytecode compares 96 collections (`infix_closures` 54, `no_scan` 22, `make_vect_barrier` 2, `alloc_exact_promotion` 3, and from the tests main added, `gc_explicit` 6 + 6 and `large_alloc_garbage` 3) and native 9 (`gc_explicit` 6, `large_alloc_garbage` 3), all equal.
 - No log of any of these runs contains #38's `verified GC: stock ... must not run` trap.
+
+**Timings after #33.** The same in-runtime measurement as above: the test runtime times both sweeps at every collection, default k, 5 runs per configuration, median of sequential time over parallel time. Bytecode / native. Load average about 2.6; 4 cores, 8 hardware threads.
+
+| Program | Collections | Sequential sweep, µs per collection | 1 thread | 2 | 4 | 8 |
+|---|---|---|---|---|---|---|
+| `infix_closures` | 54 | 7 / 1 | 0.31 / 0.10 | 0.07 / 0.01 | 0.04 / 0.00 | 0.03 / 0.00 |
+| `no_scan` | 22 | 10 / 4 | 0.28 / 0.26 | 0.06 / 0.03 | 0.05 / 0.02 | 0.04 / 0.01 |
+| `make_vect_barrier` | 2 | 87 / 78 | 0.49 / 0.53 | 0.32 / 0.26 | 0.26 / 0.27 | 0.25 / 0.23 |
+| `alloc_exact_promotion` | 3 | 2250 / 2278 | 0.55 / 0.51 | 0.65 / 0.65 | 0.70 / 0.74 | 0.76 / 0.75 |
+| `fasta` (bytecode only) | 31 | 3 | 0.22 | 0.03 | 0.01 | 0.01 |
+| `count_change` | 2 | 276 / 268 | 0.32 / 0.33 | 0.32 / 0.33 | 0.35 / 0.35 | 0.43 / 0.41 |
+| `binarytrees` | 34 | 119 / 117 | 0.32 / 0.33 | 0.28 / 0.28 | 0.26 / 0.27 | 0.26 / 0.24 |
+
+**The parallel sweep does not help on these programs; it is slower on every one, at every thread count.** Without the zeroing, the sequential sweep is one walk along the headers. These heaps have few headers, so it takes from 1 µs (`infix_closures`) to 2.3 ms (`alloc_exact_promotion`), against 0.1 to 2.9 ms before. The parallel sweep adds a whole serial walk of its own in `prepass`, reads each word as 8 bytes in `sweep_segment` (§9), and with 2 threads or more starts threads at each sweep, which costs 25 to 100 µs or more: by itself more than the whole sequential sweep on four of the seven programs. Even `alloc_exact_promotion`, where the walk waits on memory and gains most from more threads, stays at 0.76: `prepass` alone takes about as long as the sequential sweep. These timings still favour the parallel sweep (it runs on the heap just copied back in).
+
+`make bench` on generated heaps agrees. The parallel sweep is faster only on the `mixed` shape at 1M and 4M words, with 4 threads (1.04, 1.06) and 8 threads (1.18, 1.17). Everywhere else it is slower: 0.62 to 0.92 on `all free` and `all live` at those sizes, 0.10 to 0.30 on `front-packed`, and below 0.53 at 64K words and less.
+
+The earlier plan to move `merge`'s serial zeroing to the threads (fix 3) is moot: there is no zeroing left to move.
