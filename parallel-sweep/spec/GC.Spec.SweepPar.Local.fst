@@ -75,22 +75,6 @@ let makeWhite_agree (h1 h2: heap) (lo hi: nat) (x: obj_addr)
     write_agree h1 h2 lo hi (hd_address x)
       (colorHeader (read_word h1 (hd_address x)) GC.Lib.Header.White)
 
-let rec zero_fields_agree (h1 h2: heap) (lo hi: nat) (addr: U64.t) (n: nat)
-  : Lemma (requires agree h1 h2 lo hi)
-          (ensures agree (zero_fields_x h1 addr n) (zero_fields_x h2 addr n) lo hi)
-          (decreases n)
-  = if n = 0 then ()
-    else if U64.v addr + 8 > heap_size then ()
-    else if U64.v addr >= heap_size then ()
-    else if U64.v addr % 8 <> 0 then ()
-    else begin
-      write_agree h1 h2 lo hi (addr <: hp_addr) 0UL;
-      if U64.v addr + 8 >= pow2 64 then ()
-      else
-        zero_fields_agree (write_word h1 (addr <: hp_addr) 0UL) (write_word h2 (addr <: hp_addr) 0UL)
-          lo hi (U64.uint_to_t (U64.v addr + 8)) (n - 1)
-    end
-
 /// flush_blue only writes, with values fixed by its arguments: it keeps any
 /// agreement, and returns the same head.
 #push-options "--z3rlimit 40"
@@ -115,12 +99,7 @@ let flush_agree (h1 h2: heap) (lo hi: nat) (fb: U64.t) (rw: nat) (fp: U64.t)
         let g2 = write_word h2 hd hdr in
         if wz >= 1 && U64.v hd + U64.v mword * 2 <= heap_size then begin
           let fa : hp_addr = U64.add hd (U64.mul mword 1UL) in
-          write_agree g1 g2 lo hi fa fp;
-          let zero_start_nat = U64.v fbo + U64.v mword in
-          if wz >= 2 && zero_start_nat < pow2 64 then
-            zero_fields_agree (set_field_x g1 fbo 1UL fp) (set_field_x g2 fbo 1UL fp)
-              lo hi (U64.uint_to_t zero_start_nat) (wz - 1)
-          else ()
+          write_agree g1 g2 lo hi fa fp
         end
         else ()
       end

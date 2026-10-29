@@ -24,7 +24,6 @@ open GC.Spec.Fields
 open GC.Lib.Header
 
 module HeapGraph = GC.Spec.HeapGraph
-module Alloc = GC.Spec.Allocator
 module SpecCoalesce = GC.Spec.Coalesce
 module CC = GC.Spec.Coalesce.Correct
 module Defs = GC.Spec.SweepCoalesce.Defs
@@ -56,18 +55,6 @@ let set_field_x (g: heap) (obj: obj_addr) (i: U64.t{U64.v i >= 1}) (v: U64.t)
   = let field_addr = U64.add (hd_address obj) (U64.mul mword i) in
     write_word g field_addr v
 
-let rec zero_fields_x (g: heap) (addr: U64.t) (n: nat)
-  : Tot (r:heap{r == Alloc.zero_fields g addr n}) (decreases n)
-  = if n = 0 then g
-    else if U64.v addr + 8 > heap_size then g
-    else if U64.v addr >= heap_size then g
-    else if U64.v addr % 8 <> 0 then g
-    else
-      let g' = write_word g (addr <: hp_addr) 0UL in
-      if U64.v addr + 8 >= pow2 64 then g'
-      else
-        zero_fields_x g' (U64.uint_to_t (U64.v addr + 8)) (n - 1)
-
 /// ---------------------------------------------------------------------------
 /// flush_blue
 /// ---------------------------------------------------------------------------
@@ -92,12 +79,7 @@ let flush_blue_x (g: heap) (first_blue: U64.t) (run_words: nat) (fp: U64.t)
         let g1 = write_word g hd hdr in
         if wz >= 1 && U64.v hd + U64.v mword * 2 <= heap_size then begin
           let g2 = set_field_x g1 fb 1UL fp in
-          let zero_start_nat = U64.v fb + U64.v mword in
-          if wz >= 2 && zero_start_nat < pow2 64 then
-            let g3 = zero_fields_x g2 (U64.uint_to_t zero_start_nat) (wz - 1) in
-            (g3, fb)
-          else
-            (g2, fb)
+          (g2, fb)
         end
         else
           (g1, fp)

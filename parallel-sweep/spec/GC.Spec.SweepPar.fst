@@ -46,14 +46,11 @@ open GC.Spec.Object
 open GC.Spec.Fields
 open GC.Spec.SweepPar.Exec
 
-module SI = GC.Spec.SweepInv
 module Defs = GC.Spec.SweepCoalesce.Defs
 module SC = GC.Spec.Coalesce
 module CC = GC.Spec.Coalesce.Correct
-module Ind = GC.Spec.SweepCoalesce.Induction
 module HeapGraph = GC.Spec.HeapGraph
 module SCH = GC.Spec.SweepCoalesce.Helpers
-module FA = GC.Spec.SweepCoalesce.FlushAgree
 
 /// ---------------------------------------------------------------------------
 /// Boundaries
@@ -288,62 +285,57 @@ let flush_link_word (h: heap) (r: run) (run_end: nat) (fp: U64.t)
     SC.flush_blue_field1_spec h r.fb r.rw fp
 #pop-options
 
-/// The words after the link word are zeroed.  (`GC.Spec.Coalesce` and
-/// `GC.Spec.SweepCoalesce.Induction` each prove this privately.)
+/// Inside the run, the flush writes only the header and, for two words or
+/// more, the link word: it does not zero the rest of the block.
 #push-options "--z3rlimit 30 --fuel 0 --ifuel 0"
-let flush_zero_word (g: heap) (fb: obj_addr) (rw: nat) (fp: U64.t) (a: hp_addr)
-  : Lemma (requires rw >= 3 /\ rw - 1 < pow2 54 /\
-                    U64.v (hd_address fb) + rw * 8 <= heap_size /\
-                    U64.v a >= U64.v fb + 8 /\ U64.v a < U64.v fb + (rw - 1) * 8)
-          (ensures read_word (fst (SC.flush_blue g fb rw fp)) a == 0UL)
-  = hd_address_spec fb;
-    FStar.Math.Lemmas.pow2_lt_compat 64 54;
-    let hd = hd_address fb in
-    let wz_u64 : wosize = U64.uint_to_t (rw - 1) in
-    let g1 = write_word g hd (makeHeader wz_u64 GC.Lib.Header.Blue 0UL) in
-    assert (U64.v (hd_address fb) + U64.v mword * (U64.v 1UL + 1) <= heap_size);
-    let g2 = HeapGraph.set_field g1 fb 1UL fp in
-    Ind.zero_fields_read_within g2 (U64.uint_to_t (U64.v fb + 8)) (rw - 2) a
-#pop-options
-
-/// Inside the run, two flushes of the same run write the same word, except
-/// the link word when they are given different heads.
-#push-options "--z3rlimit 30 --fuel 0 --ifuel 0"
-let flush_inside (h1 h2: heap) (r: run) (run_end: nat) (fp1 fp2: U64.t) (p: hp_addr)
-  : Lemma (requires run_geom r run_end /\ r.rw > 0 /\
-                    U64.v r.fb - U64.v mword <= U64.v p /\ U64.v p < run_end /\
-                    (fp1 == fp2 \/ p <> r.fb))
-          (ensures read_word (fst (SC.flush_blue h1 r.fb r.rw fp1)) p ==
-                   read_word (fst (SC.flush_blue h2 r.fb r.rw fp2)) p)
-  = run_words_bound r run_end;
-    let fb : obj_addr = r.fb in
-    hd_address_spec fb;
-    Ind.flush_blue_inside_agree h1 h2 fb r.rw fp1 p;
-    if fp1 = fp2 then ()
-    else if U64.v p = U64.v fb - 8 then begin
-      SC.flush_blue_header_spec h2 fb r.rw fp1;
-      SC.flush_blue_header_spec h2 fb r.rw fp2
-    end else begin
-      flush_zero_word h2 fb r.rw fp1 p;
-      flush_zero_word h2 fb r.rw fp2 p
+let flush_other (h: heap) (r: run) (run_end: nat) (fp: U64.t) (p: hp_addr)
+  : Lemma (requires run_geom r run_end /\
+                    (r.rw = 0 \/
+                     (U64.v p <> U64.v r.fb - U64.v mword /\ (r.rw < 2 \/ U64.v p <> U64.v r.fb))))
+          (ensures read_word (fst (SC.flush_blue h r.fb r.rw fp)) p == read_word h p)
+  = if r.rw > 0 then begin
+      run_words_bound r run_end;
+      let fb : obj_addr = r.fb in
+      hd_address_spec fb;
+      FStar.Math.Lemmas.pow2_lt_compat 64 54;
+      let hd = hd_address fb in
+      let wz_u64 : wosize = U64.uint_to_t (r.rw - 1) in
+      let hdr = makeHeader wz_u64 GC.Lib.Header.Blue 0UL in
+      let g1 = write_word h hd hdr in
+      read_write_different h hd p hdr;
+      if r.rw - 1 >= 1 && U64.v hd + U64.v mword * 2 <= heap_size then begin
+        let fa : hp_addr = U64.add hd (U64.mul mword 1UL) in
+        assert (set_field_x g1 fb 1UL fp == write_word g1 fa fp);
+        read_write_different g1 fa p fp
+      end
     end
 #pop-options
 
-/// Two flushes of the same run agree at `p` if the heaps agreed there or `p`
-/// is in the run, and the heads agree or `p` is not a link word written.
-#push-options "--z3rlimit 20 --fuel 0 --ifuel 0"
+/// Two flushes of the same run agree at `p` if the heaps agreed there, and
+/// the heads agree or `p` is not a link word written.  (Inside the run, the
+/// header is the same on both sides; every other word but the link is left
+/// as it was.)
+#push-options "--z3rlimit 30 --fuel 0 --ifuel 0"
 let flush_agree_at (h1 h2: heap) (r: run) (run_end: nat) (fp1 fp2: U64.t) (p: hp_addr)
   : Lemma (requires run_geom r run_end /\
-                    (read_word h1 p == read_word h2 p \/
-                     (r.rw > 0 /\ U64.v r.fb - U64.v mword <= U64.v p /\ U64.v p < run_end)) /\
+                    read_word h1 p == read_word h2 p /\
                     (fp1 == fp2 \/ p <> r.fb \/ r.rw < 2))
           (ensures read_word (fst (SC.flush_blue h1 r.fb r.rw fp1)) p ==
                    read_word (fst (SC.flush_blue h2 r.fb r.rw fp2)) p)
-  = if r.rw > 0 && U64.v r.fb - U64.v mword <= U64.v p && U64.v p < run_end
-    then flush_inside h1 h2 r run_end fp1 fp2 p
+  = if r.rw > 0 && U64.v p = U64.v r.fb - U64.v mword then begin
+      run_words_bound r run_end;
+      let fb : obj_addr = r.fb in
+      hd_address_spec fb;
+      SC.flush_blue_header_spec h1 fb r.rw fp1;
+      SC.flush_blue_header_spec h2 fb r.rw fp2
+    end
+    else if r.rw >= 2 && U64.v p = U64.v r.fb then begin
+      flush_link_word h1 r run_end fp1;
+      flush_link_word h2 r run_end fp2
+    end
     else begin
-      flush_outside h1 r run_end fp1 p;
-      flush_outside h2 r run_end fp2 p
+      flush_other h1 r run_end fp1 p;
+      flush_other h2 r run_end fp2 p
     end
 #pop-options
 
@@ -1058,13 +1050,36 @@ let link_step (g: heap) (b hi: nat) (rest: list nat) (h gl: heap) (c: run) (fp: 
     else link_step_used g b hi rest h gl c fp x
 #pop-options
 
+/// Heaps that agree at every word are equal.
+#push-options "--z3rlimit 20 --fuel 0 --ifuel 0"
+let read_word_byte (h1 h2: heap) (a: hp_addr) (k: nat{k < 8})
+  : Lemma (requires read_word h1 a == read_word h2 a)
+          (ensures Seq.index h1 (U64.v a + k) == Seq.index h2 (U64.v a + k))
+  = let v = read_word h1 a in
+    SCH.write_word_id h1 a;
+    SCH.write_word_id h2 a;
+    write_word_spec h1 a v;
+    write_word_spec h2 a v
+
+let words_agree_equal (h1 h2: heap)
+  : Lemma (requires forall (p: hp_addr). read_word h1 p == read_word h2 p)
+          (ensures h1 == h2)
+  = let aux (i: nat{i < heap_size})
+      : Lemma (Seq.index h1 i == Seq.index h2 i)
+      = let a : hp_addr = U64.uint_to_t (i - i % 8) in
+        read_word_byte h1 h2 a (i % 8)
+    in
+    FStar.Classical.forall_intro aux;
+    Seq.lemma_eq_elim h1 h2
+#pop-options
+
 /// The end of the heap: both sides flush the carried run on equal heaps.
 #push-options "--z3rlimit 20 --fuel 1 --ifuel 1"
 let link_base (g: heap) (h gl: heap) (c: run) (fp: U64.t) (x: heap)
   : Lemma (requires link_inv g heap_size [] h gl c x)
           (ensures link_all gl c fp (sweep_all g (segments [heap_size])) ==
                    Defs.fused_aux g h (objs_from g heap_size) c.fb c.rw fp)
-  = FA.heaps_word_agree_implies_equal gl h
+  = words_agree_equal gl h
 #pop-options
 
 /// The start: boundary `zero_addr`, both heaps the input.
@@ -1146,7 +1161,7 @@ let rec link_correct (g: heap) (b: nat) (rest: list nat)
 let fused_pre (g: heap) : prop =
   well_formed_heap g /\
   Seq.length (objects zero_addr g) > 0 /\
-  SI.heap_objects_dense g /\
+  heap_objects_dense g /\
   (forall (x: obj_addr). Seq.mem x (objects zero_addr g) ==> ~(is_gray x g))
 
 val sweep_par_correct (bs: list nat) (g: heap)

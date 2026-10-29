@@ -37,9 +37,8 @@ let flush_lemmas (h1 h2: heap) : unit =
   flush_outside h1 r1 8 0UL 8UL;
   flush_head h1 r1 8 0UL;
   flush_link_word h1 r2 16 0UL;
-  if heap_size >= 32 then flush_zero_word h1 8UL 3 0UL 16UL;
-  flush_inside h1 h2 r1 8 0UL 1UL 0UL;
-  flush_agree_at h1 h2 r1 8 0UL 1UL 0UL;
+  if heap_size >= 32 then flush_other h1 ({ fb = 8UL; rw = 3 }) 24 0UL 16UL;
+  flush_agree_at h1 h1 r1 8 0UL 1UL 0UL;
   white_other h1 8UL 8UL;
   white_same h1 h1 8UL
 
