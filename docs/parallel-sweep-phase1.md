@@ -1171,3 +1171,18 @@ Real heaps here have few headers and mostly one huge free block. Their sweep is 
 Where headers are sparse, the walk waits on memory. On `alloc_exact_promotion`, each of its 47,000 header reads, across 32 MB, misses the cache: `prepass` takes 2.9 ms, as long as the whole sequential sweep. In the sequential sweep, the zeroing streams through memory ahead of the next header.
 
 On these heaps fix 1 removes little, because `prepass` was already cheap except on `alloc_exact_promotion`. The time is in `merge`'s serial zeroing. Fix 3 from the investigation, zeroing edge runs inside `sweep_segment`, would move most of it to the threads. It would not split a single free object larger than a piece, because the boundaries must be headers. Fix 3 changes specifications, and is not done.
+
+### After #33: the sweep no longer zeroes free blocks
+
+`origin/main` was merged in with #33, #36, #38 and #39. #33 removed the zeroing from `GC.Spec.Coalesce.flush_blue` and `flush_blue_impl`, and with it `GC.Spec.SweepCoalesce.FlushAgree`, which the proof used.
+
+**The theorem still holds exactly**, unchanged: `sweep_par bs g == fused_sweep_coalesce g`, heap and head. Both sides flush with the same `flush_blue`, which now writes only a run's header and, for two words or more, its link word, and leaves the rest of the run as it was. So two flushes of a run agree inside it only where the two heaps already did. They do: nothing writes inside a pending run before it is flushed, and the invariants already said that both heaps hold the input heap's words there (§6). The proof changes are in §6; no `val` changed. `flush_blue_r` loses its zeroing loop as `flush_blue_impl` did; its specification is still `SC.flush_blue`, so `sweep_segment`, `merge` and `sweep_par_seq` verify without change.
+
+`fused_pre` now names `heap_objects_dense` from `GC.Spec.Fields`, where main moved it from `GC.Spec.SweepInv`; the extracted `fused_sweep_coalesce`'s precondition names it there too.
+
+**Tests, after re-extracting and rebuilding the runtime with `setup.sh`:**
+
+- `make ctest`: 4,408 heaps and 17,632 runs, all equal to `fused_sweep_coalesce`. The control is caught in 17,233.
+- Steps 1 and 2 (`run.sh byte|native check N [K]`), with N = 1 (k 1, 4, 64, default), 2 and 4 (default, 64), and 8 (default, 64, 1, 2): every configuration passes, with every collection equal to the sequential sweep, 148 in bytecode and 117 in native. The check control still aborts at the first collection.
+- `make test` and `make test-native`, with the setting off and with `VERGC_PAR_SWEEP_THREADS=4`, on the shipped runtimes and on the test runtime: all pass. On the test runtime, bytecode compares 96 collections (`infix_closures` 54, `no_scan` 22, `make_vect_barrier` 2, `alloc_exact_promotion` 3, and from the tests main added, `gc_explicit` 6 + 6 and `large_alloc_garbage` 3) and native 9 (`gc_explicit` 6, `large_alloc_garbage` 3), all equal.
+- No log of any of these runs contains #38's `verified GC: stock ... must not run` trap.
