@@ -32,7 +32,6 @@ module Seq = FStar.Seq
 module SpecHeap = GC.Spec.Heap
 module SpecObject = GC.Spec.Object
 module SpecCoalesce = GC.Spec.Coalesce
-module Alloc = GC.Spec.Allocator
 module Header = GC.Lib.Header
 module CL = GC.Impl.Coalesce.Lemmas
 
@@ -179,61 +178,18 @@ fn makeWhite_r (h: heap_t) (#lo: erased nat) (#hi: erased nat{lo <= hi /\ hi <= 
 /// Flushing a free run
 /// ---------------------------------------------------------------------------
 
-/// Zero n words from start_addr, all inside the range.
-fn zero_fields_r (h: heap_t) (#lo: erased nat) (#hi: erased nat{lo <= hi /\ hi <= heap_size})
-  (start_addr: U64.t) (n: U64.t) (#g: erased heap_state)
-  requires heap_range h lo hi g **
-           pure (U64.v start_addr % U64.v mword == 0 /\
-                 lo <= U64.v start_addr /\
-                 U64.v start_addr + U64.v n * U64.v mword <= hi)
-  ensures heap_range h lo hi (Alloc.zero_fields g start_addr (U64.v n))
-{
-  let mut idx = 0UL;
-  let mut addr = start_addr;
-  while (U64.lt !idx n)
-    invariant exists* i a s.
-      pts_to idx i **
-      pts_to addr a **
-      heap_range h lo hi s **
-      pure (U64.v i <= U64.v n /\
-            U64.v a == U64.v start_addr + U64.v i * U64.v mword /\
-            U64.v a % U64.v mword == 0 /\
-            U64.v a + (U64.v n - U64.v i) * U64.v mword <= hi /\
-            Alloc.zero_fields s (U64.uint_to_t (U64.v a)) (U64.v n - U64.v i) ==
-              Alloc.zero_fields g start_addr (U64.v n))
-    decreases (U64.v n - U64.v !idx)
-  {
-    let cur_a = !addr;
-    let cur_i = !idx;
-    with s_cur. assert (heap_range h lo hi s_cur);
-    CL.zero_fields_step s_cur cur_a (U64.v n - U64.v cur_i);
-    write_word_r h cur_a 0UL;
-    addr := U64.add cur_a mword;
-    idx := U64.add cur_i 1UL
-  };
-  with s. assert (heap_range h lo hi s);
-  rewrite (heap_range h lo hi s) as (heap_range h lo hi (Alloc.zero_fields g start_addr (U64.v n)))
-}
-
 /// A run's header wosize: one less than its words.
 inline_for_extraction
 let run_wz (rw: U64.t{0 < U64.v rw /\ U64.v rw < pow2 54}) : r:wosize{U64.v r == U64.v rw - 1} =
   U64.sub rw 1UL
 
-/// Where a flush writes: the header, the link word when there are two words
-/// or more, and the words after it when there are three or more.
+/// Where a flush writes: the header, and the link word when there are two
+/// words or more.  The rest of the run is left as it was.
 let run_words_in (lo hi fb rw: nat)
   : Lemma (requires rw >= 1 /\ fb >= 8 /\ fb % 8 == 0 /\ lo <= fb - 8 /\ fb - 8 + rw * 8 <= hi)
           (ensures word_in lo hi (fb - 8) /\
-                   (rw >= 2 ==> word_in lo hi fb) /\
-                   (rw >= 3 ==> (fb + 8) % 8 == 0 /\ lo <= fb + 8 /\
-                                fb + 8 + (rw - 2) * 8 <= hi))
+                   (rw >= 2 ==> word_in lo hi fb))
   = ()
-
-/// The wosize of a run that is neither empty nor over one word.
-let wz_one (wz: U64.t)
-  : Lemma (requires U64.v wz > 0 /\ ~(U64.v wz > 1)) (ensures wz == 1UL)
-  = U64.v_inj wz 1UL
 
 let wz_zero (wz: U64.t)
   : Lemma (requires ~(U64.v wz > 0)) (ensures wz == 0UL)
@@ -274,21 +230,10 @@ fn flush_blue_r (h: heap_t) (#lo: erased nat) (#hi: erased nat{lo <= hi /\ hi <=
       let fba : hp_addr = fb;
       write_word_r h fba fp;
       with g2. assert (heap_range h lo hi g2);
-      if (U64.gt wz 1UL) {
-        let zero_start = U64.add fb mword;
-        zero_fields_r h zero_start (U64.sub wz 1UL);
-        with g3. assert (heap_range h lo hi g3);
-        CL.flush_blue_impl_wz_ge2 g fb' wz fp g1 g2 g3;
-        rewrite (heap_range h lo hi g3)
-             as (heap_range h lo hi (fst (SpecCoalesce.flush_blue g fb (U64.v rw) fp)));
-        fb
-      } else {
-        wz_one wz;
-        CL.flush_blue_impl_wz1 g fb' fp g1 g2;
-        rewrite (heap_range h lo hi g2)
-             as (heap_range h lo hi (fst (SpecCoalesce.flush_blue g fb (U64.v rw) fp)));
-        fb
-      }
+      CL.flush_blue_impl_wz_ge1 g fb' wz fp g1 g2;
+      rewrite (heap_range h lo hi g2)
+           as (heap_range h lo hi (fst (SpecCoalesce.flush_blue g fb (U64.v rw) fp)));
+      fb
     } else {
       wz_zero wz;
       CL.flush_blue_impl_wz0 g fb' fp g1;
@@ -312,6 +257,5 @@ let range_witness (g: heap_state) (v: U64.t) (obj: obj_addr) : unit =
   slice_upd g 0 heap_size (U64.v z) 0uy;
   GC.Spec.Base.aligned_plus_mul8 (U64.v z) 1;
   run_words_in 0 heap_size (U64.v z + 8) 1;
-  wz_one 1UL;
   wz_zero 0UL;
   if SpecObject.is_black obj g then whiten_header g obj
