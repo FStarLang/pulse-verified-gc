@@ -266,12 +266,12 @@ fn promote_all (minor: minor_heap_t) (major: heap_t) (t: pstate_t) (marking: boo
 {
   let mut back = 0sz;
   let mut oom = false;
-  Sim.matches_init 'g 'st 'farr 'qv;
+  Sim.matches_init #pstate 'g 'st 'farr 'qv;
   Sim.sim_init a (mst 'md 'mb) 'g 'st 'rs;
-  fold (cst major t fwd_arr queue back (Sim.init 'g 'st));
-  fwd_roots minor major t marking fwd_arr queue back oom roots nroots #a #ph #'g #(Sim.init 'g 'st);
+  fold (cst major t fwd_arr queue back (Sim.init #pstate 'g 'st));
+  fwd_roots minor major t marking fwd_arr queue back oom roots nroots #a #ph #'g #(Sim.init #pstate 'g 'st);
   scan_loop minor major t marking fwd_arr queue back oom
-    #a #ph #'g #(forward_roots a (mst 'md 'mb) (Sim.init 'g 'st) 'rs 0);
+    #a #ph #'g #(forward_roots a (mst 'md 'mb) (Sim.init #pstate 'g 'st) 'rs 0);
   unfold cst;
   with g st farr q bk. assert (is_heap major g ** pages_st t st ** pts_to fwd_arr farr ** pts_to queue q **
                                R.pts_to back bk **

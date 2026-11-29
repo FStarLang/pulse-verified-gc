@@ -13,11 +13,10 @@
 /// run ended (`stopped2`, `stoppedg`).
 ///
 /// The wrappers' preconditions that the representation does not give are
-/// the trusted part (design doc §18.5, §18.13): the program's obligations at
-/// each event (`CodeRun.allowed`), the C bridge's roots (the young roots
-/// in the model's order, `startg`'s major roots), the Fill's words, and at
-/// the first-fit minor and start wrappers the nursery's two conditions
-/// (`CodeEnd.ff_nursery_trusted`).
+/// the trusted part (design doc §18.5, §18.13, §18.14): the program's
+/// obligations at each event (`CodeRun.allowed`), the C bridge's roots (the
+/// young roots in the model's order, `startg`'s major roots) and the Fill's
+/// words.  Nothing of the nursery is asked beyond the run (§18.14).
 
 module GC.Impl.CodeEnd
 
@@ -98,8 +97,8 @@ ghost fn ff_gen_end (c: FG.gcs) (#sty: erased style) (#es: erased (list event))
   fold (FG.crepg c sty es)
 }
 
-/// **The first-fit run ended** at a failed promotion: the run up to the
-/// collection.
+/// **The first-fit run ended** at a failed allocation of a minor
+/// collection: the run up to the collection.
 ghost fn ff_stopped_end (c: FG.gcs) (#sty: erased style) (#es: erased (list event))
   requires FG.stoppedg c sty es
   ensures FG.stoppedg c sty es ** pure (CE.end_ok CF.fc sty W.msize W.ywords es)

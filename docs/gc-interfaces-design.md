@@ -3865,7 +3865,7 @@ wrappers), not silent assumptions:
   and the barrier are called through entry points that take the major
   heap and the mark state only.  Removing it is option (c) of §18.11 (our
   own Pulse promotion, which asks the guards only at the addresses it
-  forwards).
+  forwards).  **Removed** on 2026-11-29 (§18.14).
 
 ### 18.6 akhil's run model, and what can be reused
 
@@ -4477,7 +4477,7 @@ platform and the build), these are all of them:
    words (`mr_ok`);
 4. **the first-fit nursery's two conditions** (`CodeEnd.ff_nursery_trusted`
    = `minor_guards_complete` and `minor_infix_wf`), at `FFGen.minorg` and
-   `startg` only (§18.5);
+   `startg` only (§18.5).  **Removed** on 2026-11-29 (§18.14);
 5. the start state: the first-fit start (`initg`) takes akhil's record
    with the mark state off at Idle (the bridge allocates it so); the pages
    starts take any heap and arrays of the right lengths;
@@ -4520,3 +4520,105 @@ files verified.  The one left is akhil's `GC.Gen.Run.NurseryFrame` (line
 (its users check against its interface).  `GC.Spec.MarkBoundedCorrectness`
 (unchanged) timed out once on a trivial query while the machine was loaded
 and verified on the rerun.
+
+### 18.14 Option (c): our own first-fit minor collection (checkpoint, 2026-11-29)
+
+The user's order on 2026-11-29: option (c), then the pages marking.  The
+first-fit minor and start wrappers no longer call akhil's
+`minor_collect_with`; they call a first-fit copy of the pages collection,
+which reads the nursery only where it follows.  The trusted precondition
+of §18.5 (item 4 of §18.13, `minor_guards_complete` and `minor_infix_wf`)
+is gone: `minorg` and `startg` ask nothing of the nursery beyond the run.
+akhil's modules are unchanged and the specification is unchanged.
+
+**The code** (new modules `GC.Impl.FFForward`, `GC.Impl.FFMinor`).
+- `FFForward`: the pages forwarding step (`Pages.Forward`) over the
+  first-fit state (the heap, the free list's head, akhil's phase record,
+  the forwarding array and the queue).  Every copy is allocated by akhil's
+  `promote_one` (`GC.Gen.Impl.Promote`, unchanged: his first-fit allocation
+  at the record's phase, then the field copy), which is the model's
+  `promote_object (FFPromote.fftal ph)` (`FFCheney.promote_eq`); it asks
+  the free list ascending, which the phase's shape gives
+  (`CodeFFOwn.fl_of`).  The run-time guards are asked only at the followed
+  addresses (`Guard.gd_ok`), infix addresses only where followed safely
+  (`Follow.follow_ok`), as in the pages promotion.
+- `FFMinor`: the pages loops (`Pages.Cheney`) over it, then akhil's two
+  update passes, his root rewriting and the nursery reset, all unchanged
+  (as `Pages.Minor`).  `minor_collect` is exactly
+  `Promote.collect (fftal ph)` on its roots, with `ok` exactly "no
+  allocation failed" (`Promote.Fail.failed`); the phase record is kept, the
+  update writing no header (`FFPromote.upd_heads`, akhil's
+  `phase_heads`).
+- `FFGen.minor_run` (used by `minorg` and `startg`) calls it on the glue's
+  roots (the program's young roots, then the table's young words, repeats
+  included).  When no allocation failed: `EMinor`, the table emptied, as
+  before.  Otherwise the run ends with no event (`stoppedg`, as before).
+  New postcondition of `minorg` and `startg`: on the empty nursery the
+  collection does not fail.
+
+**The model side** (new module `GC.Spec.Top.CodeFFOwn`).
+- `own_pre`: what the collection asks (`Loop.cpre_w` on the glue's roots,
+  the guards at the scanned fields and the roots, the table sound and
+  covering), from the run invariant (`FFMinor.ctx_start`,
+  `CodeGuard`), with no nursery condition.
+- `own_ok`: when no allocation failed, the model's `EMinor` with the
+  collection's heap and free-list head.  The repeats change nothing
+  (`FFRepeat.promote_rep_w`), and no failure gives the closure, so `Done`
+  (`PromoteFail.promote_failed`).
+- `own_roots`: the start's roots from the rewritten young roots and the
+  caller's major roots (`CodeFFGlue.roots_after`, as before).
+- `own_cache`: akhil's mark cache across the collection.  While marking,
+  every block in use keeps its header (`Collect.collect_blocks_w`) and the
+  copies are black, so no grey object appears; akhil's `cache_kept` then
+  keeps the cache.  His lemma is not exported, so it is restated (20
+  lines); his `mark_cache_minor` asks the nursery's shape.  The estimate's
+  `mark_cache_keeps_blocks` does not apply: it asks every block's fields
+  kept, and the pointer update rewrites fields.
+- `own_empty`: on the empty nursery nothing is attempted, so nothing fails.
+
+**Changed proofs** (statements generalised or weakened in their
+hypotheses; no specification change):
+- `Pages.Promote.Sim` and `Pages.Promote.TwoPass`: generic in the
+  allocator's state (they were over the page state only; nothing in them
+  used it but `Sim.at_phase`, which stays for pages).  One TwoPass query
+  needed an arithmetic hint after the change.  `Pages.Cheney`: the state
+  type given explicitly at two calls.
+- `FFRepeat`: the loop runs in the weak context (`Loop.ctx_w`, every root
+  followed safely); new `promote_rep_w`; `promote_rep` (akhil's
+  conditions) is derived from it.
+- `CodeFFMinor`: the start-roots lemmas (`dpre_x`, `young_root_word`,
+  `after_minor`, `young_after`, `major_after`, `start_roots`) ask the
+  model's closure instead of akhil's `cheney_no_oom`, which gives it
+  (`closure_ff`); `CodeFFDup.start_roots_d` adds that step.
+- `CodeEnd`: `ff_nursery_trusted` removed (nothing asks it).
+- The example: `startg` on the empty nursery now cannot fail, so the
+  example ends in the run of nine events (`EMinor`, `EStart`); the
+  branch "the run ended at the seven events" is gone.
+
+**Not changed, now unused by the wrappers**: the akhil route of step 1
+(`CodeFFMinor.minor_pre_ff`, `shape_ff`, `minor_post_ff`, `closure_ff`;
+`CodeFFDup.minor_pre_d`, `promote_d`, `no_oom_d`, `minor_post_d`,
+`start_roots_d`; `CodeFFGlue.minor_pre_e`, `minor_post_e`,
+`start_roots_e`, `roots_after_e`, `minor_cache`).  They still prove that
+akhil's collection, given his conditions, is the model's step (with
+`FFCheney`, U4).
+
+**Open.**
+- A failed allocation still ends the run with no event.  The model's
+  `EMinor` is `OutOfRoom` exactly when the promotion leaves an attempted
+  object unforwarded.  That a failed allocation does so (first-fit never
+  makes room for a size it refused, `FFNoGrow`) is not proved; with it,
+  the failure would be the model's `OutOfRoom` event.
+- The C runtime (`generational/snapshot`) still calls akhil's
+  `minor_collect_with`; `FFGen` and the new modules are not extracted yet,
+  so switching to `FFMinor.minor_collect` and measuring it against the 5%
+  rule is not done.
+
+**Checks.**  The 14 new and changed modules (`Sim`, `TwoPass`,
+`FFRepeat`, `CodeFFMinor`, `CodeFFDup`, `CodeFFOwn`, `Pages.Cheney`,
+`FFForward`, `FFMinor`, `FFGen`, `CodeEnd` spec and impl, `CodeExample`
+spec and impl) are clean without `--retry` at Z3 seeds 0, 1 and 2;
+rlimits 40 or below; no admits or assumes.  A clean `gmake -k -j6 verify`
+from a scratch worktree (HEAD b53b27c3 plus these changes) checked 642
+files; the one error is akhil's `GC.Gen.Run.NurseryFrame` line 185 (the
+known Darwin timeout, unchanged).

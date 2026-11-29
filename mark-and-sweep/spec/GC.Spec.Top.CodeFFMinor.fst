@@ -880,16 +880,17 @@ let prefix_mem (rs: seq U64.t) (fwd: GP.forwarding_map) (k: nat) (u: U64.t)
     FStar.Classical.forall_intro (FStar.Classical.move_requires b)
 
 /// The `Done` case's start, at a configuration of the code's run whose
-/// collection akhil reports as not out of room.
+/// promotion leaves nothing it attempted unforwarded (the closure: akhil's
+/// `cheney_no_oom` gives it, `closure_ff`; so does our own collection's
+/// `ok`, `CodeFFOwn`).
 #push-options "--z3rlimit 40"
 let dpre_x (sty: style) (es: list event)
   : Lemma (requires CF.good sty es /\
                     (let x = CF.xc es in
-                     CB.cheney_no_oom (gph x.ph) x.w.cyng (CF.hof x) (CF.sof x).fp (mroots x)))
+                     FM.closure x.w.cyng (mcs x) (mroots x)))
           (ensures (let x = CF.xc es in
                     D.dpre x.ph (CF.sof x) x.w (vw x) /\ D.cs_of x.ph (CF.sof x) x.w == mcs x))
   = let x = CF.xc es in
-    closure_ff sty es;
     CF.components ();
     CR.rinv_cur fc sty msize ywords es;
     CF.gl_ok x;
@@ -915,7 +916,7 @@ let ny_facts (sty: style) (es: list event)
 let young_root_word (sty: style) (es: list event) (a o: nat)
   : Lemma (requires CF.good sty es /\
                     (let x = CF.xc es in
-                     CB.cheney_no_oom (gph x.ph) x.w.cyng (CF.hof x) (CF.sof x).fp (mroots x) /\
+                     FM.closure x.w.cyng (mcs x) (mroots x) /\
                      L.memP (M.VPtr (M.Young a)) x.w.croots /\
                      M.resolve (Y.ycabs x.w.cyng) a == Some o /\ 8 * a + 16 <= minor_heap_size))
           (ensures (Y.msz ();
@@ -932,7 +933,6 @@ let young_root_word (sty: style) (es: list event) (a o: nat)
     dpre_x sty es;
     D.yroots_mem y x.w.croots a;
     Seq.lemma_mem_append (LV.yroots y x.w.croots) (LV.yrem (cabs (CF.hof x)) y x.w.crem);
-    closure_ff sty es;
     D.root_covered ms (mcs x) (mroots x) f;
     LV.young_word a;
     yng_heq sty es a;
@@ -975,18 +975,17 @@ let res_root_x (sty: style) (es: list event) (a: nat)
     CM.resolve_heq (vw x).M.maj (cabs (CF.hof x)) a
 #pop-options
 
-/// The configuration after `EMinor`, when akhil reports success.
+/// The configuration after `EMinor`, when the promotion ends in the closure.
 #push-options "--z3rlimit 40"
 let after_minor (sty: style) (es: list event)
   : Lemma (requires CF.good sty es /\
                     (let x = CF.xc es in
-                     CB.cheney_no_oom (gph x.ph) x.w.cyng (CF.hof x) (CF.sof x).fp (mroots x)))
+                     FM.closure x.w.cyng (mcs x) (mroots x)))
           (ensures (let x = CF.xc es in
                     let x' = CF.xc (L.append es [EMinor]) in
                     CF.good sty (L.append es [EMinor]) /\
                     x'.w.croots == L.map (T.fwdv (Y.ycabs x.w.cyng) (F.fwd_of (D.cps_of x.ph (CF.sof x) x.w))) x.w.croots))
   = let x = CF.xc es in
-    closure_ff sty es;
     minor_cfg x;
     minor_roots_cfg x;
     minor_allowed sty es;
@@ -999,7 +998,7 @@ let after_minor (sty: style) (es: list event)
 let young_after (sty: style) (es: list event) (i: nat)
   : Lemma (requires CF.good sty es /\
                     (let x = CF.xc es in
-                     CB.cheney_no_oom (gph x.ph) x.w.cyng (CF.hof x) (CF.sof x).fp (mroots x) /\
+                     FM.closure x.w.cyng (mcs x) (mroots x) /\
                      i < Seq.length (LV.yroots (Y.ycabs x.w.cyng) x.w.croots)))
           (ensures (let x = CF.xc es in
                     let y = Y.ycabs x.w.cyng in
@@ -1036,7 +1035,7 @@ let major_after (sty: style) (es: list event) (a': nat)
   : Lemma (requires CF.good sty es /\
                     (let x = CF.xc es in
                      let y = Y.ycabs x.w.cyng in
-                     CB.cheney_no_oom (gph x.ph) x.w.cyng (CF.hof x) (CF.sof x).fp (mroots x) /\
+                     FM.closure x.w.cyng (mcs x) (mroots x) /\
                      L.memP (M.VPtr (M.Major a')) (L.map (T.fwdv y (F.fwd_of (D.cps_of x.ph (CF.sof x) x.w))) x.w.croots)))
           (ensures (let x = CF.xc es in
                     L.memP (M.VPtr (M.Major a')) x.w.croots \/
@@ -1065,7 +1064,7 @@ let major_after (sty: style) (es: list event) (a': nat)
     end
 #pop-options
 
-/// **The start's roots**: the program's young roots as akhil's collection
+/// **The start's roots**: the program's young roots as the collection
 /// rewrote them (the first `k` entries), with the words of the major roots
 /// before (`mr`, the caller's), have the members of the words of the major
 /// roots after `EMinor` (with the nursery empty, `ByteMark.start_ws`'s).
@@ -1073,13 +1072,12 @@ let major_after (sty: style) (es: list event) (a': nat)
 let start_roots (sty: style) (es: list event) (mr: seq U64.t) (u: U64.t)
   : Lemma (requires CF.good sty es /\
                     (let x = CF.xc es in
-                     CB.cheney_no_oom (gph x.ph) x.w.cyng (CF.hof x) (CF.sof x).fp (mroots x) /\
+                     FM.closure x.w.cyng (mcs x) (mroots x) /\
                      (forall (u: U64.t). Seq.mem u mr <==>
                         (exists (a: nat). L.memP (M.VPtr (M.Major a)) x.w.croots /\ u == concv (M.VPtr (M.Major a))))))
           (ensures (let x = CF.xc es in
                     let x' = CF.xc (L.append es [EMinor]) in
-                    let rs2 = GP.rewrite_roots (mroots x)
-                                (C.cheney_promote (gph x.ph) x.w.cyng (CF.hof x) (CF.sof x).fp (mroots x)).GP.fwd_map in
+                    let rs2 = GP.rewrite_roots (mroots x) (mcs x).P.fwd in
                     let k = Seq.length (LV.yroots (Y.ycabs x.w.cyng) x.w.croots) in
                     CF.good sty (L.append es [EMinor]) /\ k <= Seq.length rs2 /\
                     (Seq.mem u (Seq.append (Seq.slice rs2 0 k) mr) <==>
@@ -1092,7 +1090,6 @@ let start_roots (sty: style) (es: list event) (mr: seq U64.t) (u: U64.t)
     let k = Seq.length ys in
     let rs = mroots x in
     let fwd = (mcs x).P.fwd in
-    FCh.promote_all_eq x.ph x.w.cyng (CF.hof x) (CF.sof x).fp rs;
     after_minor sty es;
     let rs2 = GP.rewrite_roots rs fwd in
     prefix_mem rs fwd k u;

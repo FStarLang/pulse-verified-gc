@@ -23,7 +23,7 @@
 /// (`minor_guards_complete`, `minor_infix_wf`), which the model's runs do
 /// not give.  The mark slice and the barrier are called through entry
 /// points that take the major heap and the mark state only; the start
-/// rebuilds `gc_state` with the nursery empty.
+/// rebuilds `gc_state` with the nursery empty, after the collection.
 ///
 /// The wrappers, each ensuring the representation of the run one event
 /// longer:
@@ -43,15 +43,18 @@
 ///   - `sweepg`: a slice of akhil's fused sweep as `ESweep` events, then
 ///     `EEnd`;
 ///   - `rootsg`, `readg` (a major or a young block): the program's root events, ghost;
-///   - `minorg`: `EMinor`, akhil's `minor_collect_with` on the program's
-///     young roots then the table's young words, the table emptied;
+///   - `minorg`: `EMinor`, our own collection (`GC.Impl.FFMinor`: our
+///     Cheney loops, every copy allocated by akhil's `promote_one`, akhil's
+///     two update passes) on the program's young roots then the table's
+///     young words, the table emptied;
 ///   - `startg`: `EMinor`, then `EStart`: akhil's `start_cycle` on the
 ///     rewritten young roots and the caller's major roots.
-/// `minorg` and `startg` take akhil's nursery conditions
-/// (`minor_guards_complete`, `minor_infix_wf`) as a trusted precondition of
-/// the caller (design doc §18.5); when akhil's collection reports a failed
-/// promotion the run ends with no event (`stoppedg`, §18.11).  `allocg` and
-/// `writeg` do nothing when the table is full (results 1 and false).
+/// The collection reads the nursery only where it follows, so `minorg` and
+/// `startg` ask nothing of it beyond the run (design doc §18.14; until then
+/// they called akhil's `minor_collect_with`, whose nursery conditions were a
+/// trusted precondition).  When an allocation of the collection fails the
+/// run ends with no event (`stoppedg`).  `allocg` and `writeg` do nothing
+/// when the table is full (results 1 and false).
 
 module GC.Impl.FFGen
 
@@ -110,6 +113,9 @@ module FT = GC.Impl.FFTop
 module TM = GC.Impl.Pages.TopMinor
 module Fw = GC.Impl.Pages.Forward
 module Y = GC.Spec.Top.Young
+module Own = GC.Spec.Top.CodeFFOwn
+module FMn = GC.Impl.FFMinor
+module FM0 = GC.Spec.Top.FFWMinor0
 
 #set-options "--fuel 0 --ifuel 1 --z3rlimit 20"
 
@@ -856,33 +862,28 @@ module CB = GC.Gen.CheneyBFS
 module GP = GC.Gen.Promote
 module AC2 = Pulse.Lib.Array.Core
 
-/// **The run ended**: akhil's collection reported a failed promotion.  His
-/// postcondition then says only that some state from which finishing gives
-/// the same end fails (`cheney_oom`, counterfactual), so no event follows
-/// (design doc §18.11): the run `es` is the code's up to the call, and the
-/// state is the code's.
+/// **The run ended**: an allocation of the minor collection failed.  The
+/// model's `EMinor` is `OutOfRoom` exactly when the promotion leaves an
+/// object it attempted unforwarded (`FFMinor.closure`); that a failed
+/// allocation does is not proved here, so no event follows (design doc
+/// §18.11, §18.14): the run `es` is the code's up to the call, and the state
+/// is the code's.
 let stoppedg (c: gcs) (sty: style) (es: list event) : slprop =
   exists* (d: minor_heap) (b: U64.t) (g: SB.heap) (fp: U64.t) (ph: Ph.gc_phase) (sp: MP.scan_pos)
           (tv: Seq.seq U64.t) (n: SZ.t).
     GI.is_gen_heap c.gh d b g fp ** GI.gen_phase c.gh g ph ** GI.mark_state c.gh g ph sp **
     A.pts_to c.tb tv ** R.pts_to c.tn n ** pure (CF.good sty es)
 
-/// akhil's precondition, as `CodeFFMinor` restates it.
-let pre_eq (ph: Ph.gc_phase) (free: GC.Spec.Fields.free_def) (ms: minor_state) (s: SB.heap) (fp: U64.t)
-  (rs farr sl: Seq.seq U64.t) (nslots: nat)
-  : Lemma (requires FMi.pre_with ph free ms s fp rs farr sl nslots)
-          (ensures GI.minor_collect_pre_with ph free ms s fp rs farr sl nslots)
-  = ()
-
 /// **The collection on the glue's roots**: the program's young roots `yv`
 /// (given by the caller, in the model's order), then the young words of the
-/// table's slots (`CodeFFDup.rsd`); akhil's `minor_collect_with` at the
-/// phase, with the nursery's two conditions as the caller's trusted
-/// hypotheses (design doc §18.5).  When it reports success, `EMinor`, the
-/// table emptied; otherwise the run ends (`stoppedg`).  Returns the
-/// rewritten roots (`roots_after`: with the caller's major roots `mr`, the
-/// members of the roots' major words after the collection), in a vector the
-/// caller frees; the success flag in `okr`.
+/// table's slots (`CodeFFDup.rsd`); our own collection at the phase
+/// (`GC.Impl.FFMinor.minor_collect`, design doc §18.14), which is the
+/// model's on those roots and asks nothing of the nursery beyond the run.
+/// When no allocation failed, `EMinor`, the table emptied; otherwise the run
+/// ends (`stoppedg`).  Returns the rewritten roots (`roots_after`: with the
+/// caller's major roots `mr`, the members of the roots' major words after
+/// the collection), in a vector the caller frees; the success flag in
+/// `okr`.
 #push-options "--z3rlimit 40"
 fn minor_run (c: gcs) (fa: A.array U64.t) (q: AC2.larray U64.t FA.queue_size) (yr: A.array U64.t) (k0: SZ.t)
   (okr: R.ref bool) (#p: perm) (#yv: erased (Seq.seq U64.t)) (#sty: erased style) (#es: erased (list event))
@@ -890,13 +891,12 @@ fn minor_run (c: gcs) (fa: A.array U64.t) (q: AC2.larray U64.t FA.queue_size) (y
   requires crepg c sty es ** A.pts_to fa 'fv ** A.pts_to q 'qv ** A.pts_to yr #p yv ** R.pts_to okr 'ok0 **
            pure (Seq.length 'fv == FA.fwd_array_size /\ Seq.length yv == SZ.v k0 /\
                  yv == LV.yroots (Y.ycabs (CF.xc es).w.cyng) (CF.xc es).w.croots /\
-                 SZ.fits (SZ.v k0 + SZ.v c.tcap) /\
-                 minor_guards_complete (CF.xc es).w.cyng /\ minor_infix_wf (CF.xc es).w.cyng)
+                 SZ.fits (SZ.v k0 + SZ.v c.tcap))
   returns rv: V.vec U64.t
   ensures exists* fv' qv' rs2 ok.
             A.pts_to fa fv' ** A.pts_to q qv' ** A.pts_to yr #p yv ** R.pts_to okr ok ** V.pts_to rv rs2 **
             (if ok then crepg c sty (L.append es [EMinor]) else stoppedg c sty es) **
-            pure (V.is_full_vec rv /\
+            pure (V.is_full_vec rv /\ ((CF.xc es).w.cyng == FM0.ms0 ==> ok) /\
                   (ok ==> Gl.roots_after es mr rs2 /\ (CF.xc (L.append es [EMinor])).ph == (CF.xc es).ph /\
                           (CF.xc (L.append es [EMinor])).w.cyng == minor_reset (CF.xc es).w.cyng /\
                           (CF.xc (L.append es [EMinor])).w.crem == []))
@@ -909,8 +909,8 @@ fn minor_run (c: gcs) (fa: A.array U64.t) (q: AC2.larray U64.t FA.queue_size) (y
     R.pts_to c.gh.GI.mark_words mw);
   Gl.tbl_addrs_e sty es tv (SZ.v n);
   TM.zero_fwd fa;
-  with fv0. assert (A.pts_to fa fv0);
-  Gl.minor_pre_e sty es tv (SZ.v n) fv0;
+  A.pts_to_len q;
+  Own.own_pre sty es tv (SZ.v n);
   let nv = !c.tn;
   unfold GI.is_gen_heap;
   let m = TM.count_young c.gh.GI.major c.tb nv;
@@ -922,18 +922,21 @@ fn minor_run (c: gcs) (fa: A.array U64.t) (q: AC2.larray U64.t FA.queue_size) (y
   rewrite (A.pts_to (V.vec_to_array rv) (Seq.create (SZ.v len) 0UL)) as (A.pts_to ra (Seq.create (SZ.v len) 0UL));
   TM.fill_roots c.gh.GI.major c.tb nv yr k0 ra;
   assert (pure (Seq.append yv (CM.ypre_tbl (CF.hof (CF.xc es)) tv (SZ.v nv)) == Dup.rsd (CF.xc es) tv (SZ.v n)));
-  pre_eq (FAl.gph (CF.xc es).ph) (FAO.ffree_of (CF.xc es).ph) (CF.xc es).w.cyng (CF.hof (CF.xc es))
-    (CF.sof (CF.xc es)).FAl.fp (Dup.rsd (CF.xc es) tv (SZ.v n)) fv0 tv (SZ.v n);
-  fold (GI.is_gen_heap c.gh d b (CF.hof (CF.xc es)) (CF.sof (CF.xc es)).FAl.fp);
-  let ok = GI.minor_collect_with c.gh ra len fa q c.tb nv #(hide (FAO.ffree_of (CF.xc es).ph));
-  with d2 b2 s2 fp2 rs2. assert (GI.is_gen_heap c.gh d2 b2 s2 fp2 ** A.pts_to ra rs2);
-  Gl.minor_cache sty es tv (SZ.v n) st ov (MSI.pos cc f r) s2;
+  unfold GI.gen_phase;
+  let ok = FMn.minor_collect c.gh.GI.minor c.gh.GI.major c.gh.GI.fp_ref c.gh.GI.phase_ref ra len fa q c.tb nv
+             #(CF.xc es).ph;
+  with d2 b2 s2 fp2 rs2. assert (is_minor c.gh.GI.minor d2 b2 ** is_heap c.gh.GI.major s2 **
+                                 R.pts_to c.gh.GI.fp_ref fp2 ** A.pts_to ra rs2);
+  Own.own_cache sty es tv (SZ.v n) st ov (MSI.pos cc f r);
+  Own.own_empty (CF.xc es) tv (SZ.v n);
   rewrite (A.pts_to ra rs2) as (A.pts_to (V.vec_to_array rv) rs2);
   V.to_vec_pts_to rv;
   okr := ok;
+  fold (GI.is_gen_heap c.gh d2 b2 s2 fp2);
+  fold (GI.gen_phase c.gh s2 (FAl.gph (CF.xc es).ph));
   if ok {
-    Gl.minor_post_e sty es tv (SZ.v n) s2 fp2 ({ data = d2; bump = b2 } <: minor_state);
-    Gl.roots_after_e sty es tv (SZ.v n) mr rs2;
+    Own.own_ok sty es tv (SZ.v n);
+    Own.own_roots sty es tv (SZ.v n) mr rs2;
     c.tn := 0sz;
     Gl.tbl_e_nil tv;
     rewrite (GI.is_gen_heap c.gh d2 b2 s2 fp2)
@@ -957,19 +960,20 @@ fn minor_run (c: gcs) (fa: A.array U64.t) (q: AC2.larray U64.t FA.queue_size) (y
 #pop-options
 
 /// **`EMinor`**: the collection on the program's young roots `yv` and the
-/// table's slots, the table emptied.  Returns false when the collection
-/// reported a failed promotion: the run has ended (no event).  The
+/// table's slots, the table emptied.  Returns false when an allocation of
+/// the collection failed (never on the empty nursery): the run has ended
+/// (no event).  The
 /// forwarding array and the queue are scratch space.
 fn minorg (c: gcs) (fa: A.array U64.t) (q: AC2.larray U64.t FA.queue_size) (yr: A.array U64.t) (k0: SZ.t)
   (#p: perm) (#yv: erased (Seq.seq U64.t)) (#sty: erased style) (#es: erased (list event))
   requires crepg c sty es ** A.pts_to fa 'fv ** A.pts_to q 'qv ** A.pts_to yr #p yv **
            pure (Seq.length 'fv == FA.fwd_array_size /\ Seq.length yv == SZ.v k0 /\
                  yv == LV.yroots (Y.ycabs (CF.xc es).w.cyng) (CF.xc es).w.croots /\
-                 SZ.fits (SZ.v k0 + SZ.v c.tcap) /\
-                 minor_guards_complete (CF.xc es).w.cyng /\ minor_infix_wf (CF.xc es).w.cyng)
+                 SZ.fits (SZ.v k0 + SZ.v c.tcap))
   returns ok: bool
   ensures (exists* fv' qv'. A.pts_to fa fv' ** A.pts_to q qv') ** A.pts_to yr #p yv **
-          (if ok then crepg c sty (L.append es [EMinor]) else stoppedg c sty es)
+          (if ok then crepg c sty (L.append es [EMinor]) else stoppedg c sty es) **
+          pure ((CF.xc es).w.cyng == FM0.ms0 ==> ok)
 {
   let mut okr = false;
   let rv = minor_run c fa q yr k0 okr (hide Seq.empty);
@@ -1024,8 +1028,9 @@ let dark_eq (rs2 mr dv: Seq.seq U64.t) (k: nat)
 /// set; then akhil's `start_cycle` darkens the roots' major words -- the
 /// rewritten young roots (the first `k0` of the collection's roots) and the
 /// caller's major roots `mrv` (any order, repeats allowed: `mr_ok`) -- and
-/// enters marking.  Idle only.  Returns false when the collection reported a
-/// failed promotion: the run has ended (no event).
+/// enters marking.  Idle only.  Returns false when an allocation of the
+/// collection failed (never on the empty nursery): the run has ended (no
+/// event).
 #push-options "--z3rlimit 40"
 fn startg (c: gcs) (fa: A.array U64.t) (q: AC2.larray U64.t FA.queue_size) (yr: A.array U64.t) (k0: SZ.t)
   (mra: A.array U64.t) (km: SZ.t)
@@ -1034,11 +1039,11 @@ fn startg (c: gcs) (fa: A.array U64.t) (q: AC2.larray U64.t FA.queue_size) (yr: 
            pure (Seq.length 'fv == FA.fwd_array_size /\ Seq.length yv == SZ.v k0 /\
                  yv == LV.yroots (Y.ycabs (CF.xc es).w.cyng) (CF.xc es).w.croots /\
                  SZ.fits (SZ.v k0 + SZ.v c.tcap) /\ SZ.fits (SZ.v k0 + SZ.v km) /\
-                 Seq.length mrv == SZ.v km /\ Gl.mr_ok es mrv /\ T.Idle? (CF.xc es).ph /\
-                 minor_guards_complete (CF.xc es).w.cyng /\ minor_infix_wf (CF.xc es).w.cyng)
+                 Seq.length mrv == SZ.v km /\ Gl.mr_ok es mrv /\ T.Idle? (CF.xc es).ph)
   returns ok: bool
   ensures (exists* fv' qv'. A.pts_to fa fv' ** A.pts_to q qv') ** A.pts_to yr #p yv ** A.pts_to mra #pm mrv **
-          (if ok then crepg c sty (L.append (L.append es [EMinor]) [EStart]) else stoppedg c sty es)
+          (if ok then crepg c sty (L.append (L.append es [EMinor]) [EStart]) else stoppedg c sty es) **
+          pure ((CF.xc es).w.cyng == FM0.ms0 ==> ok)
 {
   let mut okr = false;
   let rv = minor_run c fa q yr k0 okr mrv;

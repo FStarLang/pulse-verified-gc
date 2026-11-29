@@ -193,6 +193,9 @@ ROOT_MODULES = \
   mark-and-sweep/spec/GC.Spec.Top.CodeFFMinor.fst \
   mark-and-sweep/spec/GC.Spec.Top.CodeFFDup.fst \
   mark-and-sweep/spec/GC.Spec.Top.CodeFFGlue.fst \
+  mark-and-sweep/spec/GC.Spec.Top.CodeFFOwn.fst \
+  mark-and-sweep/impl/GC.Impl.FFForward.fst \
+  mark-and-sweep/impl/GC.Impl.FFMinor.fst \
   mark-and-sweep/impl/GC.Impl.FFGen.fst \
   mark-and-sweep/spec/GC.Spec.Top.CodeEnd.fst \
   mark-and-sweep/impl/GC.Impl.CodeEnd.fst \

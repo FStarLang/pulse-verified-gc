@@ -44,7 +44,7 @@ let at_phase_inv a ph g st = ()
 let at_phase_contract a ph = ()
 
 /// An allocation from the invariant: nothing, or a block with room.
-let alloc_room (a: tal pstate) (g: heap) (st: pstate) (wz: pos) (tag: AT.tag_t)
+let alloc_room (#s: Type0) (a: tal s) (g: heap) (st: s) (wz: pos) (tag: AT.tag_t)
   : Lemma (requires contract a /\ a.inv g st /\ U64.v tag <> 249)
           (ensures (let (g', st', o) = a.alloc g st wz tag in
                     (o == 0UL ==> g' == g /\ st' == st) /\
@@ -106,17 +106,17 @@ let rec count_positive (objs: seq U64.t) (fwd: forwarding_map) (i k: nat)
 /// The queue: nursery objects, forwarded; every forwarded nursery object is
 /// in it; and it is no longer than the nursery objects not counted as
 /// unforwarded.
-let qinv (minor: minor_state) (cs: gstate pstate) : prop =
+let qinv (#s: Type0) (minor: minor_state) (cs: gstate s) : prop =
   (forall (j: nat). j < Seq.length cs.queue ==>
      Seq.mem (Seq.index cs.queue j) (minor_objects minor) /\ cs.fwd (Seq.index cs.queue j) <> 0UL) /\
   (forall (x: U64.t). Seq.mem x (minor_objects minor) /\ cs.fwd x <> 0UL ==> Seq.mem x cs.queue) /\
   Seq.length cs.queue + count_unfwd (minor_objects minor) cs.fwd 0 <= Seq.length (minor_objects minor)
 
 [@@"opaque_to_smt"]
-let sim (a: tal pstate) (minor: minor_state) (g0: heap) (cs: gstate pstate) : prop =
+let sim (#s: Type0) (a: tal s) (minor: minor_state) (g0: heap) (cs: gstate s) : prop =
   L.ctx_w a minor g0 /\ L.linv a minor g0 cs /\ L.finv minor cs /\ qinv minor cs /\ fwd_injective minor cs.fwd
 
-let sim_eq (a: tal pstate) (minor: minor_state) (g0: heap) (cs: gstate pstate)
+let sim_eq (#s: Type0) (a: tal s) (minor: minor_state) (g0: heap) (cs: gstate s)
   : Lemma (sim a minor g0 cs <==>
            (L.ctx_w a minor g0 /\ L.linv a minor g0 cs /\ L.finv minor cs /\ qinv minor cs /\ fwd_injective minor cs.fwd))
   = reveal_opaque (`%sim) (sim a minor g0 cs)
@@ -159,11 +159,11 @@ let sim_strict_room a minor g0 cs x
 /// ---------------------------------------------------------------------------
 
 /// The state after a successful promotion of `addr` to `o`.
-let pushed (cs: gstate pstate) (g': heap) (st': pstate) (addr o: U64.t) : gstate pstate =
+let pushed (#s: Type0) (cs: gstate s) (g': heap) (st': s) (addr o: U64.t) : gstate s =
   { major = g'; st = st'; fwd = extend_forwarding cs.fwd addr o; queue = Seq.append cs.queue (Seq.create 1 addr) }
 
 #push-options "--z3rlimit 40"
-let qinv_pushed (minor: minor_state) (cs: gstate pstate) (g': heap) (st': pstate) (addr o: U64.t)
+let qinv_pushed (#s: Type0) (minor: minor_state) (cs: gstate s) (g': heap) (st': s) (addr o: U64.t)
   : Lemma (requires qinv minor cs /\ Seq.mem addr (minor_objects minor) /\ cs.fwd addr == 0UL /\ o <> 0UL)
           (ensures qinv minor (pushed cs g' st' addr o))
   = let cs' = pushed cs g' st' addr o in
@@ -186,7 +186,7 @@ let qinv_pushed (minor: minor_state) (cs: gstate pstate) (g': heap) (st': pstate
 
 /// An infix address forwarded: no nursery object is touched.
 #push-options "--z3rlimit 30"
-let qinv_infix (minor: minor_state) (cs: gstate pstate) (addr v: U64.t)
+let qinv_infix (#s: Type0) (minor: minor_state) (cs: gstate s) (addr v: U64.t)
   : Lemma (requires minor_wf minor /\ qinv minor cs /\ is_infix_in_minor minor addr)
           (ensures qinv minor ({ cs with fwd = extend_forwarding cs.fwd addr v }))
   = let cs' = { cs with fwd = extend_forwarding cs.fwd addr v } in
@@ -209,7 +209,7 @@ let inj_infix (minor: minor_state) (fwd: forwarding_map) (addr v: U64.t)
 
 /// A new copy is a block not in use before, and every copy is in use.
 #push-options "--z3rlimit 40"
-let inj_pushed (a: tal pstate) (minor: minor_state) (g0 g: heap) (fwd: forwarding_map) (addr: U64.t) (o: obj_addr)
+let inj_pushed (#s: Type0) (a: tal s) (minor: minor_state) (g0 g: heap) (fwd: forwarding_map) (addr: U64.t) (o: obj_addr)
   : Lemma (requires minor_wf minor /\ fwd_injective minor fwd /\ L.entries a minor g0 g fwd /\
                     ~(in_use a.free g o) /\ Seq.mem addr (minor_objects minor))
           (ensures fwd_injective minor (extend_forwarding fwd addr (o <: U64.t)))
@@ -224,7 +224,7 @@ let inj_pushed (a: tal pstate) (minor: minor_state) (g0 g: heap) (fwd: forwardin
 
 /// `forward_normal` keeps the invariant.
 #push-options "--z3rlimit 40"
-let sim_forward_normal (a: tal pstate) (minor: minor_state) (g0: heap) (cs: gstate pstate) (addr: U64.t)
+let sim_forward_normal (#s: Type0) (a: tal s) (minor: minor_state) (g0: heap) (cs: gstate s) (addr: U64.t)
   : Lemma (requires sim a minor g0 cs)
           (ensures sim a minor g0 (forward_normal a minor cs addr) /\
                    (forall (m: U64.t). m <> addr ==> (forward_normal a minor cs addr).fwd m == cs.fwd m))
@@ -248,7 +248,7 @@ let sim_forward_normal (a: tal pstate) (minor: minor_state) (g0: heap) (cs: gsta
 #pop-options
 
 /// The infix entry, at a value in the heap.
-let infix_ext (minor: minor_state) (cs': gstate pstate) (addr: U64.t) (n: nat)
+let infix_ext (#s: Type0) (minor: minor_state) (cs': gstate s) (addr: U64.t) (n: nat)
   : Lemma (requires minor_wf minor /\ qinv minor cs' /\ fwd_injective minor cs'.fwd /\
                     is_infix_in_minor minor addr /\ n < heap_size)
           (ensures n < pow2 64 /\
@@ -281,7 +281,7 @@ let sim_forward_one a minor g0 cs addr
 /// The Pulse state and the model state
 /// ---------------------------------------------------------------------------
 
-let matches_core (cs: gstate pstate) (g: heap) (st: pstate) (farr q: seq U64.t) (bk: nat) : prop =
+let matches_core (#s: Type0) (cs: gstate s) (g: heap) (st: s) (farr q: seq U64.t) (bk: nat) : prop =
   g == cs.major /\ st == cs.st /\ represents_fwd farr cs.fwd /\
   (forall (j: nat). j < bk /\ j < Seq.length q /\ j < Seq.length cs.queue ==> Seq.index q j == Seq.index cs.queue j)
 
@@ -294,8 +294,8 @@ let matches_fwd cs g st farr q bk addr = CSim.represents_fwd_read farr cs.fwd ad
 let matches_queue cs g st farr q bk j = ()
 
 /// The queue after a push.
-let matches_push (cs: gstate pstate) (g: heap) (st: pstate) (farr q: seq U64.t) (bk: nat)
-                 (g': heap) (st': pstate) (addr o: U64.t)
+let matches_push (#s: Type0) (cs: gstate s) (g: heap) (st: s) (farr q: seq U64.t) (bk: nat)
+                 (g': heap) (st': s) (addr o: U64.t)
   : Lemma (requires matches cs g st farr q bk /\ bk < queue_size /\
                     U64.v addr >= 8 /\ U64.v addr < minor_heap_size /\ U64.v addr % 8 == 0)
           (ensures U64.v addr / 8 < fwd_array_size /\
@@ -305,7 +305,7 @@ let matches_push (cs: gstate pstate) (g: heap) (st: pstate) (farr q: seq U64.t) 
     Seq.lemma_len_append cs.queue (Seq.create 1 addr)
 
 /// The forwarding of an infix address.
-let matches_set (cs: gstate pstate) (g: heap) (st: pstate) (farr q: seq U64.t) (bk: nat) (addr v: U64.t)
+let matches_set (#s: Type0) (cs: gstate s) (g: heap) (st: s) (farr q: seq U64.t) (bk: nat) (addr v: U64.t)
   : Lemma (requires matches cs g st farr q bk /\
                     U64.v addr >= 8 /\ U64.v addr < minor_heap_size /\ U64.v addr % 8 == 0)
           (ensures U64.v addr / 8 < fwd_array_size /\
@@ -360,8 +360,8 @@ let step_infix_fwd a minor g0 cs g st farr q bk addr
 /// The infix step that promotes the closure, in the model: the closure
 /// pushed, then the address at its offset in the copy.
 #push-options "--z3rlimit 30"
-let infix_new_eq (a: tal pstate) (minor: minor_state) (cs: gstate pstate) (addr: U64.t)
-                 (g': heap) (st': pstate) (o: U64.t)
+let infix_new_eq (#s: Type0) (a: tal s) (minor: minor_state) (cs: gstate s) (addr: U64.t)
+                 (g': heap) (st': s) (o: U64.t)
   : Lemma (requires minor_wf minor /\ FW.infix_at minor addr /\ contract a /\ a.inv cs.major cs.st /\
                     cs.fwd addr == 0UL /\ is_infix_in_minor minor addr /\
                     (let p = infix_parent minor addr in
@@ -422,7 +422,7 @@ let roots_base a minor cs roots i = ()
 let scan_step a minor cs sc fuel = ()
 let scan_base a minor cs sc fuel = ()
 
-let rec sim_fields_rec (a: tal pstate) (minor: minor_state) (g0: heap) (cs: gstate pstate) (p: U64.t) (i wz: nat)
+let rec sim_fields_rec (#s: Type0) (a: tal s) (minor: minor_state) (g0: heap) (cs: gstate s) (p: U64.t) (i wz: nat)
   : Lemma (requires sim a minor g0 cs /\ Seq.mem p (minor_objects minor) /\ wz <= minor_scan_wosize minor p)
           (ensures sim a minor g0 (forward_fields a minor cs p i wz))
           (decreases (if i >= wz then 0 else wz - i))
@@ -437,7 +437,7 @@ let rec sim_fields_rec (a: tal pstate) (minor: minor_state) (g0: heap) (cs: gsta
 
 let sim_fields a minor g0 cs p i wz = sim_fields_rec a minor g0 cs p i wz
 
-let rec sim_roots (a: tal pstate) (minor: minor_state) (g0: heap) (cs: gstate pstate) (roots: seq U64.t) (i: nat)
+let rec sim_roots (#s: Type0) (a: tal s) (minor: minor_state) (g0: heap) (cs: gstate s) (roots: seq U64.t) (i: nat)
   : Lemma (requires sim a minor g0 cs /\ FW.roots_follow minor roots)
           (ensures sim a minor g0 (forward_roots a minor cs roots i))
           (decreases (if i >= Seq.length roots then 0 else Seq.length roots - i))
@@ -447,7 +447,7 @@ let rec sim_roots (a: tal pstate) (minor: minor_state) (g0: heap) (cs: gstate ps
       sim_roots a minor g0 (forward_one a minor cs (Seq.index roots i)) roots (i + 1)
     end
 
-let rec sim_scan (a: tal pstate) (minor: minor_state) (g0: heap) (cs: gstate pstate) (sc fuel: nat)
+let rec sim_scan (#s: Type0) (a: tal s) (minor: minor_state) (g0: heap) (cs: gstate s) (sc fuel: nat)
   : Lemma (requires sim a minor g0 cs)
           (ensures sim a minor g0 (scan a minor cs sc fuel))
           (decreases fuel)

@@ -12,6 +12,11 @@
 /// (`one_noop`), and every root sequence `s` that is `t` with some repeats
 /// of earlier roots inserted (`rep s t`) gives the same loop state
 /// (`rep_run`) and the same promotion (`promote_rep`).
+///
+/// The loop runs in the promotion's weak context (`Loop.ctx_w`, reading
+/// only what it follows, design doc §12), every root followed safely
+/// (`Follow.follow_ok`): `promote_rep_w`.  akhil's nursery conditions give
+/// both (`promote_rep`).
 
 module GC.Spec.Top.FFRepeat
 
@@ -29,14 +34,15 @@ module GP = GC.Gen.Promote
 module NG = GC.Spec.Top.FFNoGrow
 module FFP = GC.Spec.Top.FFPromote
 module FW = GC.Spec.Top.FFWrite
+module Fo = GC.Spec.Pages.Promote.Follow
 
 #set-options "--fuel 0 --ifuel 1 --z3rlimit 20"
 
 let tl (ph: T.phase U64.t) : P.tal U64.t = FFP.fftal ph
 
-/// What the loop runs in: the promotion's context and its invariant.
+/// What the loop runs in: the promotion's weak context and its invariants.
 let rctx (ph: T.phase U64.t) (ms: minor_state) (g0: heap) (cs: P.gstate U64.t) : prop =
-  PL.ctx (tl ph) ms g0 /\ PL.linv (tl ph) ms g0 cs
+  PL.ctx_w (tl ph) ms g0 /\ PL.linv (tl ph) ms g0 cs /\ PL.finv ms cs
 
 /// Forwarding a block that is not infix does nothing.
 let ninert (ms: minor_state) (cs: P.gstate U64.t) (y: U64.t) : prop =
@@ -129,9 +135,9 @@ let fwd_keep (ph: T.phase U64.t) (ms: minor_state) (g0: heap) (cs: P.gstate U64.
   = if cs.P.fwd y <> 0UL then ()
     else if is_infix_in_minor ms y then begin
       let q = infix_parent ms y in
-      PL.forward_normal_keeps (tl ph) ms g0 cs q
+      PL.forward_normal_keeps_w (tl ph) ms g0 cs q
     end
-    else PL.forward_normal_keeps (tl ph) ms g0 cs y
+    else PL.forward_normal_keeps_w (tl ph) ms g0 cs y
 #pop-options
 
 /// `nofit` stays.
@@ -166,10 +172,10 @@ let fwd0_keep (ph: T.phase U64.t) (ms: minor_state) (g0: heap) (cs: P.gstate U64
     else if is_infix_in_minor ms y then begin
       let q = infix_parent ms y in
       if q = p then normal_noop ph ms g0 cs p
-      else PL.forward_normal_keeps (tl ph) ms g0 cs q
+      else PL.forward_normal_keeps_w (tl ph) ms g0 cs q
     end
     else if y = p then normal_noop ph ms g0 cs p
-    else PL.forward_normal_keeps (tl ph) ms g0 cs y
+    else PL.forward_normal_keeps_w (tl ph) ms g0 cs y
 #pop-options
 
 /// `ninert` stays.
@@ -183,12 +189,12 @@ let ninert_keep (ph: T.phase U64.t) (ms: minor_state) (g0: heap) (cs: P.gstate U
 /// **An inert address stays inert.**
 #push-options "--z3rlimit 40"
 let persist (ph: T.phase U64.t) (ms: minor_state) (g0: heap) (cs: P.gstate U64.t) (y x: U64.t)
-  : Lemma (requires rctx ph ms g0 cs /\ inert ms cs x)
+  : Lemma (requires rctx ph ms g0 cs /\ inert ms cs x /\ Fo.follow_ok ms x)
           (ensures inert ms (P.forward_one (tl ph) ms cs y) x)
   = if cs.P.fwd x <> 0UL then fwd_keep ph ms g0 cs y x
     else if is_infix_in_minor ms x then begin
       let p = infix_parent ms x in
-      PL.parent_facts ms x;
+      Fo.parent_facts_at ms x;
       if cs.P.fwd p = 0UL then begin
         fwd0_keep ph ms g0 cs y p;
         ninert_keep ph ms g0 cs y p
@@ -200,8 +206,8 @@ let persist (ph: T.phase U64.t) (ms: minor_state) (g0: heap) (cs: P.gstate U64.t
 
 /// The step keeps the context.
 let ctx_step (ph: T.phase U64.t) (ms: minor_state) (g0: heap) (cs: P.gstate U64.t) (y: U64.t)
-  : Lemma (requires rctx ph ms g0 cs) (ensures rctx ph ms g0 (P.forward_one (tl ph) ms cs y))
-  = PL.forward_one_keeps (tl ph) ms g0 cs y
+  : Lemma (requires rctx ph ms g0 cs /\ Fo.follow_ok ms y) (ensures rctx ph ms g0 (P.forward_one (tl ph) ms cs y))
+  = PL.forward_one_keeps_w (tl ph) ms g0 cs y
 
 /// ---------------------------------------------------------------------------
 /// The roots loop
@@ -248,7 +254,7 @@ let mem_snoc (s: Seq.seq U64.t) (x z: U64.t) : Lemma (Seq.mem z (Seq.snoc s x) <
 #push-options "--z3rlimit 40"
 let rec rep_run (ph: T.phase U64.t) (ms: minor_state) (g0: heap) (cs0: P.gstate U64.t)
                 (s t: Seq.seq U64.t) (r: rep s t)
-  : Lemma (requires rctx ph ms g0 cs0)
+  : Lemma (requires rctx ph ms g0 cs0 /\ (forall (z: U64.t). Seq.mem z s ==> Fo.follow_ok ms z))
           (ensures frs ph ms cs0 s == frs ph ms cs0 t /\ rctx ph ms g0 (frs ph ms cs0 s) /\
                    (forall (z: U64.t). Seq.mem z s ==> inert ms (frs ph ms cs0 s) z))
           (decreases r)
@@ -258,6 +264,7 @@ let rec rep_run (ph: T.phase U64.t) (ms: minor_state) (g0: heap) (cs0: P.gstate 
       fr_nil ph ms cs0;
       FStar.Classical.forall_intro GC.Spec.Top.PagesLive.mem_empty
     | RKeep #s1 #t1 r' x _ _ ->
+      FStar.Classical.forall_intro (mem_snoc s1 x);
       rep_run ph ms g0 cs0 s1 t1 r';
       let c = frs ph ms cs0 s1 in
       fr_snoc ph ms cs0 s1 x 0;
@@ -268,6 +275,7 @@ let rec rep_run (ph: T.phase U64.t) (ms: minor_state) (g0: heap) (cs0: P.gstate 
           if z = x then one_after ph ms g0 c x else persist ph ms g0 c x z in
       FStar.Classical.forall_intro (FStar.Classical.move_requires one)
     | RDrop #s1 #t1 r' x _ ->
+      FStar.Classical.forall_intro (mem_snoc s1 x);
       rep_run ph ms g0 cs0 s1 t1 r';
       let c = frs ph ms cs0 s1 in
       fr_snoc ph ms cs0 s1 x 0;
@@ -287,17 +295,35 @@ let rec rep_mem (s t: Seq.seq U64.t) (r: rep s t) (z: U64.t)
 
 /// The loop's start.
 let start_ctx (ph: T.phase U64.t) (ms: minor_state) (g0: heap) (fp: U64.t)
-  : Lemma (requires PL.ctx (tl ph) ms g0 /\ FW.fshape ph g0 fp)
+  : Lemma (requires PL.ctx_w (tl ph) ms g0 /\ FW.fshape ph g0 fp)
           (ensures rctx ph ms g0 ({ P.major = g0; P.st = fp; P.fwd = GP.empty_forwarding; P.queue = Seq.empty }))
   = assert (PL.olds (tl ph) g0 g0)
 
-/// **The promotion on `s` is the promotion on `t`.**
-let promote_rep (ph: T.phase U64.t) (ms: minor_state) (g0: heap) (fp: U64.t) (s t: Seq.seq U64.t) (r: rep s t)
-  : Lemma (requires PL.ctx (tl ph) ms g0 /\ FW.fshape ph g0 fp)
+/// **The promotion on `s` is the promotion on `t`**, every root of `s`
+/// followed safely.
+let promote_rep_w (ph: T.phase U64.t) (ms: minor_state) (g0: heap) (fp: U64.t) (s t: Seq.seq U64.t) (r: rep s t)
+  : Lemma (requires PL.ctx_w (tl ph) ms g0 /\ FW.fshape ph g0 fp /\
+                    (forall (z: U64.t). Seq.mem z s ==> Fo.follow_ok ms z))
           (ensures P.promote (tl ph) ms g0 fp s == P.promote (tl ph) ms g0 fp t)
   = let cs0 : P.gstate U64.t = { P.major = g0; P.st = fp; P.fwd = GP.empty_forwarding; P.queue = Seq.empty } in
     start_ctx ph ms g0 fp;
     rep_run ph ms g0 cs0 s t r
+
+/// **The same, from akhil's nursery conditions.**
+let promote_rep (ph: T.phase U64.t) (ms: minor_state) (g0: heap) (fp: U64.t) (s t: Seq.seq U64.t) (r: rep s t)
+  : Lemma (requires PL.ctx (tl ph) ms g0 /\ FW.fshape ph g0 fp)
+          (ensures P.promote (tl ph) ms g0 fp s == P.promote (tl ph) ms g0 fp t)
+  = PL.ctx_weaken (tl ph) ms g0;
+    FStar.Classical.forall_intro (FStar.Classical.move_requires (Fo.follow_of_infix_wf ms));
+    promote_rep_w ph ms g0 fp s t r
+
+/// The members of `s` are members of `t`.
+let rec rep_mem_back (s t: Seq.seq U64.t) (r: rep s t) (z: U64.t)
+  : Lemma (requires Seq.mem z s) (ensures Seq.mem z t) (decreases r)
+  = match r with
+    | RNil _ _ -> Seq.lemma_empty s; GC.Spec.Top.PagesLive.mem_empty z
+    | RKeep #s1 #t1 r' x _ _ -> mem_snoc s1 x z; mem_snoc t1 x z; if z <> x then rep_mem_back s1 t1 r' z
+    | RDrop #s1 #t1 r' x _ -> mem_snoc s1 x z; rep_mem_back s1 t1 r' z
 
 /// A sequence is itself with no repeat inserted.
 let rec rep_refl (s: Seq.seq U64.t) : GTot (rep s s) (decreases Seq.length s) =

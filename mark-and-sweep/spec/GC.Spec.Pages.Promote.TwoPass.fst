@@ -49,12 +49,12 @@ module ML = FStar.Math.Lemmas
 #set-options "--fuel 0 --ifuel 0 --z3rlimit 20"
 
 /// What holds at the end of promotion.
-let fin (a: tal pstate) (minor: minor_state) (g0: heap) (cs: gstate pstate) : prop =
+let fin (#s: Type0) (a: tal s) (minor: minor_state) (g0: heap) (cs: gstate s) : prop =
   ctx_w a minor g0 /\ linv a minor g0 cs /\ finv minor cs /\ Sim.fwd_injective minor cs.fwd /\
   free_def_ok a.free /\ blocks_fit cs.major /\ no_infix_block cs.major /\
   CV.fwd_targets_not_free a.free cs.major cs.fwd
 
-let fin_intro (a: tal pstate) (minor: minor_state) (g0: heap) (st0: pstate) (roots: seq U64.t)
+let fin_intro (#s: Type0) (a: tal s) (minor: minor_state) (g0: heap) (st0: s) (roots: seq U64.t)
   : Lemma (requires cpre_w a minor g0 st0 roots)
           (ensures fin a minor g0 (promote a minor g0 st0 roots))
   = Sim.promote_sim a minor g0 st0 roots;
@@ -67,7 +67,7 @@ let fin_intro (a: tal pstate) (minor: minor_state) (g0: heap) (st0: pstate) (roo
 
 /// A target that is not an infix address is the copy of a nursery object.
 #push-options "--z3rlimit 30"
-let target_copy (a: tal pstate) (minor: minor_state) (g0: heap) (cs: gstate pstate) (m: U64.t)
+let target_copy (#s: Type0) (a: tal s) (minor: minor_state) (g0: heap) (cs: gstate s) (m: U64.t)
   : Lemma (requires fin a minor g0 cs /\ cs.fwd m <> 0UL /\
                     (U64.v (cs.fwd m) >= 8 /\ U64.v (cs.fwd m) < heap_size /\ U64.v (cs.fwd m) % 8 == 0) /\
                     ~(is_infix ((cs.fwd m) <: obj_addr) cs.major))
@@ -77,7 +77,7 @@ let target_copy (a: tal pstate) (minor: minor_state) (g0: heap) (cs: gstate psta
 #pop-options
 
 /// A copy is a block in use.
-let copy_block (a: tal pstate) (minor: minor_state) (g0: heap) (cs: gstate pstate) (m: U64.t)
+let copy_block (#s: Type0) (a: tal s) (minor: minor_state) (g0: heap) (cs: gstate s) (m: U64.t)
   : Lemma (requires fin a minor g0 cs /\ copy_of a minor g0 cs.major m (cs.fwd m))
           (ensures (let x : obj_addr = cs.fwd m in
                     in_use a.free cs.major x /\ Seq.mem x (objects zero_addr cs.major) /\
@@ -107,7 +107,7 @@ let body_words (x wz: nat)
     FStar.Classical.forall_intro one
 
 #push-options "--z3rlimit 30"
-let valid_from (a: tal pstate) (minor: minor_state) (g0: heap) (cs: gstate pstate) (farr: seq U64.t)
+let valid_from (#s: Type0) (a: tal s) (minor: minor_state) (g0: heap) (cs: gstate s) (farr: seq U64.t)
   : Lemma (requires fin a minor g0 cs /\ represents_fwd farr cs.fwd)
           (ensures promoted_entries_valid_from cs.major farr 0)
   = let one (i: nat{i < fwd_array_size})
@@ -145,7 +145,7 @@ let same_slot (i1 i2: nat)
   = U64.v_inj (U64.uint_to_t (i1 * 8)) (U64.uint_to_t (i2 * 8))
 
 #push-options "--z3rlimit 40"
-let disjoint_one (a: tal pstate) (minor: minor_state) (g0: heap) (cs: gstate pstate) (farr: seq U64.t)
+let disjoint_one (#s: Type0) (a: tal s) (minor: minor_state) (g0: heap) (cs: gstate s) (farr: seq U64.t)
                  (i1: nat{i1 < fwd_array_size}) (i2: nat{i2 < fwd_array_size})
   : Lemma (requires fin a minor g0 cs /\ represents_fwd farr cs.fwd /\ i1 <> i2 /\
                     (let o1 = Seq.index farr i1 in
@@ -177,7 +177,7 @@ let disjoint_one (a: tal pstate) (minor: minor_state) (g0: heap) (cs: gstate pst
 #pop-options
 
 #push-options "--z3rlimit 40"
-let disjoint (a: tal pstate) (minor: minor_state) (g0: heap) (cs: gstate pstate) (farr: seq U64.t)
+let disjoint (#s: Type0) (a: tal s) (minor: minor_state) (g0: heap) (cs: gstate s) (farr: seq U64.t)
   : Lemma (requires fin a minor g0 cs /\ represents_fwd farr cs.fwd)
           (ensures promoted_entries_disjoint cs.major farr)
   = let one (i1: nat{i1 < fwd_array_size}) (i2: nat{i2 < fwd_array_size})
@@ -217,7 +217,7 @@ let disjoint (a: tal pstate) (minor: minor_state) (g0: heap) (cs: gstate pstate)
 #pop-options
 
 #push-options "--z3rlimit 30"
-let walked (a: tal pstate) (minor: minor_state) (g0: heap) (cs: gstate pstate) (farr: seq U64.t)
+let walked (#s: Type0) (a: tal s) (minor: minor_state) (g0: heap) (cs: gstate s) (farr: seq U64.t)
   : Lemma (requires fin a minor g0 cs /\ represents_fwd farr cs.fwd)
           (ensures TP.promoted_entries_walked cs.major (in_use a.free cs.major) farr)
   = let one (i: nat{i < fwd_array_size})
@@ -246,7 +246,7 @@ let walked (a: tal pstate) (minor: minor_state) (g0: heap) (cs: gstate pstate) (
 
 /// A block in use before keeps its header, so its size and whether it is
 /// scanned.
-let old_block (a: tal pstate) (minor: minor_state) (g0: heap) (cs: gstate pstate) (obj: obj_addr)
+let old_block (#s: Type0) (a: tal s) (minor: minor_state) (g0: heap) (cs: gstate s) (obj: obj_addr)
   : Lemma (requires fin a minor g0 cs /\ in_use a.free g0 obj)
           (ensures in_use a.free cs.major obj /\ kept g0 cs.major obj /\
                    Seq.mem obj (objects zero_addr cs.major) /\
@@ -258,7 +258,7 @@ let old_block (a: tal pstate) (minor: minor_state) (g0: heap) (cs: gstate pstate
     wfh_part1_obj_bound cs.major obj
 
 #push-options "--z3rlimit 30"
-let slots_walked (a: tal pstate) (minor: minor_state) (g0: heap) (cs: gstate pstate)
+let slots_walked (#s: Type0) (a: tal s) (minor: minor_state) (g0: heap) (cs: gstate s)
                  (slots: seq U64.t) (n: nat)
   : Lemma (requires fin a minor g0 cs /\ ref_table_sound_with a.free g0 slots n)
           (ensures TP.slots_rewrite_walked cs.major (in_use a.free cs.major) cs.fwd slots n)
@@ -287,7 +287,7 @@ let word_index (m: U64.t)
     U64.v m / 8
 
 #push-options "--z3rlimit 40"
-let classified_one (a: tal pstate) (minor: minor_state) (g0: heap) (cs: gstate pstate)
+let classified_one (#s: Type0) (a: tal s) (minor: minor_state) (g0: heap) (cs: gstate s)
                    (farr slots: seq U64.t) (n: nat) (obj: obj_addr) (j: nat)
   : Lemma (requires fin a minor g0 cs /\ represents_fwd farr cs.fwd /\ n <= Seq.length slots /\
                     ref_table_complete_with a.free g0 cs.fwd slots n /\
@@ -301,6 +301,8 @@ let classified_one (a: tal pstate) (minor: minor_state) (g0: heap) (cs: gstate p
   = if in_use a.free g0 obj then begin
       old_block a minor g0 cs obj;
       let fa : hp_addr = U64.uint_to_t (U64.v obj + j * 8) in
+      ML.lemma_mult_lt_right 8 j (U64.v (wosize_of_object obj g0));
+      assert (U64.v obj <= U64.v fa /\ U64.v fa < U64.v obj + U64.v (wosize_of_object obj g0) * 8);
       assert (read_word cs.major fa == read_word g0 fa)
     end else begin
       eliminate exists (m: U64.t). cs.fwd m == (obj <: U64.t) /\ copy_of a minor g0 cs.major m (obj <: U64.t)
@@ -312,7 +314,7 @@ let classified_one (a: tal pstate) (minor: minor_state) (g0: heap) (cs: gstate p
     end
 #pop-options
 
-let classified (a: tal pstate) (minor: minor_state) (g0: heap) (cs: gstate pstate)
+let classified (#s: Type0) (a: tal s) (minor: minor_state) (g0: heap) (cs: gstate s)
                (farr slots: seq U64.t) (n: nat)
   : Lemma (requires fin a minor g0 cs /\ represents_fwd farr cs.fwd /\ n <= Seq.length slots /\
                     ref_table_complete_with a.free g0 cs.fwd slots n)
@@ -334,7 +336,7 @@ let classified (a: tal pstate) (minor: minor_state) (g0: heap) (cs: gstate pstat
 
 /// Every target is a major address, which no nursery pointer looks like.
 #push-options "--z3rlimit 30"
-let stable (a: tal pstate) (minor: minor_state) (g0: heap) (cs: gstate pstate)
+let stable (#s: Type0) (a: tal s) (minor: minor_state) (g0: heap) (cs: gstate s)
   : Lemma (requires fin a minor g0 cs) (ensures fwd_targets_stable cs.fwd)
   = reveal_opaque (`%fwd_targets_stable) (fwd_targets_stable cs.fwd);
     zero_addr_above_minor ();
@@ -363,7 +365,7 @@ let stable (a: tal pstate) (minor: minor_state) (g0: heap) (cs: gstate pstate)
 /// The theorem
 /// ---------------------------------------------------------------------------
 
-let valid_entries (a: tal pstate) (minor: minor_state) (g0: heap) (cs: gstate pstate) (farr: seq U64.t)
+let valid_entries (#s: Type0) (a: tal s) (minor: minor_state) (g0: heap) (cs: gstate s) (farr: seq U64.t)
   : Lemma (requires fin a minor g0 cs /\ represents_fwd farr cs.fwd)
           (ensures valid_fwd_entries farr)
   = let one (i: nat{i < fwd_array_size})
@@ -377,7 +379,7 @@ let valid_entries (a: tal pstate) (minor: minor_state) (g0: heap) (cs: gstate ps
 /// promotion `promote a`, with the forwarding array, and a remembered set
 /// sound and covering for what the allocator counts as free.
 #push-options "--z3rlimit 30"
-let two_pass (a: tal pstate) (minor: minor_state) (g0: heap) (st0: pstate) (roots: seq U64.t)
+let two_pass (#s: Type0) (a: tal s) (minor: minor_state) (g0: heap) (st0: s) (roots: seq U64.t)
              (farr slots: seq U64.t) (n: nat)
   : Lemma (requires cpre_w a minor g0 st0 roots /\
                     represents_fwd farr (promote a minor g0 st0 roots).fwd /\

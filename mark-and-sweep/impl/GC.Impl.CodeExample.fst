@@ -13,11 +13,9 @@
 /// (`CodeEnd.ff_gen_end`), and it is not trivial
 /// (`CodeExample.nontrivial`): the root A, A, B and K reachable, C in use
 /// and unreachable (a stop-the-world collection there frees it).  Then the
-/// start (`startg`: `EMinor`, `EStart`) on the empty nursery, its trusted
-/// conditions (`CodeEnd.ff_nursery_trusted`) proved there, so they are not
-/// unsatisfiable; when akhil's collection reports a failed promotion the
-/// run ends at the seven events (`stoppedg`), and the end theorems hold of
-/// either.
+/// start (`startg`: `EMinor`, `EStart`) on the empty nursery, where the
+/// collection does not fail (`CodeFFOwn.own_empty`): the code's state
+/// represents the nine events, and the end theorems hold of them.
 ///
 /// The witness run needs a heap of at least 32 words and a nursery of at
 /// least 4 (`FFWState.ff_room`); both sizes are the platform's, so the
@@ -256,17 +254,14 @@ fn fresh (_: unit)
 let started_es : list event = L.append (L.append (EX.pre 7) [EMinor]) [EStart]
 
 /// What the example ends with: the code's state represents the run, the
-/// seven events then the start (`started`), or, if akhil's collection
-/// reported a failed promotion, the seven events with the run ended; the
-/// end theorems hold of it; after the seven events the run is not trivial;
-/// the nursery's trusted conditions held where the start was called.
-let ex_done (c: FG.gcs) (started: bool) : slprop =
-  (if started then FG.crepg c Incremental started_es else FG.stoppedg c Incremental (EX.pre 7)) **
-  pure (CE.end_ok CF.fc Incremental W.msize W.ywords (if started then started_es else EX.pre 7) /\
-        EX.nontrivial (CF.xc (EX.pre 7)) /\ CE.ff_nursery_trusted (CF.xc (EX.pre 7)).w.cyng)
+/// seven events then the start; the end theorems hold of it; after the
+/// seven events the run is not trivial.
+let ex_done (c: FG.gcs) : slprop =
+  FG.crepg c Incremental started_es **
+  pure (CE.end_ok CF.fc Incremental W.msize W.ywords started_es /\ EX.nontrivial (CF.xc (EX.pre 7)))
 
 let ex_post (ok: bool) : slprop =
-  if ok then (exists* (c: FG.gcs) (started: bool). ex_done c started) else emp
+  if ok then (exists* (c: FG.gcs). ex_done c) else emp
 
 /// **The example**: when the heap has at least 32 words and the nursery at
 /// least 4, the run above, on a fresh state.
@@ -324,8 +319,8 @@ fn ff_example (_: unit)
     CEI.ff_gen_end c;
     EX.nontrivial7 ();
     EX.start7 ();
-    // the start (`startg`): a minor collection on the empty nursery, whose
-    // trusted conditions hold, then the cycle's start on the roots [A]
+    // the start (`startg`): a minor collection on the empty nursery, which
+    // does not fail, then the cycle's start on the roots [A]
     let vfa = V.alloc 0UL TM.fsz;
     V.to_array_pts_to vfa;
     let vq = V.alloc 0UL TM.fsz;
@@ -348,26 +343,13 @@ fn ff_example (_: unit)
     V.free vyr;
     V.to_vec_pts_to vmr;
     V.free vmr;
-    if st {
-      rewrite (if st then FG.crepg c Incremental (L.append (L.append (EX.pre 7) [EMinor]) [EStart])
-               else FG.stoppedg c Incremental (EX.pre 7))
-           as (FG.crepg c Incremental started_es);
-      CEI.ff_gen_end c;
-      rewrite (FG.crepg c Incremental started_es)
-           as (if true then FG.crepg c Incremental started_es else FG.stoppedg c Incremental (EX.pre 7));
-      fold (ex_done c true);
-      fold (ex_post true);
-      true
-    } else {
-      rewrite (if st then FG.crepg c Incremental (L.append (L.append (EX.pre 7) [EMinor]) [EStart])
-               else FG.stoppedg c Incremental (EX.pre 7))
-           as (FG.stoppedg c Incremental (EX.pre 7));
-      rewrite (FG.stoppedg c Incremental (EX.pre 7))
-           as (if false then FG.crepg c Incremental started_es else FG.stoppedg c Incremental (EX.pre 7));
-      fold (ex_done c false);
-      fold (ex_post true);
-      true
-    }
+    rewrite (if st then FG.crepg c Incremental (L.append (L.append (EX.pre 7) [EMinor]) [EStart])
+             else FG.stoppedg c Incremental (EX.pre 7))
+         as (FG.crepg c Incremental started_es);
+    CEI.ff_gen_end c;
+    fold (ex_done c);
+    fold (ex_post true);
+    true
   } else {
     fold (ex_post false);
     false

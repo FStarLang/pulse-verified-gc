@@ -640,6 +640,8 @@ let start_roots_d (sty: style) (es: list event) (tv: seq U64.t) (n: nat) (sl: li
     let k = Seq.length (LV.yroots (Y.ycabs ms) x.w.croots) in
     promote_d sty es tv n sl;
     no_oom_d sty es tv n sl;
+    FMi.closure_ff sty es;
+    FCh.promote_all_eq x.ph ms g fp rm;
     FMi.start_roots sty es mr u;
     let fwd = (C.cheney_promote (gph x.ph) ms g fp rs).GP.fwd_map in
     rsd_eq sty es tv n sl;

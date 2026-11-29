@@ -122,8 +122,6 @@ module FW2 = GC.Spec.Top.FFWMinor2
 module LV = GC.Spec.Top.PagesLive
 module Y = GC.Spec.Top.Young
 module Gl = GC.Spec.Top.CodeFFGlue
-module GenInv = GC.Gen.HeapInvariant
-module CE = GC.Spec.Top.CodeEnd
 
 /// The caller's major roots: A's word.
 let mr7 : FStar.Seq.seq FStar.UInt64.t = FStar.Seq.create 1 (concv I.vA)
@@ -142,13 +140,13 @@ let mr_ok7 (x: config CF.fc)
     FStar.Classical.forall_intro f
 #pop-options
 
-/// **What the start wrapper asks after the seven events**: idle; the
-/// nursery empty, so akhil's trusted conditions on it hold (the reset
-/// nursery's shape); no young root; the caller's major roots `mr7`.
+/// **What the start wrapper asks after the seven events**: idle; no young
+/// root; the caller's major roots `mr7`.  The nursery is empty, so the
+/// collection does not fail (`CodeFFOwn.own_empty`).
 let start7 (_: unit)
   : Lemma (requires ff_room)
           (ensures (let x = CF.xc (pre 7) in
-                    GC.Spec.Top.Iface.Idle? x.ph /\ CE.ff_nursery_trusted x.w.cyng /\
+                    GC.Spec.Top.Iface.Idle? x.ph /\ x.w.cyng == FM0.ms0 /\
                     LV.yroots (Y.ycabs x.w.cyng) x.w.croots == FStar.Seq.empty /\
                     Gl.mr_ok (pre 7) mr7))
   = xc_pre 7;
@@ -156,9 +154,6 @@ let start7 (_: unit)
     St.holds_def (I.ci 7) I.d7;
     let x = CF.xc (pre 7) in
     assert (x.w.croots == [I.vA] /\ x.w.cyng == FM0.ms0);
-    FM0.yreset_yinit FM0.ms0;
-    GenInv.minor_reset_heap_shape FM0.ms0;
-    GenInv.minor_heap_shape_elim FM0.ms0;
     I.stores_inc ();
     FW2.no_young_roots (Y.ycabs x.w.cyng) x.w.croots;
     FStar.Seq.lemma_eq_elim (LV.yroots (Y.ycabs x.w.cyng) x.w.croots) FStar.Seq.empty;
