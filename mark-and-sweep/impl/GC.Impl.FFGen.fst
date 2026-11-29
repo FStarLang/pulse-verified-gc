@@ -434,13 +434,26 @@ ghost fn tbl_room (c: gcs) (#sty: erased style) (#es: erased (list event))
   n
 }
 
+/// An empty remembered set: the table is empty.
+#push-options "--fuel 1"
+let tbl_e_empty (tv: Seq.seq U64.t) (n: nat) (rem: list M.slot)
+  : Lemma (requires Gl.tbl_e tv n rem) (ensures rem == [] ==> n == 0)
+  = eliminate exists (sl: list M.slot). Dup.tbl_d tv n sl rem
+    with begin
+      match sl with
+      | [] -> ()
+      | s :: _ -> Dup.tbl_d_mem tv n sl rem s
+    end
+#pop-options
+
 /// **`EAlloc`**: when the table has room for the block's fields, akhil's
 /// first-fit allocation at the phase (as `FFTop.allocf`), the Fill with the
 /// words `ws` (the values `vs`), then the Fill's young fields of a
 /// scannable block appended to the table, in order; returns the block's
 /// first-field address, or 0 when there is no room in the heap (then the
 /// configuration does not change).  When the table has no room, nothing is
-/// done and the result is 1 (no event; a minor collection empties it).
+/// done and the result is 1 (no event; a minor collection empties it):
+/// never when the remembered set is empty and the block fits the table.
 #push-options "--z3rlimit 40"
 fn allocg (c: gcs) (wz: U64.t{U64.v wz >= 1}) (tag: U64.t{U64.v tag < 256}) (fs: A.array U64.t) (#p: perm)
   (#ws: erased (Seq.seq U64.t)) (#sty: erased style) (#es: erased (list event)) (vs: erased (list M.value))
@@ -451,7 +464,8 @@ fn allocg (c: gcs) (wz: U64.t{U64.v wz >= 1}) (tag: U64.t{U64.v tag < 256}) (fs:
   returns o: U64.t
   ensures A.pts_to fs #p ws **
           (if o = 1UL then crepg c sty es else crepg c sty (L.append es [EAlloc (U64.v wz) (U64.v tag) vs])) **
-          pure (o == 0UL ==> CF.xc (L.append es [EAlloc (U64.v wz) (U64.v tag) vs]) == CF.xc es)
+          pure ((o == 0UL ==> CF.xc (L.append es [EAlloc (U64.v wz) (U64.v tag) vs]) == CF.xc es) /\
+                ((CF.xc es).w.crem == [] /\ U64.v wz <= SZ.v c.tcap ==> o =!= 1UL))
 {
   unfold crepg;
   with d b tv n. assert (GI.is_gen_heap c.gh d b (CF.hof (CF.xc es)) (CF.sof (CF.xc es)).FAl.fp ** A.pts_to c.tb tv ** R.pts_to c.tn n);
@@ -548,6 +562,7 @@ fn allocg (c: gcs) (wz: U64.t{U64.v wz >= 1}) (tag: U64.t{U64.v tag < 256}) (fs:
       o
     }
   } else {
+    tbl_e_empty tv (SZ.v nv) (CF.xc es).w.crem;
     fold (crepg c sty es);
     rewrite (crepg c sty es)
          as (if 1UL = 1UL then crepg c sty es else crepg c sty (L.append es [EAlloc (U64.v wz) (U64.v tag) vs]));
@@ -758,7 +773,8 @@ fn writeg (c: gcs) (obj: obj_addr) (i: U64.t) (w: U64.t) (#sty: erased style) (#
            pure (CR.allowed CF.fc sty (CF.xc es) (EWrite (M.Major o) (U64.v i) v) /\
                  U64.v obj == Abs.pos o + 8 /\ w == W.concv v)
   returns ok: bool
-  ensures (if ok then crepg c sty (L.append es [EWrite (M.Major o) (U64.v i) v]) else crepg c sty es)
+  ensures (if ok then crepg c sty (L.append es [EWrite (M.Major o) (U64.v i) v]) else crepg c sty es) **
+          pure ((CF.xc es).w.crem == [] /\ SZ.v c.tcap > 0 ==> ok)
 {
   unfold crepg;
   with d b tv n. assert (GI.is_gen_heap c.gh d b (CF.hof (CF.xc es)) (CF.sof (CF.xc es)).FAl.fp ** A.pts_to c.tb tv ** R.pts_to c.tn n);
@@ -818,6 +834,7 @@ fn writeg (c: gcs) (obj: obj_addr) (i: U64.t) (w: U64.t) (#sty: erased style) (#
          as (if true then crepg c sty (L.append es [EWrite (M.Major o) (U64.v i) v]) else crepg c sty es);
     true
   } else {
+    tbl_e_empty tv (SZ.v nv) (CF.xc es).w.crem;
     fold (crepg c sty es);
     rewrite (crepg c sty es)
          as (if false then crepg c sty (L.append es [EWrite (M.Major o) (U64.v i) v]) else crepg c sty es);

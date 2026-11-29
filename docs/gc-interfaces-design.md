@@ -4433,3 +4433,90 @@ goes:
 `GC.Spec.Top.FFNoGrow`, `FFRepeat`, `CodeFFGen`, `CodeFFWrite`,
 `CodeFFMark`, `CodeFFMinor`, `CodeFFDup`, `CodeFFGlue`, and
 `GC.Impl.FFGen`.  They are not yet in `ROOT_MODULES` (step 3).
+
+### 18.13 Step 3: the end theorems at the code (checkpoint, 2026-11-28)
+
+The user's order on 2026-11-28: step 3 before the pages marking, then
+option (c), then the pages marking.
+
+**The statement** (new modules `GC.Spec.Top.CodeEnd`, `GC.Impl.CodeEnd`).
+`end_ok c sty n ny es` is the three end theorems at one run: `es` is a run
+(`run_ok`); `gc_correct`'s conclusions (0)-(6); T1 (when no allocation
+failed, a reference program `es` is transparent to, and for each cycle a
+stop-the-world replay); T2 (for each cycle, a stop-the-world run freeing
+the same).  `end_of_run` proves it for every run of components meeting the
+contracts, from `Correct.gc_correct_ok`, `T1.t1_form` and `T2.t2_ok`.
+Every wrapper ensures its representation of the run one event longer,
+starting from the start wrappers, and every representation includes that
+its run is a run of the collector (`CodePages.good`, `CodeFF.good`).  So
+whatever sequence of wrapper calls the code makes, at its state `end_ok`
+holds of its run: `GC.Impl.CodeEnd` gives it, as a ghost function, for
+each representation:
+- pages: `Pages.Top.crep` (`pages_end`), `Pages.TopMinor.crep2`
+  (`pages_minor_end`), and the run ended at a failed promotion
+  (`stopped2`, `pages_stopped_end`);
+- first-fit: `FFTop.crepf` (`ff_end`), `FFGen.crepg` (`ff_gen_end`), and
+  the run ended at a failed promotion (`stoppedg`, `ff_stopped_end`).
+
+The pages code has no start or mark wrapper yet (the pages marking step),
+so its runs have no cycle; T1's replay and T2 are about cycles, so for
+pages they say nothing yet.
+
+**What is trusted**: the wrappers' preconditions that the representation
+does not give, which the caller supplies.  With §18.5 (the C bridge, the
+platform and the build), these are all of them:
+1. the program's obligations at each event (`CodeRun.allowed`: the event
+   is enabled, in the style, and meets `mutator_ok`), at every wrapper
+   that performs a program event.  These are `gc_correct`'s own
+   hypotheses on the program, not a gap of the code;
+2. the Fill's words: the array passed to an allocation holds the
+   encodings of the values the event names;
+3. the C bridge's roots: the young roots passed to a minor collection,
+   hand-over or start are the configuration's, in the model's order
+   (`yroots`); `startg`'s major-roots array holds exactly the major roots'
+   words (`mr_ok`);
+4. **the first-fit nursery's two conditions** (`CodeEnd.ff_nursery_trusted`
+   = `minor_guards_complete` and `minor_infix_wf`), at `FFGen.minorg` and
+   `startg` only (§18.5);
+5. the start state: the first-fit start (`initg`) takes akhil's record
+   with the mark state off at Idle (the bridge allocates it so); the pages
+   starts take any heap and arrays of the right lengths;
+6. termination: Pulse proves partial correctness, so the end theorems are
+   about the states the code reaches; the wrappers' loops are not proved
+   to terminate.
+
+**The example** (new modules `GC.Spec.Top.CodeExample`,
+`GC.Impl.CodeExample`; vacuity rule).  `ff_example` allocates a fresh
+first-fit generational state (no resource in its precondition), starts it
+with `initg` and performs through the wrappers the first seven events of
+the incremental witness run (`FFWInc.es_inc`): A, B, C, K allocated and
+filled (`allocg`), A.0 := B and A.1 := an infix pointer into K (`writeg`,
+the barrier), roots [A] (`rootsg`).  Each event's `allowed` comes from the
+witness run.  There the state represents that run, `end_ok` holds of it,
+and it is not trivial: A is a root, A, B and K are reachable, and C is in
+use and unreachable, so a stop-the-world collection there frees it
+(`nontrivial`, on the configuration's own world).  Then `startg` on the
+empty nursery, with the nursery's trusted conditions proved there
+(`start7`), so they are satisfiable: the run is then the seven events,
+`EMinor` and `EStart`; or, if akhil's collection reports a failed
+promotion (nothing proves it does not), the run ends at the seven events.
+`end_ok` holds of either.  The witness run asks a heap of at least 32
+words and a nursery of at least 4 (`ff_room`), both platform sizes
+(abstract in the interfaces), so the example tests them at run time and
+does nothing otherwise.
+
+For the example, two wrapper postconditions of `GC.Impl.FFGen` were
+strengthened (no other change): `allocg` does not return 1 (table full)
+when the remembered set is empty and the block fits the table; `writeg`
+does not fail then either.
+
+**Checks.**  New: `GC.Spec.Top.CodeEnd`, `GC.Impl.CodeEnd`,
+`GC.Spec.Top.CodeExample`, `GC.Impl.CodeExample`; changed:
+`GC.Impl.FFGen`.  Each is clean at Z3 seeds 0, 1 and 2 without `--retry`.
+The step 1 modules and these four are in `ROOT_MODULES`.
+Clean `gmake -k verify` (scratch worktree, empty `_cache`): 639 of 640
+files verified.  The one left is akhil's `GC.Gen.Run.NurseryFrame` (line
+185), which times out on this machine even with `--retry 3`, as before
+(its users check against its interface).  `GC.Spec.MarkBoundedCorrectness`
+(unchanged) timed out once on a trivial query while the machine was loaded
+and verified on the rerun.

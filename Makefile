@@ -185,6 +185,19 @@ ROOT_MODULES = \
   mark-and-sweep/impl/GC.Impl.Pages.Top.fst \
   mark-and-sweep/impl/GC.Impl.Pages.TopMinor.fst \
   mark-and-sweep/impl/GC.Impl.FFTop.fst \
+  mark-and-sweep/spec/GC.Spec.Top.FFNoGrow.fst \
+  mark-and-sweep/spec/GC.Spec.Top.FFRepeat.fst \
+  mark-and-sweep/spec/GC.Spec.Top.CodeFFGen.fst \
+  mark-and-sweep/spec/GC.Spec.Top.CodeFFWrite.fst \
+  mark-and-sweep/spec/GC.Spec.Top.CodeFFMark.fst \
+  mark-and-sweep/spec/GC.Spec.Top.CodeFFMinor.fst \
+  mark-and-sweep/spec/GC.Spec.Top.CodeFFDup.fst \
+  mark-and-sweep/spec/GC.Spec.Top.CodeFFGlue.fst \
+  mark-and-sweep/impl/GC.Impl.FFGen.fst \
+  mark-and-sweep/spec/GC.Spec.Top.CodeEnd.fst \
+  mark-and-sweep/impl/GC.Impl.CodeEnd.fst \
+  mark-and-sweep/spec/GC.Spec.Top.CodeExample.fst \
+  mark-and-sweep/impl/GC.Impl.CodeExample.fst \
   mark-and-sweep/spec/GC.Spec.Pages.Promote.FollowWitness.fst \
   mark-and-sweep/impl/GC.Impl.Pages.fst \
   generational/impl/GC.Gen.Impl.fsti \
