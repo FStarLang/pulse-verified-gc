@@ -4068,7 +4068,7 @@ empty, which akhil's `start_cycle` asks for.
 
 ### 18.9 Open issue: the native nursery's layout (U2)
 
-Established 2026-11-27 (no change made yet).
+Established 2026-11-27.  Settled 2026-11-30 by PR #65 (§18.16).
 
 - **Stock 4.14.2** (`ocaml-4.14-unchanged`, tag 4.14.2, unmodified):
   - the nursery is carved top-down: blocks are taken from
@@ -4728,3 +4728,53 @@ sweep's precondition timed out under `--z3refresh`.  The example now proves
 that slice ends in two steps (`unb`, `fin_sweeping`) and checks clean.
 No admit, assume or `divergent`; rlimits 20 and 40; no change to the
 specification or to akhil's modules.
+
+### 18.16 U2 settled: the native nursery window (PR #65, 2026-11-30)
+
+PR #65 (merged into `sheera/gc-plug` from origin/main ec304d8a) applies
+§18.9's fix in the trusted C bridge (`alloc_gen.c`).  For the length of
+every verified minor collection, native code gives the collection the run
+of blocks as its nursery, so akhil's bottom-up precondition `minor_wf`
+(`GC.Gen.MinorHeap`: a header chain from offset 0, no wosize 0, no
+`Infix_tag`, landing exactly on `bump`) holds on native code as it does on
+bytecode.  No top-down instance of `Young` is needed, and `yalloc` and
+`yrepr` keep the bottom-up layout.
+
+Checked against the merged bridge:
+- **Every call is wrapped.**  The nursery is read by two verified calls:
+  `minor_collect` (in `do_minor_gc_core`) and `full_gc` (in
+  `do_full_gc_stw`).  Both lie between `nursery_begin` (`native_window_open`)
+  and `nursery_end` (`native_window_close`).  The incremental `do_full_gc`
+  and the slices reach the nursery only through `do_minor_gc_core`.
+  `start_cycle` runs after the window closes, on the whole nursery with
+  `bump` 0, where `minor_wf` holds trivially.
+- **The window.**  Base `young_ptr`, size and `bump` the bytes used.  When
+  those are fewer than `(Max_young_wosize + 1) * 8`, one dead
+  `Abstract_tag` block below `young_ptr` pads the window (at least 16 bytes,
+  as wosize 0 is excluded).  The native nursery has one word more than that
+  bound, so the padding always fits.  An empty nursery's window is its top
+  `(Max_young_wosize + 1) * 8` bytes with `bump` 0.  `minor_base`,
+  `minor_base_addr`, `minor_heap_size_u64` and `gc_gen_heap.minor` are set to
+  the window, and `krmlinit_globals` is re-run.  It only derives
+  `minor_heap_size_sz`, `queue_size_sz` and two constants, so it disturbs no
+  state.  Root gathering runs inside the window, so roots become window
+  offsets.  The forwarding array, the queue and the snapshot are sized for
+  the whole nursery, which bounds the window.
+- **Run-time check.**  `VERGC_CHECK_NURSERY=1` walks the given nursery as
+  `minor_chain_valid` and `minor_chain_no_infix` do, and aborts unless the
+  walk lands on `bump`.
+
+What it does not give:
+- It is trusted C, checked at run time, not proved.  The C fast path
+  (`Alloc_small`, compiled allocation) stays trusted as before.
+- **Memprof.**  A sampled C allocation can run a collection while
+  `young_ptr` holds an unheaded reservation, and bytecode memprof breaks
+  `minor_wf` too.  Memprof sampling is unsupported (every
+  `tests/statmemprof` entry is in `ci/expected-failures.txt`), so this is
+  outside the supported runtime.
+- The window holds the blocks newest first (offset 0 is the latest block),
+  whereas the model's `yalloc` places the oldest first.  That is immaterial
+  to `minor_wf` and to everything proved here: the pages and first-fit Pulse
+  code allocates bottom-up itself.  It would matter only for relating
+  native OCaml runs event by event to the top-level model, which is not in
+  this plan.
