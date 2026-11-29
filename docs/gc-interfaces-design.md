@@ -4622,3 +4622,109 @@ rlimits 40 or below; no admits or assumes.  A clean `gmake -k -j6 verify`
 from a scratch worktree (HEAD b53b27c3 plus these changes) checked 642
 files; the one error is akhil's `GC.Gen.Run.NurseryFrame` line 185 (the
 known Darwin timeout, unchanged).
+
+### 18.15 The pages marking (checkpoints A-C, 2026-11-29)
+
+The user's order on 2026-11-29: the mark and the barrier on the page heap,
+with the pages minor collection inside the start wrapper, so that pages
+runs include cycles and T1 and T2 cover pages too.  akhil's step-1 route of
+§18.14 is kept (it shows our first-fit collection and his agree).
+
+**akhil's `heap_objects_dense` on page heaps.**  It holds at every point the
+code reaches.  akhil's `mark_slice` asks `MarkSlice.heap_ok`: well formed,
+dense, and the walk not empty.  The page invariant gives all three: idle,
+`pages_ok` and well formed (`PA.inv`), with `Cycle.State.ok_walk`; while
+marking, `pages_ok_mc` (well formed, `pages_ok` up to colours), with
+`Cycle.State.mc_walk`.  So his Pulse mark, root darkening
+(`darken_roots_bounded`) and barrier darkening (`check_and_darken_bounded`)
+are called on the page heap as they are.
+
+**The table's repeats (the user's choice: as first-fit, C's algorithm).**
+The barrier appends a slot exactly when akhil's `modify_records` says, so
+the table can hold a slot twice; the model remembers it once.  The pages
+collection then runs on the roots with repeats.  New, for any allocator and
+nothing about its refusals (`PromoteRepOk`): along a root loop with no failed
+allocation an address once forwarded is inert, so a repeat changes nothing;
+the promotion on the roots with repeats fails exactly when the one on the
+roots once does (`promote_rep_failed`), and when neither fails they are the
+same (`promote_rep_ok`).  First-fit's `FFRepeat` needed "first-fit never
+makes room for a size it refused" (`FFNoGrow`); this does not.
+
+**New modules** (no specification change; akhil's modules unchanged):
+- `GC.Spec.Top.PromoteRepOk`: the repeat lemmas above, generic.
+- `GC.Spec.Top.CodePagesDup`: the table with repeats at the pages
+  configuration (`rsd`, `rep_tbl`, `rsd_mem`, `prefix_same`, soundness and
+  cover for the phase's free); the barrier's table (`write_tbl`,
+  `records_agree`); the events that leave the remembered set, the slices
+  among them (`rem_leave3`).
+- `GC.Spec.Top.CodePagesOwn`: the pages collection on the code's roots is
+  the model's `EMinor` (`own_ok`), its failure is the model's `OutOfRoom`
+  (`own_failed`, `own_stop`), the rewritten young roots with the caller's
+  major roots are the start's roots (`own_roots`, the `Done` chain of
+  `CodeFFMinor` ported to pages), akhil's mark cache across it
+  (`own_cache`: the copies are black while marking), and no failure on the
+  empty nursery (`own_empty`).
+- `GC.Spec.Top.CodePagesMark`: the slice heap (`slice_heap`), a slice as
+  `ESlice` of its moves (`slice_cfg`), the hand-over (`handover_ready`),
+  nothing grey while idle (`idle_no_grey`: a block not in use is blue on a
+  page heap), the start (`start_cfg`), the mark cache across a page
+  allocation and its Fill (`alloc_cache`).  The move-by-move link of
+  `CodeFFMark` is about heaps only and is used as it is.
+- `GC.Spec.Top.CodePagesWrite`: the barrier on the page heap
+  (`write_major`, `write_young`).
+- `GC.Impl.Pages.TopMark` (Pulse): `crep3` (step 1's `crep`, akhil's mark
+  cache in cells of our own, the nursery, the table with repeats) and the
+  wrappers `init3`, `alloc3`, `yalloc3`, `ywrite3`, `write3`, `slice3`
+  (`ESlice`, then `EHandover` when marking is over), `sweep3`, `roots3`,
+  `read3`, `minor3`, `start3` (`EMinor`, then `EStart`); `stopped3`.
+
+**A gap of first-fit closed for pages.**  A failed allocation of the pages
+collection is the model's `OutOfRoom` event: the run one event longer has
+stopped (`stopped3`), as step 2's `stopped2`.  (First-fit's run still ends
+with no event there, §18.14.)
+
+**The example** (new modules `GC.Spec.Top.CodePagesExample`,
+`GC.Impl.CodePagesExample`; vacuity rule).  `pages_example` allocates a
+fresh pages state (the heap, the page arrays, the nursery, the table, the
+mark cells), starts it (`init3`) and performs through the wrappers the
+first seven events of the pages incremental witness run (`PWIncB.es_inc`):
+A, B, C and K allocated and filled, A.0 := B, B.0 := an infix pointer into
+K, roots [A].  There the state is not trivial (`nontrivial`): the root A,
+A, B and K reachable, C in use and unreachable.  Then a whole cycle:
+`start3` (`EMinor` on the empty nursery, which cannot fail, then `EStart`),
+one unbounded `slice3` (akhil's slice ends marking with an unbounded
+budget, then `EHandover`), and `sweep3` until `EEnd`.  The sweep loop is
+proved to end: each `ESweep` moves the page cursor past the unit it
+sweeps, and once the cursor reaches `n_pages` the next step can only be
+`EEnd` (`sweep_moves`).  At the end the run is idle again, it contains the
+hand-over, and `end_ok` holds of it: `gc_correct`'s conclusions, T1, and T2
+for its cycle.  The witness needs 12 pages and a nursery of 4 words
+(`pw_room`), platform sizes, so the example tests them at run time.
+
+For the example, four wrappers of `TopMark` promise more (no other
+change): `start3` ends at marking, a finished `slice3` at sweeping,
+`slice3` with an unbounded budget finishes, `sweep3` is the model's step,
+and `alloc3` returns the page allocator's address.
+
+**Open.**
+- The wrappers are not in the `pages-c` extraction, so the C runtime does
+  not run them yet and the 5% rule is not measured.
+- As for first-fit, the program's obligations at each event, the Fill's
+  words and the caller's young and major roots stay trusted (§18.5,
+  §18.13 items 1-3).  `init3` zeroes the heap itself, so the pages start
+  state is not trusted.
+
+**Checks.**  The ten new and changed modules are in `ROOT_MODULES`.  Each is
+clean without `--retry` at Z3 seeds 0, 1 and 2, the three impl modules
+with the Makefile's `--z3refresh` (seconds, seeds 0/1/2):
+`PromoteRepOk` 55/12/13, `CodePagesDup` 247/260/250, `CodePagesOwn`
+359/366/362, `CodePagesMark` 297/601/617, `CodePagesWrite` 396/485/487,
+`Impl.Pages.TopMark` 1355/1352/1352, `Impl.CodeEnd` 301/302/302,
+`CodePagesExample` 148/234/174, `Impl.CodePagesExample` 1109/1109/1126.
+A clean `gmake -k -j6 verify` of the tree checks 650 files.  Its one
+failure is `GC.Gen.Run.NurseryFrame` (185), which the build already timed
+out on before this work.  The first full run also failed in the example: its
+sweep's precondition timed out under `--z3refresh`.  The example now proves
+that slice ends in two steps (`unb`, `fin_sweeping`) and checks clean.
+No admit, assume or `divergent`; rlimits 20 and 40; no change to the
+specification or to akhil's modules.

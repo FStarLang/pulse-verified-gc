@@ -31,6 +31,7 @@ module CF = GC.Spec.Top.CodeFF
 module CE = GC.Spec.Top.CodeEnd
 module PT = GC.Impl.Pages.Top
 module TM = GC.Impl.Pages.TopMinor
+module PK = GC.Impl.Pages.TopMark
 module FT = GC.Impl.FFTop
 module FG = GC.Impl.FFGen
 
@@ -69,6 +70,31 @@ ghost fn pages_stopped_end (c: TM.cstate) (#sty: erased style) (#es: erased (lis
   unfold TM.stopped2;
   CE.pages_end sty es;
   fold (TM.stopped2 c sty es)
+}
+
+/// **The pages code with its mark, barrier and cycles**
+/// (`GC.Impl.Pages.TopMark`): allocation, the barrier, the mark, the sweep,
+/// the minor collection and the start.
+ghost fn pages_mark_end (c: PK.pcs) (#sty: erased style) (#es: erased (list event))
+  requires PK.crep3 c sty es
+  ensures PK.crep3 c sty es ** pure (CE.end_ok CP.pc sty W.msize W.ywords es)
+{
+  unfold PK.crep3;
+  unfold PT.crep;
+  CE.pages_end sty es;
+  fold (PT.crep c.PK.heap c.PK.t c.PK.pr c.PK.cr sty es);
+  fold (PK.crep3 c sty es)
+}
+
+/// **The pages run stopped** at a failed allocation of a minor collection:
+/// the model's `OutOfRoom`.
+ghost fn pages_mark_stopped_end (c: PK.pcs) (#sty: erased style) (#es: erased (list event))
+  requires PK.stopped3 c sty es
+  ensures PK.stopped3 c sty es ** pure (CE.end_ok CP.pc sty W.msize W.ywords es)
+{
+  unfold PK.stopped3;
+  CE.pages_end sty es;
+  fold (PK.stopped3 c sty es)
 }
 
 /// ---------------------------------------------------------------------------
