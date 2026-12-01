@@ -123,13 +123,13 @@ ghost fn ff_gen_end (c: FG.gcs) (#sty: erased style) (#es: erased (list event))
   fold (FG.crepg c sty es)
 }
 
-/// **The first-fit run ended** at a failed allocation of a minor
-/// collection: the run up to the collection.
+/// **The first-fit run stopped** at a failed allocation of a minor
+/// collection: the run ends with that `EMinor`, the model's `OutOfRoom`.
 ghost fn ff_stopped_end (c: FG.gcs) (#sty: erased style) (#es: erased (list event))
   requires FG.stoppedg c sty es
   ensures FG.stoppedg c sty es ** pure (CE.end_ok CF.fc sty W.msize W.ywords es)
 {
   unfold FG.stoppedg;
-  CE.ff_end sty es;
+  GC.Spec.Top.FFStop.stopped_end sty es;
   fold (FG.stoppedg c sty es)
 }

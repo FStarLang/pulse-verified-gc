@@ -344,7 +344,7 @@ fn ff_example (_: unit)
     V.to_vec_pts_to vmr;
     V.free vmr;
     rewrite (if st then FG.crepg c Incremental (L.append (L.append (EX.pre 7) [EMinor]) [EStart])
-             else FG.stoppedg c Incremental (EX.pre 7))
+             else FG.stoppedg c Incremental (L.append (EX.pre 7) [EMinor]))
          as (FG.crepg c Incremental started_es);
     CEI.ff_gen_end c;
     fold (ex_done c);

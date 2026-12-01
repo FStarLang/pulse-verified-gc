@@ -52,8 +52,9 @@
 /// The collection reads the nursery only where it follows, so `minorg` and
 /// `startg` ask nothing of it beyond the run (design doc §18.14; until then
 /// they called akhil's `minor_collect_with`, whose nursery conditions were a
-/// trusted precondition).  When an allocation of the collection fails the
-/// run ends with no event (`stoppedg`).  `allocg` and `writeg` do nothing
+/// trusted precondition).  When an allocation of the collection fails, the
+/// model's `EMinor` is `OutOfRoom` and the run has stopped (`stoppedg`,
+/// `FFStop.own_stop`).  `allocg` and `writeg` do nothing
 /// when the table is full (results 1 and false).
 
 module GC.Impl.FFGen
@@ -116,6 +117,7 @@ module Y = GC.Spec.Top.Young
 module Own = GC.Spec.Top.CodeFFOwn
 module FMn = GC.Impl.FFMinor
 module FM0 = GC.Spec.Top.FFWMinor0
+module FSt = GC.Spec.Top.FFStop
 
 #set-options "--fuel 0 --ifuel 1 --z3rlimit 20"
 
@@ -862,25 +864,23 @@ module CB = GC.Gen.CheneyBFS
 module GP = GC.Gen.Promote
 module AC2 = Pulse.Lib.Array.Core
 
-/// **The run ended**: an allocation of the minor collection failed.  The
-/// model's `EMinor` is `OutOfRoom` exactly when the promotion leaves an
-/// object it attempted unforwarded (`FFMinor.closure`); that a failed
-/// allocation does is not proved here, so no event follows (design doc
-/// §18.11, §18.14): the run `es` is the code's up to the call, and the state
-/// is the code's.
+/// **The run stopped**: an allocation of the minor collection failed, so
+/// the promotion left an object it attempted unforwarded and the model's
+/// `EMinor` was `OutOfRoom` (`FFStop.own_stop`, design doc §18.17).  The
+/// run `es` ends with that `EMinor`; the state is the code's.
 let stoppedg (c: gcs) (sty: style) (es: list event) : slprop =
   exists* (d: minor_heap) (b: U64.t) (g: SB.heap) (fp: U64.t) (ph: Ph.gc_phase) (sp: MP.scan_pos)
           (tv: Seq.seq U64.t) (n: SZ.t).
     GI.is_gen_heap c.gh d b g fp ** GI.gen_phase c.gh g ph ** GI.mark_state c.gh g ph sp **
-    A.pts_to c.tb tv ** R.pts_to c.tn n ** pure (CF.good sty es)
+    A.pts_to c.tb tv ** R.pts_to c.tn n ** pure (FSt.stopped_ok sty es)
 
 /// **The collection on the glue's roots**: the program's young roots `yv`
 /// (given by the caller, in the model's order), then the young words of the
 /// table's slots (`CodeFFDup.rsd`); our own collection at the phase
 /// (`GC.Impl.FFMinor.minor_collect`, design doc §18.14), which is the
 /// model's on those roots and asks nothing of the nursery beyond the run.
-/// When no allocation failed, `EMinor`, the table emptied; otherwise the run
-/// ends (`stoppedg`).  Returns the rewritten roots (`roots_after`: with the
+/// When no allocation failed, `EMinor`, the table emptied; otherwise
+/// `EMinor` is `OutOfRoom` and the run has stopped (`stoppedg`).  Returns the rewritten roots (`roots_after`: with the
 /// caller's major roots `mr`, the members of the roots' major words after
 /// the collection), in a vector the caller frees; the success flag in
 /// `okr`.
@@ -895,7 +895,7 @@ fn minor_run (c: gcs) (fa: A.array U64.t) (q: AC2.larray U64.t FA.queue_size) (y
   returns rv: V.vec U64.t
   ensures exists* fv' qv' rs2 ok.
             A.pts_to fa fv' ** A.pts_to q qv' ** A.pts_to yr #p yv ** R.pts_to okr ok ** V.pts_to rv rs2 **
-            (if ok then crepg c sty (L.append es [EMinor]) else stoppedg c sty es) **
+            (if ok then crepg c sty (L.append es [EMinor]) else stoppedg c sty (L.append es [EMinor])) **
             pure (V.is_full_vec rv /\ ((CF.xc es).w.cyng == FM0.ms0 ==> ok) /\
                   (ok ==> Gl.roots_after es mr rs2 /\ (CF.xc (L.append es [EMinor])).ph == (CF.xc es).ph /\
                           (CF.xc (L.append es [EMinor])).w.cyng == minor_reset (CF.xc es).w.cyng /\
@@ -947,13 +947,14 @@ fn minor_run (c: gcs) (fa: A.array U64.t) (q: AC2.larray U64.t FA.queue_size) (y
             (FG.spof (scan_of (CF.xc (L.append es [EMinor])))));
     fold (crepg c sty (L.append es [EMinor]));
     rewrite (crepg c sty (L.append es [EMinor]))
-         as (if ok then crepg c sty (L.append es [EMinor]) else stoppedg c sty es);
+         as (if ok then crepg c sty (L.append es [EMinor]) else stoppedg c sty (L.append es [EMinor]));
     rv
   } else {
     fold (GI.mark_state c.gh s2 (FAl.gph (CF.xc es).ph) (FG.spof (scan_of (CF.xc es))));
-    fold (stoppedg c sty es);
-    rewrite (stoppedg c sty es)
-         as (if ok then crepg c sty (L.append es [EMinor]) else stoppedg c sty es);
+    FSt.own_stop sty es tv (SZ.v n);
+    fold (stoppedg c sty (L.append es [EMinor]));
+    rewrite (stoppedg c sty (L.append es [EMinor]))
+         as (if ok then crepg c sty (L.append es [EMinor]) else stoppedg c sty (L.append es [EMinor]));
     rv
   }
 }
@@ -961,9 +962,8 @@ fn minor_run (c: gcs) (fa: A.array U64.t) (q: AC2.larray U64.t FA.queue_size) (y
 
 /// **`EMinor`**: the collection on the program's young roots `yv` and the
 /// table's slots, the table emptied.  Returns false when an allocation of
-/// the collection failed (never on the empty nursery): the run has ended
-/// (no event).  The
-/// forwarding array and the queue are scratch space.
+/// the collection failed (never on the empty nursery): `EMinor` was
+/// `OutOfRoom`, the run has stopped.  The forwarding array and the queue are scratch space.
 fn minorg (c: gcs) (fa: A.array U64.t) (q: AC2.larray U64.t FA.queue_size) (yr: A.array U64.t) (k0: SZ.t)
   (#p: perm) (#yv: erased (Seq.seq U64.t)) (#sty: erased style) (#es: erased (list event))
   requires crepg c sty es ** A.pts_to fa 'fv ** A.pts_to q 'qv ** A.pts_to yr #p yv **
@@ -972,7 +972,7 @@ fn minorg (c: gcs) (fa: A.array U64.t) (q: AC2.larray U64.t FA.queue_size) (yr: 
                  SZ.fits (SZ.v k0 + SZ.v c.tcap))
   returns ok: bool
   ensures (exists* fv' qv'. A.pts_to fa fv' ** A.pts_to q qv') ** A.pts_to yr #p yv **
-          (if ok then crepg c sty (L.append es [EMinor]) else stoppedg c sty es) **
+          (if ok then crepg c sty (L.append es [EMinor]) else stoppedg c sty (L.append es [EMinor])) **
           pure ((CF.xc es).w.cyng == FM0.ms0 ==> ok)
 {
   let mut okr = false;
@@ -1029,8 +1029,8 @@ let dark_eq (rs2 mr dv: Seq.seq U64.t) (k: nat)
 /// rewritten young roots (the first `k0` of the collection's roots) and the
 /// caller's major roots `mrv` (any order, repeats allowed: `mr_ok`) -- and
 /// enters marking.  Idle only.  Returns false when an allocation of the
-/// collection failed (never on the empty nursery): the run has ended (no
-/// event).
+/// collection failed (never on the empty nursery): `EMinor` was
+/// `OutOfRoom`, the run has stopped (no `EStart`).
 #push-options "--z3rlimit 40"
 fn startg (c: gcs) (fa: A.array U64.t) (q: AC2.larray U64.t FA.queue_size) (yr: A.array U64.t) (k0: SZ.t)
   (mra: A.array U64.t) (km: SZ.t)
@@ -1042,7 +1042,7 @@ fn startg (c: gcs) (fa: A.array U64.t) (q: AC2.larray U64.t FA.queue_size) (yr: 
                  Seq.length mrv == SZ.v km /\ Gl.mr_ok es mrv /\ T.Idle? (CF.xc es).ph)
   returns ok: bool
   ensures (exists* fv' qv'. A.pts_to fa fv' ** A.pts_to q qv') ** A.pts_to yr #p yv ** A.pts_to mra #pm mrv **
-          (if ok then crepg c sty (L.append (L.append es [EMinor]) [EStart]) else stoppedg c sty es) **
+          (if ok then crepg c sty (L.append (L.append es [EMinor]) [EStart]) else stoppedg c sty (L.append es [EMinor])) **
           pure ((CF.xc es).w.cyng == FM0.ms0 ==> ok)
 {
   let mut okr = false;
@@ -1050,7 +1050,7 @@ fn startg (c: gcs) (fa: A.array U64.t) (q: AC2.larray U64.t FA.queue_size) (yr: 
   with rs2 okv. assert (V.pts_to rv rs2 ** R.pts_to okr okv);
   let ok = !okr;
   if ok {
-    rewrite (if okv then crepg c sty (L.append es [EMinor]) else stoppedg c sty es)
+    rewrite (if okv then crepg c sty (L.append es [EMinor]) else stoppedg c sty (L.append es [EMinor]))
          as (crepg c sty (L.append es [EMinor]));
     let dlen = SZ.add k0 km;
     let dv = V.alloc 0UL dlen;
@@ -1095,12 +1095,12 @@ fn startg (c: gcs) (fa: A.array U64.t) (q: AC2.larray U64.t FA.queue_size) (yr: 
     V.to_vec_pts_to rv;
     V.free rv;
     rewrite (crepg c sty (L.append (L.append es [EMinor]) [EStart]))
-         as (if ok then crepg c sty (L.append (L.append es [EMinor]) [EStart]) else stoppedg c sty es);
+         as (if ok then crepg c sty (L.append (L.append es [EMinor]) [EStart]) else stoppedg c sty (L.append es [EMinor]));
     ok
   } else {
     V.free rv;
-    rewrite (if okv then crepg c sty (L.append es [EMinor]) else stoppedg c sty es)
-         as (if ok then crepg c sty (L.append (L.append es [EMinor]) [EStart]) else stoppedg c sty es);
+    rewrite (if okv then crepg c sty (L.append es [EMinor]) else stoppedg c sty (L.append es [EMinor]))
+         as (if ok then crepg c sty (L.append (L.append es [EMinor]) [EStart]) else stoppedg c sty (L.append es [EMinor]));
     ok
   }
 }

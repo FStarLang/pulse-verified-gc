@@ -2355,7 +2355,8 @@ Every statement below is under `ff_room` only.
   objects in both phases (§15).
 - **One allocation size per object, and no coalescing.**  The layout keeps
   garbage away from free blocks, so the sweep's coalescing case (a free
-  block grown over the next one) is not exercised.
+  block grown over the next one) is not exercised.  (A separate run
+  covers it: §18.18.)
 
 ### 14.6 Checking
 
@@ -2544,6 +2545,9 @@ configuration, and the run's configuration after the step is that result
 (`step_minor2`).
 
 ### 15.5 Coalescing: not built
+
+*Built 2026-11-30 as a separate run, without changing this layout
+(§18.18).*
 
 In the layout, garbage never sits next to a free block.  C is freed with
 K below it and B above it, both in use.  A coalescing step needs three
@@ -3579,6 +3583,8 @@ That is because a path from a root is a path in the reference store
 
 ### 17.7 Coalescing for first-fit: not built
 
+*Built 2026-11-30 as a separate run (§18.18).*
+
 The coalescing case was optional.  The pages stage took 23 modules, so it
 was not done.  §15.5 still holds: it needs a new layout shared by both
 first-fit runs, which changes their first events.  It also needs a model
@@ -4604,11 +4610,8 @@ akhil's collection, given his conditions, is the model's step (with
 `FFCheney`, U4).
 
 **Open.**
-- A failed allocation still ends the run with no event.  The model's
-  `EMinor` is `OutOfRoom` exactly when the promotion leaves an attempted
-  object unforwarded.  That a failed allocation does so (first-fit never
-  makes room for a size it refused, `FFNoGrow`) is not proved; with it,
-  the failure would be the model's `OutOfRoom` event.
+- ~~A failed allocation still ends the run with no event.~~  Closed
+  2026-11-30 (§18.17): the failure is the model's `OutOfRoom` event.
 - The C runtime (`generational/snapshot`) still calls akhil's
   `minor_collect_with`; `FFGen` and the new modules are not extracted yet,
   so switching to `FFMinor.minor_collect` and measuring it against the 5%
@@ -4680,8 +4683,8 @@ makes room for a size it refused" (`FFNoGrow`); this does not.
 
 **A gap of first-fit closed for pages.**  A failed allocation of the pages
 collection is the model's `OutOfRoom` event: the run one event longer has
-stopped (`stopped3`), as step 2's `stopped2`.  (First-fit's run still ends
-with no event there, §18.14.)
+stopped (`stopped3`), as step 2's `stopped2`.  (First-fit's run still ended
+with no event there, §18.14; closed in §18.17.)
 
 **The example** (new modules `GC.Spec.Top.CodePagesExample`,
 `GC.Impl.CodePagesExample`; vacuity rule).  `pages_example` allocates a
@@ -4778,3 +4781,144 @@ What it does not give:
   code allocates bottom-up itself.  It would matter only for relating
   native OCaml runs event by event to the top-level model, which is not in
   this plan.
+
+### 18.17 First-fit: a failed allocation is the model's `OutOfRoom` (2026-11-30)
+
+The gap of §18.14: when an allocation of our first-fit collection failed,
+the run ended with no event.  The model's `EMinor` is `OutOfRoom` exactly
+when the promotion leaves an object it attempted unforwarded (the closure
+fails, `FFMinor.closure`).  Now proved: a failed allocation leaves the
+closure open, so the run ends with the model's `EMinor`, which is
+`OutOfRoom`, and the run has stopped.
+
+**New module `GC.Spec.Top.FFStop`.**
+- **Stuck objects.**  The refused object is `stuck`: a nursery object, not
+  infix, with a body, not forwarded, and no blue block of its size
+  (`FFNoGrow.nofit`).  A stuck object stays stuck at every later step
+  (`stuck_one`).  First-fit never makes a blue block of a refused size
+  (`FFRepeat.nofit_keep`), so its forwarding is refused again
+  (`FFRepeat.fwd0_keep`).
+- **The loops.**  The root, field and scan loops keep the context, extend
+  the queue and keep every stuck object (`fields_keeps`, `roots_keeps`,
+  `scan_keeps`).  A failing forwarding leaves its address's object stuck
+  (`one_fail`), whether the address is the object or an infix pointer into
+  a closure.  So a failure in the roots leaves a root uncovered at the end
+  (`roots_case`), and a failure in the scan leaves a field of a queued
+  object uncovered (`scan_case`).  Either way the closure fails
+  (`promote_fail`).  The loop context is hidden (`rc`, opaque) behind four
+  small lemmas: without that, trivial side conditions timed out at seeds
+  1 and 2.
+- **At the code's run.**  `own_open`: when our collection reports a failed
+  allocation (`CodeFFOwn.ofailed`), the model's promotion on its own roots
+  leaves the closure open.  The promotion on the glue's roots is the
+  model's, and the roots have the same members (`own_promote`, using
+  `FFRepeat.promote_rep_w`, which already holds with failures).
+  `minor_oor`: then the model's `EMinor` sets `stopped`.  `own_stop`: the
+  run one event longer is a run that has stopped (`stopped_ok`: `run_ok`
+  and `stopped`).  `stopped_end`: `end_ok` holds of it.
+
+**Changed.**
+- `GC.Impl.FFGen`: `stoppedg` now holds the run ending with the failed
+  `EMinor` (`FFStop.stopped_ok`), not the run before it.  `minorg` and
+  `startg` (through `minor_run`) end in `stoppedg c sty (es @ [EMinor])`
+  when an allocation failed.
+- `GC.Impl.CodeEnd.ff_stopped_end`: `end_ok` from `FFStop.stopped_end`.
+- `GC.Impl.CodeExample`: the stopped branch's run name.
+- `Makefile`: `FFStop` in `ROOT_MODULES`.
+
+The first-fit and pages runs now treat a failed allocation the same way,
+and no step of either run ends without an event.  No specification
+change.
+
+**Checks.**  Clean without `--retry` at Z3 seeds 0, 1 and 2, the impl
+modules with the Makefile's `--z3refresh` (seconds, seeds 0/1/2):
+`FFStop` 139/139/139, `Impl.FFGen` 551/545/550, `Impl.CodeEnd`
+305/305/303, `Impl.CodeExample` 312/315/314, `Impl.CodePagesExample`
+374/374/382 (rechecked because they depend on `FFGen`).  No admits or
+assumes; rlimits 20 and 40.
+
+Clean `gmake -k -j3 verify` from an empty cache in a scratch worktree
+(2h40m): 651 checked files.  The one failure is the known Darwin timeout
+in akhil's `GC.Gen.Run.NurseryFrame` (line 185), as at every checkpoint
+since §18.15.
+
+### 18.18 First-fit: a witness run whose sweep coalesces (2026-11-30)
+
+§15.5 and §17.7 left the sweep's coalescing case without a witness run:
+the first-fit runs keep garbage away from free blocks.  Rather than change
+their layout (32 modules depend on `FFWState.wst`), a separate, short run
+covers it.
+
+**The run** (`FFWCoal.es_coal`, sequential style, from the allocator's
+initial heap, under `ff_room`):
+
+| # | Event | What happens |
+|---|---|---|
+| 0 | `EAlloc 2 0 [1; 1]` | A, right above the free block at 0 |
+| 1 | `ERoots []` | A is garbage |
+| 2 | `EStart` | nothing reachable, nothing greyed |
+| 3 | `EHandover` | nothing to mark |
+| 4 | `ESweep` | the free block, left alone |
+| 5 | `ESweep` | A, white, right after the free block: **merged** |
+| 6 | `EEnd` | the cycle ends |
+
+At event 5 akhil's fused sweep takes its merge case (the previous block is
+free, the current one white): it writes one header, the free block's,
+growing it over A, and leaves the free-list pointer alone.
+
+**New modules.**
+- `GC.Spec.Top.FFWCoalHeap` (the heaps and the merge on the bytes).
+  - `mM`: the model heap after the merge.  It is one free block of
+    `msize - 1` fields, whose fields hold A's old words: A's header word
+    and A's two fields.  The model reads a free block's field words, so
+    they are part of the heap.  A's old header word is read the way the
+    abstraction reads any word (`absv`).  The nursery's size is abstract
+    in `GC.Gen.Base`'s interface, so whether that word reads as an
+    integer or as a nursery offset is not fixed, and the proof does not
+    need to fix it.
+  - `okM`: `mM` is representable (`same_shape` with the initial heap).
+  - `sweep_merge_step`: akhil's `FusedSweep.sweep_step` at a white block
+    right after the free block writes `free_header (f + wz + 1)` at the
+    free block and nothing else, keeps `fp`, and moves the cursor past the
+    block.  It is the merge-case counterpart of `FFWSweep.sweep_white`.
+  - `sweep_merge`: the first-fit sweep step (`FFSweep.ffstep`) at A takes
+    a heap that represents the heap before the merge to one that
+    represents `mM`, with the cursor at the end of the heap.
+- `GC.Spec.Top.FFWCoal` (the run).
+  - `hm`: as `FFWStep.holds`, for a configuration described by any model
+    heap (the last two configurations are not `wst` records).
+  - `h0`-`h7`: what each configuration is, through `next`.  `ok0`-`ok6`:
+    each event is allowed.
+  - `coal_run_ok`: `run_ok` of the run.  `ff_vacuity_coal`: every
+    hypothesis of `gc_correct` and `gc_correct_local` holds of it
+    (`components_ok`, `run_ok`, `run_hyps`).
+  - `coal_merges`: before event 5 the heap has two blocks, the free block
+    of `msize - 4` fields and A (white, 2 fields, right after it).  After
+    it the free block has `msize - 1` fields, A is no block, and the run
+    then ends idle.
+
+**The memory problem.**  The first version, one module, was killed twice
+for low memory without reaching a result.  Split into the two modules, its
+heap part reached its first error in seconds: the old proof that A's
+header word is an integer (`VInt 2048`) could not hold, because the
+nursery's size is abstract.  The proof normalised `pack_header`'s 64-bit
+operations to get 2048 (`assert_norm`), which is the likely memory cost.
+Both are gone: the word is `absv hA`.  Three other proof steps were
+filled in (`mM_shape`, a bound in `sweep_merge`, `no_dark` at the start),
+and the `ok` lemmas take the run's length as a precondition, as
+`FFWSeq`'s do.
+
+**Not covered.**  A merge of two free blocks (a free block after a free
+block) does not happen: the sweep visits the free block before A, and
+first-fit never makes two adjacent free blocks in this run.  The merged
+block is not allocated from afterwards.
+
+**Checks.**  Clean without `--retry` at Z3 seeds 0, 1 and 2, each seed on
+its own throwaway copy of the cache, one check at a time (seconds, seeds
+0/1/2): `FFWCoalHeap` 24/25/25, `FFWCoal` 22/24/23.  No admits or assumes;
+rlimits 20 and 40.  Both are in `ROOT_MODULES`.  No specification change.
+
+Clean `gmake -k -j3 verify` from an empty cache in a scratch worktree
+(1h51m), with steps 2 and 3 in the tree: 653 checked files.  The one
+failure is the known Darwin timeout in akhil's `GC.Gen.Run.NurseryFrame`
+(line 185).
