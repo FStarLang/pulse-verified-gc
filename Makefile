@@ -197,6 +197,7 @@ ROOT_MODULES = \
   mark-and-sweep/spec/GC.Spec.Top.FFStop.fst \
   mark-and-sweep/spec/GC.Spec.Top.FFWCoalHeap.fst \
   mark-and-sweep/spec/GC.Spec.Top.FFWCoal.fst \
+  mark-and-sweep/spec/GC.Spec.Top.T1Phys.fst \
   mark-and-sweep/impl/GC.Impl.FFForward.fst \
   mark-and-sweep/impl/GC.Impl.FFMinor.fst \
   mark-and-sweep/impl/GC.Impl.FFGen.fst \

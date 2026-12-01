@@ -4922,3 +4922,82 @@ Clean `gmake -k -j3 verify` from an empty cache in a scratch worktree
 (1h51m), with steps 2 and 3 in the tree: 653 checked files.  The one
 failure is the known Darwin timeout in akhil's `GC.Gen.Run.NurseryFrame`
 (line 185).
+
+### 18.19 Physical equality in T1 (2026-12-01)
+
+T1 (§16.15) says the collector is invisible to the program: every run
+with no failed allocation is `transparent` for a reference program, under
+renamings `ι i` from reference objects to blocks.  It did not say that the
+program's `==` is preserved.  Now proved, for T1's own witness, at every
+point of the run.  `t1` and `transparent` are unchanged (option (A),
+approved 2026-12-01).
+
+**New module `GC.Spec.Top.T1Phys`.**
+- **Statements.**
+  - `phys_eq ι x`: two values the program holds (`Run.held`: its roots,
+    and the pointer fields of the major and young blocks it can reach)
+    are equal exactly when the reference values they stand for (`vcorr`)
+    are.
+  - `phys_words enc ι x`: the same for the machine words, `enc v1 ==
+    enc v2` exactly when the reference values are equal, for any encoding
+    `enc` that is one to one on the words the heap can hold (`enc_ok`).
+  - `held_named ι x`: every value the program holds stands for a
+    reference value, so the two statements are not vacuous.
+  - `t1_phys c sty`: T1's shape, with all three at every point `i <=
+    length es` for the same `prog` and `ι`.
+- **Results.**
+  - `t1_phys_ok c sty`: `t1_phys`, for any components and either style
+    (from `T1Rep.t1_run2`, the witness of T1).
+  - `byte_enc_ok`: the byte heap's encoding `Word.concv` is one to one on
+    the words it can hold (from `absv_concv`).  `ff_words`,
+    `pages_words`: so for the first-fit and pages collectors (`FFComps.fc`,
+    `PagesComps.pc`), two machine words the program holds are equal
+    exactly when their reference values are.
+- **Proof.**
+  - Values.  A reference value fixes the value (`T1Tr.tv_unique`).  A
+    pointer the program holds targets a visible block (`TrVis.vis_root`,
+    `vis_field`), and `scorr` renames one reference object to each
+    visible block (`inj`), so the value fixes the reference object; the
+    offset follows (`phys_pair`, `phys_at`).
+  - Words.  Every value the program holds is a storable word
+    (`held_storable`):
+    - an integer stands for a reference integer, and every reference
+      integer came from a run event whose values the program's
+      obligations make storable (`rints`, by induction on the reference
+      program: `rints_step`, `event_of`, `rints_upto`);
+    - a pointer resolves inside a block with a field (its reference
+      object has one, `rints`) of a well-formed heap (`gc_correct`'s
+      `concl_point`), so it is in range, and the representation is
+      faithful, so it is storable.
+- **Not vacuous.**  A variant claiming `v1 == v2 <==> rv1 =!= rv2` fails to
+  check (scratch copy, not kept).
+
+**akhil's result.**  `GC.Gen.Run.Observation.physical_equality` is the
+analogous result in akhil's run model: two words that represent valid
+ideal values (`value_rep`) under his simulation invariant (`sim_inv`) are
+equal exactly when the values are.  It is not used here: our runs
+(`GC.Spec.Top.Run`) are not linked to his `sim_inv`; only the minor
+collection is (§18.11).  Linking the two run models would be a separate
+piece of work.
+
+**What it does not cover.**  The values are the program's roots and the
+pointer fields of the blocks it can reach.  A word of a no-scan block is
+raw bytes and stands for itself; it is not compared with values.  The
+stop-the-world replay of part 2 has its own `transparent`, so the same
+lemmas apply to it, but `t1_phys` states the property for the run only.
+
+**Checks.**  Clean without `--retry` at Z3 seeds 0, 1 and 2, one seed at
+a time on throwaway caches (seconds, seeds 0/1/2): `T1Phys` 20/16/25.  The
+first version passed at seed 0 and failed at seeds 1 and 2 (an index
+bound under `move_requires` in `ev_words`); the allocation case now goes
+through `alloc_words`.  No admits or assumes; rlimit 20.  In
+`ROOT_MODULES`.  No specification change: `t1` and `transparent` are
+unchanged; `t1_phys` and its definitions are new statement text in the
+new module, as approved.  Full clean `gmake -k -j3 verify` in a scratch
+worktree (nothing else running): 654 files checked, 499 `Verified
+module` lines (496 before plus `FFWCoalHeap`, `FFWCoal` and `T1Phys`),
+6642 s; one error, the known Darwin timeout in akhil's
+`GC.Gen.Run.NurseryFrame` line 185, unrelated to this change.  The only
+"admitted" lines are the usual interfaces without implementations
+(`GC.Impl.ArrayWord`, `GC.Spec.ZeroAddr`, Pulse/F* library), the same as
+at step 2.
