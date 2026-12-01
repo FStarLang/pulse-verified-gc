@@ -3872,6 +3872,21 @@ wrappers), not silent assumptions:
   heap and the mark state only.  Removing it is option (c) of §18.11 (our
   own Pulse promotion, which asks the guards only at the addresses it
   forwards).  **Removed** on 2026-11-29 (§18.14).
+- **First-fit's invariant at the runtime's minor collection** (the
+  user's decision, 2026-12-01, option B+ of §18.20).  When the runtime
+  calls our first-fit minor collection (`GC.Impl.FFMinorGen.minor_collect`,
+  under `VERGC_MINOR=ff`), the caller supplies, beside akhil's
+  `minor_collect` precondition, `FFWrite.fshape (iph ph) s fp`: every
+  block in use has a field (`FFAlloc.nz`), and, idle, the sweep's
+  invariant at a finished cursor (in particular no two adjacent free
+  blocks); while marking or sweeping, the walk reaches the end of the
+  heap.  akhil's collector state does not state it, though his runtime
+  keeps it (his `allocate` asks wosize >= 1, the bridge maps a request of
+  0 to 1, and his sweep coalesces).  It is checked at run time under
+  `VERGC_CHECK_HEAP=1` (a walk of the major heap before each minor
+  collection).  **To remove it (B++):** prove that akhil's other entry
+  points (`allocate`, the barrier, `start_cycle`, `major_slice`, heap
+  set-up) keep `fshape`, in our own modules.
 
 ### 18.6 akhil's run model, and what can be reused
 
@@ -5001,3 +5016,68 @@ module` lines (496 before plus `FFWCoalHeap`, `FFWCoal` and `T1Phys`),
 "admitted" lines are the usual interfaces without implementations
 (`GC.Impl.ArrayWord`, `GC.Spec.ZeroAddr`, Pulse/F* library), the same as
 at step 2.
+
+### 18.20 The runtime's first-fit minor collection: `FFMinorGen` (checkpoint 1, 2026-12-01)
+
+Goal: the OCaml runtime's minor collection, for first-fit, calls our
+`GC.Impl.FFMinor.minor_collect` (exactly the model's `collect (fftal ph)`,
+§18.14) instead of akhil's `minor_collect_with`; `VERGC_MINOR` chooses,
+with akhil's the default until the benchmarks pass.  The bridge holds
+akhil's collector state (`GC.Gen.Impl.gc_state`), so the call goes through
+an adapter with his `minor_collect` contract (the user's option (B)).
+
+**The extra condition (option B+, the user's decision 2026-12-01).**  Our
+collection's precondition includes the first-fit allocator's invariant
+`(fftal ph).inv = FFWrite.fshape ph`, and akhil's state does not give it:
+- every block in use has a field (`FFAlloc.nz`), in every phase -- his
+  invariants (`well_formed_heap_with`, `major_heap_shape`, `phase_shape`)
+  have no such clause, though his `allocate` asks wosize >= 1;
+- idle, the sweep's invariant at a finished cursor (`FFAlloc.ishape`,
+  including `no_adjacent_free`); his idle shape
+  (`collection_heap_shape`) does not state coalescing.
+So an adapter with exactly his contract is not provable.  B+ adds
+`FFWrite.fshape (iph ph) s fp` as the one extra precondition and gives it
+back in the postcondition; it is a new trusted condition of the bridge
+(§18.5), checked at run time under `VERGC_CHECK_HEAP=1`.  B++ (later)
+proves akhil's other entry points keep it; option (C), generalising
+FFForward/FFMinor over the invariant, was declined (it changes modules in
+the open PR).
+
+**New modules.**
+- `GC.Spec.Top.FFMinorGen` (spec):
+  - `failed_oom`: a failed promotion (`Promote.Fail.failed (fftal ph)`) is
+    akhil's `cheney_oom` at `gph ph`: the first refused allocation,
+    carried to his loop state (`FFCheney.toc`), is an attempt of his run
+    (`cheney_attempts`) whose promotion fails (`promote_fails_for`).  By
+    induction through the root, field and scan loops, with his equation
+    lemmas and `FFCheney.one_eq`/`fields_eq`/`roots_eq`.  Needs no shape.
+  - `closure_no_oom`: a promotion that did not fail is his
+    `cheney_no_oom` (the converse of `FFCheney.no_oom_closure`): from
+    `PromoteFail.promote_failed` (every root and every queued object's
+    fields covered, the queue's invariant) to `fwd_well_formed`.
+  - `iph`, akhil's phase as the model's, and `iph_eq`
+    (`gph (iph ph) == ph`, `ffree_of (iph ph) == phase_free ph`).
+- `GC.Impl.FFMinorGen` (Pulse): `minor_collect gh roots nroots fwd_arr
+  queue slots nslots`, with akhil's `GC.Gen.Impl.minor_collect` pre and
+  post verbatim (`gc_state` at `'ph 'sp`, `minor_slots_ok`,
+  `minor_collect_post_with 'ph (phase_free 'ph)`, the marking roots
+  condition), plus `fshape (iph 'ph)` before and after.  `pre_of`: his
+  state gives `Loop.cpre` (his nursery shape includes `minor_infix_wf`),
+  the guards (`gd_of_complete`) and the remembered set for
+  `ffree_of = phase_free`.  `post_eqs`: our result is his
+  (`FFCheney.collect_eq`, `promote_all_eq`), which keeps his shape
+  (`CheneyGeneric.cheney_collect_with_preserves_shape`), and the
+  invariant is kept (`Collect.collect_inv`).  `post_flag`: the two
+  lemmas above and the isomorphism.  The collector-state lemmas are
+  copies of akhil's private ones in `GC.Gen.Impl.fst`
+  (`minor_collect_keeps_shape`, `mark_cache_minor_at`,
+  `mark_state_minor`, `minor_collect_with_isomorphism_post`); his modules
+  are unchanged.
+
+**Checks.**  Each module on its own (`tools/try-module.sh`, no `--retry`,
+`--z3refresh` for the impl module), seeds 0/1/2: spec 10.8/10.4/7.7 s,
+impl 10.3/13.4/14.4 s.  No admits or assumes; rlimit at most 40.  In
+`ROOT_MODULES`.  Full clean `gmake -k -j3 verify` of the worktree before
+the change (nothing else running): 654 files, 499 `Verified module`
+lines; one error, the known Darwin timeout in akhil's
+`GC.Gen.Run.NurseryFrame` line 185.
