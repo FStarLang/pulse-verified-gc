@@ -100,12 +100,33 @@ let mid_ev (i: nat) : Lemma (requires 0 < i /\ i < 14 /\ L.length (mid14 ()) == 
     all_idx (L.tl (mid14 ())) (i - 1)
 #pop-options
 
-#push-options "--fuel 24"
+/// The events `mid_known` names, one lemma each, by unfolding the list and
+/// `L.index` only (the lengths come from `shape`).
+let mid_0 () : Lemma (requires L.length (mid14 ()) == 14) (ensures L.index (mid14 ()) 0 == EStart)
+  = norm_spec [delta_only [`%mid14; `%L.index; `%L.hd; `%L.tl]; iota; zeta; primops] (L.index (mid14 ()) 0)
 
+let mid_2 () : Lemma (requires L.length (mid14 ()) == 14) (ensures L.index (mid14 ()) 2 == e9 ())
+  = norm_spec [delta_only [`%mid14; `%L.index; `%L.hd; `%L.tl]; iota; zeta; primops] (L.index (mid14 ()) 2)
+
+let mid_5 () : Lemma (requires L.length (mid14 ()) == 14) (ensures L.index (mid14 ()) 5 == EMinor)
+  = norm_spec [delta_only [`%mid14; `%L.index; `%L.hd; `%L.tl]; iota; zeta; primops] (L.index (mid14 ()) 5)
+
+let mid_12 () : Lemma (requires L.length (mid14 ()) == 14) (ensures L.index (mid14 ()) 12 == EMinor)
+  = norm_spec [delta_only [`%mid14; `%L.index; `%L.hd; `%L.tl]; iota; zeta; primops] (L.index (mid14 ()) 12)
+
+let post_0 () : Lemma (requires L.length (post ()) == 3) (ensures L.index (post ()) 0 == EEnd)
+  = norm_spec [delta_only [`%post; `%L.index; `%L.hd; `%L.tl]; iota; zeta; primops] (L.index (post ()) 0)
+
+let post_2 () : Lemma (requires L.length (post ()) == 3) (ensures L.index (post ()) 2 == EMinor)
+  = norm_spec [delta_only [`%post; `%L.index; `%L.hd; `%L.tl]; iota; zeta; primops] (L.index (post ()) 2)
+
+/// Fuel only for the statement's index bounds; the facts come from the lemmas above.
+#push-options "--fuel 24"
 let mid_known () : Lemma (L.index (mid14 ()) 0 == EStart /\ L.index (mid14 ()) 2 == e9 () /\
                           L.index (mid14 ()) 5 == EMinor /\ L.index (mid14 ()) 12 == EMinor /\
                           L.index (post ()) 0 == EEnd /\ L.index (post ()) 2 == EMinor)
-  = ()
+  = shape ();
+    mid_0 (); mid_2 (); mid_5 (); mid_12 (); post_0 (); post_2 ()
 #pop-options
 
 let ev_pre (i: nat) : Lemma (requires 7 <= i /\ i < 21 /\ L.length (mid14 ()) == 14)

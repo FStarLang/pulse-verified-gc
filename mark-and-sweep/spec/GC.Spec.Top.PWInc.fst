@@ -380,18 +380,26 @@ let c17 () : Lemma (requires pw_room /\ cok)
   = c16 (); ex13_ok ();
     hand_dx ic (x16 ()) 1 (ex13 ()) (rs13 ()) 7 ms0 (M.empty_heap ywords)
 
+/// The minor collection at 12 has what it needs.
+let mpre12 () : Lemma (requires pw_room /\ cok) (ensures PWM.mstep_pre (x12 ()) (d12 ()) (xK ()))
+  = c12 (); nice12 (); ex9_ok ();
+    blocks_dx DM M.Grey M.Grey M.White true i1 (ex9 ()) [vY2; vY1; vD (); vA ()] 5 (PWMu.ms2 (vK2 ()) iw) (PWMu.ym2 (vK2 ()) iw);
+    norm_spec [delta_only [`%PWM.mstep_pre; `%PWM.mpre_parts]; iota; zeta] (PWM.mstep_pre (x12 ()) (d12 ()) (xK ()))
+
+/// D is in use at 12.
+let iu12_D () : Lemma (requires pw_room /\ cok) (ensures iu (x12 ()) (xD ()) == true)
+  = c12 (); distinct (); distD ();
+    db_ex DM M.Grey M.Grey M.White true i1 (ex9 ()) [vY2; vY1; vD (); vA ()] 5 (PWMu.ms2 (vK2 ()) iw) (PWMu.ym2 (vK2 ()) iw) (xD ());
+    holds_blk (x12 ()) (d12 ()) (xD ())
+
+/// No copy the collection at 12 makes is at D.
+let not_cp12 (o: nat) : Lemma (requires pw_room /\ cok) (ensures PWM.is_cp (x12 ()) (d12 ()) o (xD ()) == false)
+  = iu12_D (); mpre12 ();
+    if PWM.is_cp (x12 ()) (d12 ()) o (xD ()) then cp_fresh (x12 ()) (d12 ()) (xK ()) o (xD ())
+
 /// D stays D through the first collection: no copy is at a block in use.
 let ex13_D () : Lemma (requires pw_room /\ cok) (ensures ex13 () (xD ()) == Some (bD M.Black (vB ())))
-  = c12 (); nice12 (); ex9_ok (); distinct (); distD ();
-    let x = x12 () in
-    let d = d12 () in
-    holds_elim x d;
-    db_ex DM M.Grey M.Grey M.White true i1 (ex9 ()) [vY2; vY1; vD (); vA ()] 5 (PWMu.ms2 (vK2 ()) iw) (PWMu.ym2 (vK2 ()) iw) (xD ());
-    holds_blk x d (xD ());
-    blocks_dx DM M.Grey M.Grey M.White true i1 (ex9 ()) [vY2; vY1; vD (); vA ()] 5 (PWMu.ms2 (vK2 ()) iw) (PWMu.ym2 (vK2 ()) iw);
-    assert (PWM.mstep_pre x d (xK ()));
-    if PWM.is_cp x d 0 (xD ()) then cp_fresh x d (xK ()) 0 (xD ());
-    if PWM.is_cp x d 2 (xD ()) then cp_fresh x d (xK ()) 2 (xD ())
+  = not_cp12 0; not_cp12 2
 
 /// D is among the roots after 12.
 let mem_D13 () : Lemma (L.memP (vD ()) (rs13 ()) /\ L.memP (vA ()) (rs13 ()))

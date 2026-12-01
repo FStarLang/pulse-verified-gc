@@ -167,32 +167,78 @@ let ngK (t: nat) (cK: M.colour) : GTot M.colour =
 
 let anygrey (cA cB cK: M.colour) : bool = cA = M.Grey || cB = M.Grey || cK = M.Grey
 
+/// `PWK.slpre`'s parts, one small lemma each: some block is grey; a grey
+/// block's pointer fields resolve; a grey block's edges lead to blocks in use.
+/// A, B or K, described grey, is a grey block.
+let grey_at (x: config pc) (cA cB cK: M.colour) (hasC: bool) (n: int) (ex: exb) (rs: list M.value) (j: nat)
+            (ys: GC.Gen.MinorHeap.minor_state) (ym: M.mheap) (o: nat)
+  : Lemma (requires pw_room /\ cok /\ holds x (dx DM cA cB cK hasC (M.VInt n) ex rs j ys ym) /\
+                    (o == xA () \/ o == xB () \/ o == xK ()) /\ (bofx cA cB cK (M.VInt n) o).bc == M.Grey)
+          (ensures M.is_block (mx x) o /\ M.col_of (mx x) o == M.Grey)
+  = let d = dx DM cA cB cK hasC (M.VInt n) ex rs j ys ym in
+    holds_elim x d;
+    db_dx DM cA cB cK hasC (M.VInt n) ex rs j ys ym o;
+    blk x d o
+
+let slpre_ng (x: config pc) (cA cB cK: M.colour) (hasC: bool) (n: int) (ex: exb) (rs: list M.value) (j: nat)
+             (ys: GC.Gen.MinorHeap.minor_state) (ym: M.mheap)
+  : Lemma (requires pw_room /\ cok /\ holds x (dx DM cA cB cK hasC (M.VInt n) ex rs j ys ym) /\ anygrey cA cB cK)
+          (ensures ~(T.no_grey (mx x)))
+  = distinct ();
+    if cA = M.Grey then grey_at x cA cB cK hasC n ex rs j ys ym (xA ())
+    else if cB = M.Grey then grey_at x cA cB cK hasC n ex rs j ys ym (xB ())
+    else grey_at x cA cB cK hasC n ex rs j ys ym (xK ())
+
+let slpre_res (x: config pc) (cA cB cK: M.colour) (hasC: bool) (n: int) (ex: exb) (rs: list M.value) (j: nat)
+              (ys: GC.Gen.MinorHeap.minor_state) (ym: M.mheap) (t i a: nat)
+  : Lemma (requires pw_room /\ cok /\ holds x (dx DM cA cB cK hasC (M.VInt n) ex rs j ys ym) /\ ex_ok ex /\
+                    M.is_block (mx x) t /\ M.col_of (mx x) t == M.Grey /\
+                    M.ptr_field (mx x) t i /\ M.field (mx x) t i == M.VPtr (M.Major a))
+          (ensures Some? (M.resolve (mx x) a))
+  = grey_dx x DM cA cB cK hasC (M.VInt n) ex rs j ys ym t;
+    edges_dx x DM cA cB cK hasC n ex rs j ys ym t t
+
+let slpre_iu (x: config pc) (cA cB cK: M.colour) (hasC: bool) (n: int) (ex: exb) (rs: list M.value) (j: nat)
+             (ys: GC.Gen.MinorHeap.minor_state) (ym: M.mheap) (t y: nat)
+  : Lemma (requires pw_room /\ cok /\ holds x (dx DM cA cB cK hasC (M.VInt n) ex rs j ys ym) /\ ex_ok ex /\
+                    M.is_block (mx x) t /\ M.col_of (mx x) t == M.Grey /\ M.major_edge (mx x) t y)
+          (ensures iu x y == true)
+  = let d = dx DM cA cB cK hasC (M.VInt n) ex rs j ys ym in
+    grey_dx x DM cA cB cK hasC (M.VInt n) ex rs j ys ym t;
+    edges_dx x DM cA cB cK hasC n ex rs j ys ym t y;
+    db_dx DM cA cB cK hasC (M.VInt n) ex rs j ys ym (xK ());
+    blk x d (xK ())
+
+/// A grey block, both parts.
+let slpre_grey (x: config pc) (cA cB cK: M.colour) (hasC: bool) (n: int) (ex: exb) (rs: list M.value) (j: nat)
+               (ys: GC.Gen.MinorHeap.minor_state) (ym: M.mheap) (t: nat)
+  : Lemma (requires pw_room /\ cok /\ holds x (dx DM cA cB cK hasC (M.VInt n) ex rs j ys ym) /\ ex_ok ex /\
+                    M.is_block (mx x) t /\ M.col_of (mx x) t == M.Grey)
+          (ensures (forall (i a: nat). M.ptr_field (mx x) t i /\ M.field (mx x) t i == M.VPtr (M.Major a) ==>
+                      Some? (M.resolve (mx x) a)) /\
+                   (forall (y: nat). M.major_edge (mx x) t y ==> iu x y == true))
+  = let r (i a: nat) : Lemma (M.ptr_field (mx x) t i /\ M.field (mx x) t i == M.VPtr (M.Major a) ==>
+                               Some? (M.resolve (mx x) a))
+      = FStar.Classical.move_requires (slpre_res x cA cB cK hasC n ex rs j ys ym t i) a in
+    FStar.Classical.forall_intro_2 r;
+    let u (y: nat) : Lemma (M.major_edge (mx x) t y ==> iu x y == true)
+      = FStar.Classical.move_requires (slpre_iu x cA cB cK hasC n ex rs j ys ym t) y in
+    FStar.Classical.forall_intro u
+
 let slpre_dx (x: config pc) (cA cB cK: M.colour) (hasC: bool) (n: int) (ex: exb) (rs: list M.value) (j: nat)
              (ys: GC.Gen.MinorHeap.minor_state) (ym: M.mheap)
   : Lemma (requires pw_room /\ cok /\ holds x (dx DM cA cB cK hasC (M.VInt n) ex rs j ys ym) /\ ex_ok ex /\
                     anygrey cA cB cK)
           (ensures PWK.slpre x (dx DM cA cB cK hasC (M.VInt n) ex rs j ys ym))
   = let d = dx DM cA cB cK hasC (M.VInt n) ex rs j ys ym in
-    distinct ();
-    holds_elim x d;
-    db_dx DM cA cB cK hasC (M.VInt n) ex rs j ys ym (xA ());
-    db_dx DM cA cB cK hasC (M.VInt n) ex rs j ys ym (xB ());
-    db_dx DM cA cB cK hasC (M.VInt n) ex rs j ys ym (xK ());
-    blk x d (xA ()); blk x d (xB ()); blk x d (xK ());
-    let ng () : Lemma (~(T.no_grey (mx x)))
-      = if cA = M.Grey then assert (M.col_of (mx x) (xA ()) == M.Grey)
-        else if cB = M.Grey then assert (M.col_of (mx x) (xB ()) == M.Grey)
-        else assert (M.col_of (mx x) (xK ()) == M.Grey) in
-    ng ();
+    slpre_ng x cA cB cK hasC n ex rs j ys ym;
     let gt (t: nat) : Lemma (M.is_block (mx x) t /\ M.col_of (mx x) t == M.Grey ==>
                              (forall (i a: nat). M.ptr_field (mx x) t i /\ M.field (mx x) t i == M.VPtr (M.Major a) ==>
                                 Some? (M.resolve (mx x) a)) /\
                              (forall (y: nat). M.major_edge (mx x) t y ==> iu x y == true))
-      = if M.is_block (mx x) t && M.col_of (mx x) t = M.Grey then begin
-          grey_dx x DM cA cB cK hasC (M.VInt n) ex rs j ys ym t;
-          FStar.Classical.forall_intro (edges_dx x DM cA cB cK hasC n ex rs j ys ym t)
-        end in
-    FStar.Classical.forall_intro gt
+      = FStar.Classical.move_requires (slpre_grey x cA cB cK hasC n ex rs j ys ym) t in
+    FStar.Classical.forall_intro gt;
+    norm_spec [delta_only [`%PWK.slpre]; iota; zeta] (PWK.slpre x d)
 
 /// **ESlice**, A's first field an integer.
 #push-options "--z3rlimit 40"
