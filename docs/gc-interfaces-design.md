@@ -5141,3 +5141,16 @@ eight pass (correctness tests, smoke tests, the five differential checks
 against stock).  Compare found no difference between the two collections.
 Bytecode compare runs take 8-17 minutes (two copies of the heap per
 collection); ff runs 8 s-2 min.
+
+**OCaml testsuite (checkpoint 3, 2026-12-02).**  `VERGC_MINOR=ff
+VERGC_CHECK_HEAP=1`, as testsuite.yml (world.opt and ocamltest built under
+the mode, `make all`, TIMEOUT=300), stw then incremental, on this Mac:
+both modes 2929 passed, 54 failed, 6 errors, 41 skipped of 3141;
+`testsuite_report.py`: 0 new failures, and 6 expected failures now pass in
+both modes (eintr.ml bytecode and native, output-complete-obj test.ml
+1.1.1 and 2.1.1, typing-modules merge_constraint.ml,
+unboxed-primitive-args test.ml).  The same six pass under
+`VERGC_MINOR=akhil` on the same build, so they are not our collection's
+doing; the list's reasons for them (MAX_ROOTS, which `alloc_gen.c` no
+longer has; -output-complete-obj packaging) look stale or specific to
+Linux CI.  The expected-failure lists are unchanged.
