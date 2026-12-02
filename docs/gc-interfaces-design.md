@@ -5081,3 +5081,63 @@ impl 10.3/13.4/14.4 s.  No admits or assumes; rlimit at most 40.  In
 the change (nothing else running): 654 files, 499 `Verified module`
 lines; one error, the known Darwin timeout in akhil's
 `GC.Gen.Run.NurseryFrame` line 185.
+
+**Witness (2026-12-02).**  `GC.Impl.FFMinorGen.init_pre`: the initial
+heap at Idle (`FFAlloc.init_heap`, one free block; the empty nursery
+`m_empty`; no roots, no remembered slots, a zero forwarding array) meets
+the adapter's precondition: akhil's `phase_shape … Idle scan_none`, his
+`minor_slots_ok`, and `fshape (iph Idle)`.  The rest of `gc_state` is
+memory the bridge allocates.  `m_empty` is `noextract` (a spec value).
+Seeds 0/1/2: 7.9/7.7/7.8 s, no retry, `--z3refresh`.
+
+### 18.21 Extraction and the bridge (checkpoint 2, 2026-12-02)
+
+**Extraction.**  `GC.Impl.FFMinorGen` is a Custard entry module and an
+API module of the main C bundle.  With `--ext fly_deps` F* takes one file,
+and the adapter is not a dependency of `GC.Gen.Impl.Barrier`, so the
+extraction's root is now `GC.Gen.Impl.Extract`, a module that only names
+both (it extracts to nothing; in the generational `ROOT_SRC` and the root
+`ROOT_MODULES`).  `GC.Impl.FFMinor` and `GC.Impl.FFForward` are API
+modules too: as internal (static) functions KaRaMeL gave them the short
+names `minor_collect`, `scan_loop`, `forward_if_minor` and renamed akhil's
+public ones (`minor_collect0`, ...) instead.  As API modules they keep
+their prefix (`GC_Impl_FFMinor_*`, `GC_Impl_FFForward_*`).  The bridge
+calls `GC_Impl_FFMinorGen_minor_collect`.
+
+**Snapshot.**  Split at blank lines, every block of the old snapshot is in
+the new one byte for byte (the "KaRaMeL invocation" line aside), in every
+file; some of akhil's declarations moved in `GC_Gen_Impl.h`.  The
+additions are the 14 functions of FFMinorGen, FFMinor and FFForward (in
+`GC_Gen_Impl.c` and `.h`).  `krmlinit.c` is not copied (the snapshot keeps
+its own).
+
+**Bridge** (`verified_gc/alloc_gen.c`).
+- `VERGC_MINOR=akhil|ff|compare` (default akhil): every verified minor
+  collection goes through `run_minor_collect`.  `compare` runs akhil's,
+  restores the inputs, runs ours and compares the flag, major heap, free
+  list head, phase record, bump, cleared nursery, roots and forwarding
+  array; a difference is fatal.  Ours is kept.  It copies the heap twice
+  per collection: for tests only.  Its buffers grow with the heap,
+  nursery and forwarding array (a first version sized them once and
+  `gc_explicit.native`, which resizes the nursery, overran them).
+- `VERGC_CHECK_HEAP=1`, in every mode, before every minor collection: a
+  walk of the major heap that ends exactly at its end, every block in use
+  has wosize >= 1, and at Idle no two adjacent blocks are both free (the
+  B+ condition above).
+- The stw full collection runs `full_gc`'s body itself, in every mode
+  (the user's decision 2026-12-02): `run_minor_collect`, `start_cycle`,
+  `major_slice(UINT64_MAX)` until idle.  The minor heap snapshot it kept
+  for counting promoted words is gone: they are counted right after the
+  minor step, as in `do_minor_gc_core`.
+- `VERGC_MINOR_STATS=1`: a `vergc-minor:` line at exit, with the mode,
+  the promoted words, the comparisons, and count/mean/max microseconds of
+  the verified call alone, the whole minor collection and the whole full
+  collection.
+
+**Tests (2026-12-02).**  `make test` and `make test-native` under
+`VERGC_MINOR=compare` and `=ff`, each with `VERGC_MAJOR=stw` and
+`incremental`, all with `VERGC_CHECK_NURSERY=1 VERGC_CHECK_HEAP=1`: all
+eight pass (correctness tests, smoke tests, the five differential checks
+against stock).  Compare found no difference between the two collections.
+Bytecode compare runs take 8-17 minutes (two copies of the heap per
+collection); ff runs 8 s-2 min.

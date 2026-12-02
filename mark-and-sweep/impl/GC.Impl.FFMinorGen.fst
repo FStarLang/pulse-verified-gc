@@ -342,3 +342,49 @@ fn minor_collect (gh: GImpl.gen_heap_t)
   ok
 }
 #pop-options
+
+/// ---------------------------------------------------------------------------
+/// A witness: the initial heap meets the precondition
+/// ---------------------------------------------------------------------------
+
+/// The empty nursery (a spec value, so not extracted).
+noextract
+let m_empty : minor_state = minor_reset (minor_init (Seq.create minor_heap_size 0uy))
+
+/// Nothing is in the empty sequence.
+let not_mem_empty (x: U64.t) : Lemma (~(Seq.mem x (Seq.empty #U64.t)))
+  = FStar.Classical.move_requires (Seq.Properties.mem_index x) (Seq.empty #U64.t)
+
+/// The initial heap's one block is free: the remembered set may be empty.
+#push-options "--z3rlimit 20 --ifuel 1"
+let init_slots (_: unit)
+  : Lemma (ref_table_sound_with free_stw FAl.init_heap Seq.empty 0 /\
+           ref_table_covers_with free_stw FAl.init_heap Seq.empty 0 /\
+           MinorFwd.remembered_targets_in_roots FAl.init_heap Seq.empty Seq.empty 0 /\
+           MinorFwd.roots_valid_with free_stw m_empty FAl.init_heap Seq.empty)
+  = GC.Spec.Top.FFInit.objs ();
+    MCFH.remembered_targets_in_roots_intro_by_slots FAl.init_heap Seq.empty Seq.empty 0;
+    FStar.Classical.forall_intro not_mem_empty
+#pop-options
+
+/// **The initial heap, idle, with an empty nursery, no roots and no
+/// remembered slots, meets `minor_collect`'s precondition**: akhil's
+/// collector state (its pure part, `GI.phase_shape`) and the collection's
+/// arguments (`minor_slots_ok`), and first-fit's invariant (`fshape`).
+/// (The rest of `gc_state` -- the heap's, the nursery's and the phase
+/// record's cells, and the mark state with the stack empty -- is what the
+/// bridge's heap set-up allocates.)
+#push-options "--z3rlimit 20 --ifuel 1"
+let init_pre (_: unit)
+  : Lemma (let farr = Seq.create FA.fwd_array_size 0UL in
+           GI.phase_shape m_empty FAl.init_heap FAl.init_fp Ph.Idle MP.scan_none /\
+           GImpl.minor_slots_ok Ph.Idle m_empty FAl.init_heap MP.scan_none Seq.empty farr Seq.empty 0 /\
+           FW.fshape (FMG.iph Ph.Idle) FAl.init_heap FAl.init_fp)
+  = GC.Spec.Top.FFInit.idle ();
+    GC.Spec.Top.CodeFFGen.idle_major FAl.init_heap FAl.init_fp;
+    GenInv.collection_heap_shape_after_minor_reset (minor_init (Seq.create minor_heap_size 0uy))
+      FAl.init_heap FAl.init_fp;
+    GI.phase_shape_idle m_empty FAl.init_heap FAl.init_fp MP.scan_none;
+    GI.phase_free_idle ();
+    init_slots ()
+#pop-options

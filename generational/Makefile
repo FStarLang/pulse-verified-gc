@@ -88,7 +88,7 @@ checked = $(addprefix $(CACHE_DIR)/,$(addsuffix .checked,$(notdir $(1))))
 # as are GC.Gen.SweepPhase.Cycle, GC.Gen.MarkPhase.Cycle and GC.Gen.Cycle
 # (runs of the sweep, of marking and of the cycle, which the page
 # allocator's cycle proofs build on).
-ROOT_SRC = impl/GC.Gen.Impl.fsti impl/GC.Gen.Impl.fst impl/GC.Gen.Impl.Barrier.fsti impl/GC.Gen.Impl.Barrier.fst spec/GC.Gen.SweepPhase.fst spec/GC.Gen.SweepPhase.Minor.fst spec/GC.Gen.SweepPhase.Safety.fst spec/GC.Gen.SweepPhase.Completeness.fst spec/GC.Gen.MarkPhase.Alloc.fst spec/GC.Gen.MarkPhase.Completeness.fst spec/GC.Gen.MarkPhase.Safety.fst spec/GC.Gen.Run.Simulation.fsti spec/GC.Gen.Run.Simulation.fst spec/GC.Gen.Run.Simulation.Enabled.fsti spec/GC.Gen.Run.Simulation.Enabled.fst spec/GC.Gen.Run.Simulation.Frame.fst spec/GC.Gen.Run.Simulation.Alloc.fst spec/GC.Gen.Run.Simulation.Steps.fst spec/GC.Gen.Run.Simulation.Collector.fsti spec/GC.Gen.Run.Simulation.Collector.fst spec/GC.Gen.Run.Simulation.Minor.fsti spec/GC.Gen.Run.Simulation.Minor.fst spec/GC.Gen.Cheney.Soundness.fsti spec/GC.Gen.Cheney.Soundness.fst spec/GC.Gen.Run.Hoisted.fsti spec/GC.Gen.Run.Hoisted.fst spec/GC.Gen.Run.Observation.fsti spec/GC.Gen.Run.Observation.fst spec/GC.Gen.Run.FloatingGarbage.fsti spec/GC.Gen.Run.FloatingGarbage.fst spec/GC.Gen.Run.Snapshot.fsti spec/GC.Gen.Run.Snapshot.fst spec/GC.Gen.SweepPhase.Cycle.fst spec/GC.Gen.MarkPhase.Cycle.fst spec/GC.Gen.Cycle.fst
+ROOT_SRC = impl/GC.Gen.Impl.fsti impl/GC.Gen.Impl.fst impl/GC.Gen.Impl.Extract.fst impl/GC.Gen.Impl.Barrier.fsti impl/GC.Gen.Impl.Barrier.fst spec/GC.Gen.SweepPhase.fst spec/GC.Gen.SweepPhase.Minor.fst spec/GC.Gen.SweepPhase.Safety.fst spec/GC.Gen.SweepPhase.Completeness.fst spec/GC.Gen.MarkPhase.Alloc.fst spec/GC.Gen.MarkPhase.Completeness.fst spec/GC.Gen.MarkPhase.Safety.fst spec/GC.Gen.Run.Simulation.fsti spec/GC.Gen.Run.Simulation.fst spec/GC.Gen.Run.Simulation.Enabled.fsti spec/GC.Gen.Run.Simulation.Enabled.fst spec/GC.Gen.Run.Simulation.Frame.fst spec/GC.Gen.Run.Simulation.Alloc.fst spec/GC.Gen.Run.Simulation.Steps.fst spec/GC.Gen.Run.Simulation.Collector.fsti spec/GC.Gen.Run.Simulation.Collector.fst spec/GC.Gen.Run.Simulation.Minor.fsti spec/GC.Gen.Run.Simulation.Minor.fst spec/GC.Gen.Cheney.Soundness.fsti spec/GC.Gen.Cheney.Soundness.fst spec/GC.Gen.Run.Hoisted.fsti spec/GC.Gen.Run.Hoisted.fst spec/GC.Gen.Run.Observation.fsti spec/GC.Gen.Run.Observation.fst spec/GC.Gen.Run.FloatingGarbage.fsti spec/GC.Gen.Run.FloatingGarbage.fst spec/GC.Gen.Run.Snapshot.fsti spec/GC.Gen.Run.Snapshot.fst spec/GC.Gen.SweepPhase.Cycle.fst spec/GC.Gen.MarkPhase.Cycle.fst spec/GC.Gen.Cycle.fst
 ROOT_CHECKED = $(call checked,$(ROOT_SRC))
 ALL_CHECKED  = $(call checked,$(ALL_SRC))
 
@@ -210,7 +210,16 @@ verify: check-orphans $(VERIFY_CHECKED)
 
 CUSTARD_ENTRY_MODS = \
   GC.Gen.Impl GC.Gen.Impl.Barrier GC.Gen.Impl.MinorHeap GC.Gen.Impl.Cheney GC.Gen.Impl.UpdatePtrs \
-  GC.Impl GC.Impl.Allocator GC.Impl.MarkBounded
+  GC.Impl GC.Impl.Allocator GC.Impl.MarkBounded \
+  GC.Impl.FFMinorGen
+
+# Our first-fit minor collection (design doc §18.20), which the bridge calls
+# under VERGC_MINOR=ff.  It and the modules it calls (GC.Impl.FFMinor,
+# GC.Impl.FFForward) keep their module prefix in C: their functions
+# (`minor_collect`, `scan_loop`, `scan_one`, `forward_if_minor`, ...) share
+# names with akhil's, which are extracted without a prefix.  The checked
+# file comes from the top-level verify (it is in ../mark-and-sweep/impl).
+FF_CHECKED = $(CACHE_DIR)/GC.Impl.FFMinorGen.fst.checked
 
 ALL_KRML_MODS = \
   GC.Gen.Impl GC.Gen.Impl.Barrier GC.Gen.Impl.MarkSlice GC.Gen.Impl.MinorHeap GC.Gen.Impl.Cheney \
@@ -227,10 +236,16 @@ CUSTARD_KRML = $(OUTPUT_DIR)/Custard.krml
 
 # --- .krml extraction rule --------------------------------------------------
 
-$(CUSTARD_KRML): verify | $(OUTPUT_DIR)
+# GC.Impl.FFMinorGen is not a dependency of GC.Gen.Impl.Barrier, and with
+# --ext fly_deps F* takes one file, so the root is GC.Gen.Impl.Extract, which
+# names both.
+$(CUSTARD_KRML): verify $(FF_CHECKED) $(CACHE_DIR)/GC.Gen.Impl.Extract.fst.checked | $(OUTPUT_DIR)
 	$(FSTAR) --odir $(OUTPUT_DIR) --codegen KrmlC --custard_split \
 	  $(addprefix --custard_entry_module ,$(CUSTARD_ENTRY_MODS)) \
-	  GC.Gen.Impl.Barrier.fst
+	  GC.Gen.Impl.Extract.fst
+
+$(FF_CHECKED):
+	$(MAKE) -C .. _cache/GC.Impl.FFMinorGen.fst.checked
 
 # --- KaRaMeL bundling (.krml → C) ------------------------------------------
 #
@@ -239,7 +254,11 @@ $(CUSTARD_KRML): verify | $(OUTPUT_DIR)
 #                        including the Pulse.Lib.Array functions it calls
 #   Spec/constants      — heap_size_u64, minor_heap_size_u64, color enum (internal)
 #
-# API (public in header): GC.Gen.Impl, GC.Gen.Impl.Barrier, GC.Gen.Impl.MinorHeap, GC.Impl, GC.Impl.Allocator
+# API (public in header): GC.Gen.Impl, GC.Gen.Impl.Barrier, GC.Gen.Impl.MinorHeap, GC.Impl, GC.Impl.Allocator,
+#                         GC.Impl.FFMinorGen (prefixed: GC_Impl_FFMinorGen_minor_collect),
+#                         GC.Impl.FFMinor, GC.Impl.FFForward (public only so that they keep their
+#                         prefix: as internal functions KaRaMeL would give them the short names
+#                         and rename akhil's minor_collect, scan_loop, forward_if_minor instead)
 # Internal (static):      Cheney, Promote, UpdatePtrs, Mark, Sweep, Fields, ...
 # Hidden (no C output):   Spec modules, Prims, FStar, Pulse
 #
@@ -249,7 +268,7 @@ $(CUSTARD_KRML): verify | $(OUTPUT_DIR)
 KRML_FLAGS = \
   -tmpdir $(EXTRACT_DIR) \
   -skip-compilation -skip-linking \
-  -bundle 'GC.Gen.Impl+GC.Gen.Impl.Barrier+GC.Gen.Impl.MinorHeap+GC.Gen.Impl.Cheney+GC.Gen.Impl.UpdatePtrs+GC.Impl+GC.Impl.Allocator+GC.Impl.MarkBounded=GC.Gen.Impl.*,GC.Impl.*,Pulse.Lib.Array[rename=GC_Gen_Impl]' \
+  -bundle 'GC.Gen.Impl+GC.Gen.Impl.Barrier+GC.Gen.Impl.MinorHeap+GC.Gen.Impl.Cheney+GC.Gen.Impl.UpdatePtrs+GC.Impl+GC.Impl.Allocator+GC.Impl.MarkBounded+GC.Impl.FFMinorGen+GC.Impl.FFMinor+GC.Impl.FFForward=GC.Gen.Impl.*,GC.Impl.*,Pulse.Lib.Array[rename=GC_Gen_Impl]' \
   -bundle 'GC.Spec.ZeroAddr=GC.Spec.ZeroAddr' \
   -bundle 'GC.Gen.Base,GC.Spec.*,GC.Lib.Header,GC.Lib.Address' \
   $(foreach m,$(ALL_KRML_MODS),-no-prefix $(m)) \
