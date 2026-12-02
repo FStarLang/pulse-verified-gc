@@ -371,11 +371,21 @@ let step_at_m (s: sweep mheap tk toy) (pe: tprog) (h: mheap) (st: tstate)
     let (pe', h', st', r) = s.step pe h st in
     lifted_id toy_rep (sweep_step_pre s pe h st) h h' (sweep_step_post toy pe h st pe' h' st' r)
 
-let bad_black_fails () : Lemma (~(sweep_step_at toy_rep bad_black (0, 2) h_black (st_at 2)))
+/// The step's precondition holds at `h_black`.
+let bb_pre () : Lemma (sweep_step_pre bad_black (0, 2) h_black (st_at 2) h_black)
+  = black_facts ()
+
+/// The step's postcondition fails: the black block at 0 is freed.
+let bb_not_post () : Lemma (let (pe', h', st', r) = bad_black.step (0, 2) h_black (st_at 2) in
+                            ~(sweep_step_post toy (0, 2) h_black (st_at 2) pe' h' st' r h_black h_black))
   = black_facts ();
-    let aux () : Lemma (requires sweep_step_at toy_rep bad_black (0, 2) h_black (st_at 2)) (ensures False)
+    assert (in_use toy (st_at 2) h_black h_black 0 /\ region tk (0, 2) (2, 2) 0 /\ col_of h_black 0 == Black)
+
+let bad_black_fails () : Lemma (~(sweep_step_at toy_rep bad_black (0, 2) h_black (st_at 2)))
+  = let aux () : Lemma (requires sweep_step_at toy_rep bad_black (0, 2) h_black (st_at 2)) (ensures False)
       = step_at_m bad_black (0, 2) h_black (st_at 2);
-        assert (in_use toy (st_at 2) h_black h_black 0 /\ region tk (0, 2) (2, 2) 0 /\ col_of h_black 0 == Black) in
+        bb_pre ();
+        bb_not_post () in
     FStar.Classical.move_requires aux ()
 
 let bad_black_rejected () : Lemma (~(sweep_ok toy_rep bad_black)) = bad_black_fails ()

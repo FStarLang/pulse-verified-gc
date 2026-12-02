@@ -74,7 +74,13 @@ let n_pre (i: nat) : prop =
   (i == 4 ==> enamed (wv (x4 ())) (e4 ())) /\ (i == 5 ==> enamed (wv (x5 ())) (e5 ())) /\
   (i == 6 ==> enamed (wv (x6 ())) (e6 ()))
 
-let names_6 () : Lemma (requires pw_room /\ cok) (ensures enamed (wv (x6 ())) (e6 ()))
+/// A root change names its roots.
+let en_roots (w: M.world) (rs: list M.value)
+  : Lemma (requires forall (v: M.value). L.memP v rs ==> vnamed w v) (ensures enamed w (ERoots rs))
+  = ()
+
+/// A's pointer is named at 6.
+let named_A6 () : Lemma (requires pw_room /\ cok) (ensures vnamed (wd (x6 ()) (d6 ())) (vA ()))
   = h6 (); distinct ();
     holds_elim (x6 ()) (d6 ());
     db6 (xA ());
@@ -83,8 +89,14 @@ let names_6 () : Lemma (requires pw_room /\ cok) (ensures enamed (wv (x6 ())) (e
     mem_hd (vA ()) []; mem_tl (vB ()) (vA ()) [vA ()]; mem_tl (vC ()) (vA ()) [vB (); vA ()];
     mem_tl (vK ()) (vA ()) [vC (); vB (); vA ()];
     rooted_r (x6 ()) (d6 ()) (xA ());
-    res_iu (x6 ()) (xA ());
-    en_l1 (wd (x6 ()) (d6 ())) (vA ()); enamed_wd (x6 ()) (d6 ()) (e6 ())
+    res_iu (x6 ()) (xA ())
+
+let names_6 () : Lemma (requires pw_room /\ cok) (ensures enamed (wv (x6 ())) (e6 ()))
+  = h6 ();
+    named_A6 ();
+    en_l1 (wd (x6 ()) (d6 ())) (vA ());
+    en_roots (wd (x6 ()) (d6 ())) [vA ()];
+    enamed_wd (x6 ()) (d6 ()) (e6 ())
 
 #push-options "--z3rlimit 40"
 let names_pre () : Lemma (requires pw_room /\ cok)

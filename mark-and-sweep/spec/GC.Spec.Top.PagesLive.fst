@@ -228,6 +228,19 @@ let field_young (y: M.mheap) (ms: minor_state) (f: U64.t)
       young_word ((U64.v f - 8) / 8)
     end
 
+/// A field of a young block whose word resolves in the nursery is a young
+/// edge to the resolved block.
+let edge_of_field (y: M.mheap) (ms: minor_state) (o i: nat) (f: U64.t)
+  : Lemma (requires Y.yrepr y ms /\ M.young_ok y /\ T.young_follow_ok y /\ M.is_block y o /\ i < M.wz_of y o /\
+                    M.scannable (M.tag_of y o) /\
+                    absv f == M.field y o i /\ Seq.mem (resolve_minor ms f) (minor_objects ms))
+          (ensures M.young_edge y o (Q.yof (resolve_minor ms f)))
+  = field_young y ms f;
+    let a = (U64.v f - 8) / 8 in
+    assert (M.ptr_field y o i);
+    assert (M.field y o i == M.VPtr (M.Young a));
+    YI.young_resolve_back y ms a
+
 /// One field of a live object is justified.
 #push-options "--z3rlimit 40"
 let field_just (w: M.world) (ms: minor_state) (x: U64.t) (i: nat)
@@ -244,12 +257,7 @@ let field_just (w: M.world) (ms: minor_state) (x: U64.t) (i: nat)
     PC.young_field y ms o i;
     let r = resolve_minor ms f in
     if Seq.mem r (minor_objects ms) && minor_wosize ms r > 0 then begin
-      field_young y ms f;
-      let a = (U64.v f - 8) / 8 in
-      assert (M.ptr_field y o i);
-      assert (M.field y o i == M.VPtr (M.Young a));
-      YI.young_resolve_back y ms a;
-      assert (M.young_edge y o (Q.yof r));
+      edge_of_field y ms o i f;
       let l : M.mlive w o = FStar.IndefiniteDescription.indefinite_description_ghost (M.mlive w o) (fun _ -> True) in
       let l' : M.mlive w (Q.yof r) = M.LStep o (Q.yof r) l () in
       assert (M.minor_live w (Q.yof r))

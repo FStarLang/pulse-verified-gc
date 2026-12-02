@@ -142,6 +142,12 @@ let same_w (rn: renaming) (w w': world) (r: rstore) : prop =
   ip_ctx rn w w' r /\ agree w.yng w'.yng /\ r_res w /\
   (forall (p: ptr) (j: nat). visible w p /\ j < wz_of (ph w p) (pa p) ==> fld w' p j == fld w p j)
 
+/// What the program obligation of a read says: the block is visible and the
+/// field a pointer field.
+let read_ok_w (c: comps) (w: world) (p: ptr) (i: nat)
+  : Lemma (requires mutator_ok_w c w (ERead p i)) (ensures visible w p /\ pfield w p i)
+  = match p with Major o -> () | Young o -> ()
+
 let read_facts (#c: comps) (x: config c) (p: ptr) (i: nat) (rn: renaming) (r: rstore)
   : Lemma (requires sim_pre x (ERead p i) rn r)
           (ensures (let w = vw x in let w' = vw (step c x (ERead p i)) in
@@ -150,6 +156,7 @@ let read_facts (#c: comps) (x: config c) (p: ptr) (i: nat) (rn: renaming) (r: rs
     let x' = step c x e in
     ctx x e rn r;
     assert (mutator_ok_w c (vw x) e);
+    read_ok_w c (vw x) p i;
     assert (x'.w.croots == (match p with Major o -> field (mj x) o i | Young o -> field (wv x).yng o i) :: x.w.croots);
     match p with Major o -> () | Young o -> ()
 

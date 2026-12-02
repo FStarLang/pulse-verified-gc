@@ -69,6 +69,11 @@ let ptr_D (x: config pc) (d: dsc)
   = blk x d (xD ());
     assert_norm (M.scannable 0)
 
+/// The program obligation of a major read: a pointer field of a reachable block.
+let read_ok_major (w: M.world) (o i: nat)
+  : Lemma (requires M.ptr_field w.M.maj o i /\ M.reachable w o) (ensures mutator_ok_w pc w (ERead (M.Major o) i))
+  = ()
+
 #push-options "--z3rlimit 40"
 let c24 () : Lemma (requires pw_room /\ cok) (ensures holds (x24 ()) (d24 ()) /\ ok (x23 ()) (e23 ()))
   = c23 (); ex20_D (); distinct (); distD ();
@@ -82,7 +87,7 @@ let c24 () : Lemma (requires pw_room /\ cok) (ensures holds (x24 ()) (d24 ()) /\
     mem_hd (vD ()) []; mem_tl (vA ()) (vD ()) [vD ()];
     reach_r x d (xD ());
     ptr_D x d;
-    assert (mutator_ok_w pc (wd x d) (e23 ()));
+    read_ok_major (wd x d) (xD ()) 0;
     read_ev ic x d (xD ()) 0;
     holds_ext (x24 ()) ({ d with drt = vi (Some?.v (d.db (xD ()))).bf 0 :: d.drt }) (d24 ())
 

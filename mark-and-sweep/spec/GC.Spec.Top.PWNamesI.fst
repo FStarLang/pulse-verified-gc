@@ -101,7 +101,9 @@ let names_11 () : Lemma (requires pw_room /\ cok) (ensures enamed (wv (x11 ())) 
     en_l1 (wd (x11 ()) (d11 ())) iw; enamed_wd (x11 ()) (d11 ()) e11;
     en_l1 (wd (x18 ()) (d18 ())) iw; enamed_wd (x18 ()) (d18 ()) e11
 
-let names_20 () : Lemma (requires pw_room /\ cok) (ensures enamed (wv (x20 ())) (e20 ()))
+/// A's and D's pointers are named at 20.
+let named_AD20 () : Lemma (requires pw_room /\ cok)
+  (ensures vnamed (wd (x20 ()) (d20 ())) (vA ()) /\ vnamed (wd (x20 ()) (d20 ())) (vD ()))
   = c20 (); mem_20 (); ex20_D (); distinct ();
     let x = x20 () in
     let d = d20 () in
@@ -115,9 +117,14 @@ let names_20 () : Lemma (requires pw_room /\ cok) (ensures enamed (wv (x20 ())) 
     distD ();
     db_ex DS M.Black M.Black M.Black true i1 (ex20 ()) (rs20 ()) 9 ms0 (M.empty_heap W.ywords) (xD ());
     blk x d (xD ());
-    res_iu x (xD ());
-    en_l2 (wd x d) (vA ()) (vD ());
-    enamed_wd x d (e20 ())
+    res_iu x (xD ())
+
+let names_20 () : Lemma (requires pw_room /\ cok) (ensures enamed (wv (x20 ())) (e20 ()))
+  = c20 ();
+    named_AD20 ();
+    en_l2 (wd (x20 ()) (d20 ())) (vA ()) (vD ());
+    en_roots (wd (x20 ()) (d20 ())) [vA (); vD ()];
+    enamed_wd (x20 ()) (d20 ()) (e20 ())
 
 let en_read (w: M.world) (o i: nat) : Lemma (requires rooted w o) (ensures enamed w (ERead (M.Major o) i)) = ()
 

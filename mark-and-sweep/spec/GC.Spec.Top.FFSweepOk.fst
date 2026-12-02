@@ -787,6 +787,13 @@ let clause_freed (c: U64.t) (h: heap) (s: ffst) (m: M.mheap)
       (GC.Spec.Top.PagesFreed.ind (oc cc) (ffw (gl h s) c));
     GC.Spec.Top.PagesFreed.sum_ind m.M.size (oc cc) (ffw (gl h s) c)
 
+/// The invariant after the step.
+let inv_after (c: hp_addr) (g: heap) (fp: U64.t) (g': heap) (fp': U64.t) (c': U64.t)
+  : Lemma (requires ctx c g fp g' fp' c') (ensures ffa.T.inv (T.Sweeping c') g' (after g' fp'))
+  = bfacts_elim c g fp g' fp' c';
+    gl_after g' fp';
+    assert (ffa.T.inv (T.Sweeping c') g' (after g' fp') == sshape (gl g' (after g' fp')) fp' c')
+
 /// Progress, sizes, the invariant after.
 #push-options "--z3rlimit 40"
 let clause_rest (c: U64.t) (h: heap) (s: ffst) (m: M.mheap)
@@ -804,7 +811,7 @@ let clause_rest (c: U64.t) (h: heap) (s: ffst) (m: M.mheap)
     wf_both cc g s.fp g' fp' c';
     oc_facts cc g s.fp g' fp' c';
     oc_region cc g s.fp g' fp' c';
-    gl_after g' fp'
+    inv_after cc g s.fp g' fp' c'
 #pop-options
 
 /// **One step.**

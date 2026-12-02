@@ -107,6 +107,14 @@ let malloc_cw (#c: comps) (x: config c) (sz: size_t) (tag: tag_t) (vs: list valu
                    (step c x (EAlloc sz tag vs)).w.cyng == x.w.cyng)
   = let (_, _, Ok o) = c.a.alloc x.ph x.w.cmaj x.ast sz tag in ()
 
+/// The new block, from clause (2) of `concl_step` alone.
+let new_block (#c: comps) (x x': config c) (sz: size_t) (tag: tag_t) (vs: list value)
+  : Lemma (requires alloc_step x sz tag vs x' /\ alloc_succeeds x (EAlloc sz tag vs))
+          (ensures (let o = alloc_addr x sz tag in
+                    in_use_c x o == false /\ is_block (mj x') o /\ wz_of (mj x') o == sz /\ tag_of (mj x') o == tag /\
+                    (forall (i: nat). i < sz /\ i < L.length vs ==> field (mj x') o i == vidx vs i)))
+  = let (_, _, Ok o) = c.a.alloc x.ph x.w.cmaj x.ast sz tag in ()
+
 /// The new block: (2).
 let malloc_new (#c: comps) (x: config c) (sz: size_t) (tag: tag_t) (vs: list value) (rn: renaming) (r: rstore)
   : Lemma (requires sim_pre x (EAlloc sz tag vs) rn r)
@@ -114,7 +122,7 @@ let malloc_new (#c: comps) (x: config c) (sz: size_t) (tag: tag_t) (vs: list val
                     in_use_c x o == false /\ is_block (mj x') o /\ wz_of (mj x') o == sz /\ tag_of (mj x') o == tag /\
                     (forall (i: nat). i < sz /\ i < L.length vs ==> field (mj x') o i == vidx vs i)))
   = ctx x (EAlloc sz tag vs) rn r;
-    let (_, _, Ok o) = c.a.alloc x.ph x.w.cmaj x.ast sz tag in ()
+    new_block x (step c x (EAlloc sz tag vs)) sz tag vs
 
 let malloc_fresh (#c: comps) (x: config c) (sz: size_t) (tag: tag_t) (vs: list value) (rn: renaming) (r: rstore) (q: ptr)
   : Lemma (requires sim_pre x (EAlloc sz tag vs) rn r /\ visible (vw x) q)

@@ -478,8 +478,8 @@ let st_young () : Lemma (requires pw_room /\ cok)
 
 let mpre19 () : Lemma (requires pw_room /\ cok) (ensures PWM.mstep_pre (x19 ()) (d19 ()) (xK ()))
   = c19 (); nice12 (); ex13_ok (); st_young ();
-    holds_elim (x19 ()) (d19 ());
-    blocks_dx DS M.Black M.Black M.Black true i1 (ex13 ()) (vY2 :: vY1 :: rs13 ()) 7 (PWMu.ms2 (vK2 ()) iw) (PWMu.ym2 (vK2 ()) iw)
+    blocks_dx DS M.Black M.Black M.Black true i1 (ex13 ()) (vY2 :: vY1 :: rs13 ()) 7 (PWMu.ms2 (vK2 ()) iw) (PWMu.ym2 (vK2 ()) iw);
+    norm_spec [delta_only [`%PWM.mstep_pre; `%PWM.mpre_parts]; iota; zeta] (PWM.mstep_pre (x19 ()) (d19 ()) (xK ()))
 
 /// **19: a minor collection while sweeping promotes Y3 and Y4.**
 #push-options "--z3rlimit 40"
@@ -491,7 +491,7 @@ let c20 () : Lemma (requires pw_room /\ cok)
     let d = d19 () in
     holds_elim x d;
     blocks_dx DS M.Black M.Black M.Black true i1 (ex13 ()) (vY2 :: vY1 :: rs13 ()) 7 (PWMu.ms2 (vK2 ()) iw) (PWMu.ym2 (vK2 ()) iw);
-    assert (PWM.mstep_pre x d (xK ()));
+    mpre19 ();
     minor_dx ic x DS M.Black M.Black M.Black true i1 (ex13 ()) (vY2 :: vY1 :: rs13 ()) 7 (PWMu.ms2 (vK2 ()) iw) (PWMu.ym2 (vK2 ()) iw);
     mem_hd vY2 (vY1 :: rs13 ());
     mem_hd vY1 (rs13 ());

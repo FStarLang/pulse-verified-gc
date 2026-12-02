@@ -626,6 +626,13 @@ let noroom_step (#c: comps) (x: config c) (sz: size_t) (tag: tag_t) (vs: list va
     cyc_agree x x w;
     step_out_intro x e x w
 
+/// The configuration after a successful allocation, from `step` alone.
+let anext_step (#c: comps) (x: config c) (sz: size_t) (tag: tag_t) (vs: list value) (h': c.t) (st': c.a.state) (o: nat)
+  : Lemma (requires c.a.alloc x.ph x.w.cmaj x.ast sz tag == (h', st', Ok o))
+          (ensures (let (h'', rem') = c.b.binit h' x.w.crem o vs in
+                    anext x (step c x (EAlloc sz tag vs)) h'' st' o rem'))
+  = ()
+
 #push-options "--z3rlimit 40"
 let alloc_step (#c: comps) (x: config c) (sz: size_t) (tag: tag_t) (vs: list value)
   : Lemma (requires faithful c.r /\ rinv x /\ hyps_at c x (EAlloc sz tag vs) /\ mutator_ok x (EAlloc sz tag vs))
@@ -652,7 +659,7 @@ let alloc_step (#c: comps) (x: config c) (sz: size_t) (tag: tag_t) (vs: list val
       assert (c.r.repr (fill m' o vs) h'');
       assert (free_hd_m c.a st' h' h'' m' (fill m' o vs));
       assert (forall (y: nat). c.a.free st' h'' y == c.a.free st' h' y);
-      assert (anext x x' h'' st' o rem');
+      anext_step x sz tag vs h' st' o;
       assert (aok x x' sz tag vs h' st' o m' h'' rem');
       assert (views x' (wnext x vs o m' rem'));
       a_finish x x' sz tag vs h' st' o m' h'' rem'

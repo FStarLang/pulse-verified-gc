@@ -830,14 +830,38 @@ let iv19 () : Lemma (requires ff_room) (ensures ivc 19)
     snd_one (ci 18) d18 vA;
     IV.inv_alloc (ci 18) d18 d19 1 0 [vA] st14
 
-let rel20 () : Lemma (requires ff_room)
-  (ensures T.inv_frame_rel fc.a (T.Sweeping (FWS.cur xP2)) (ci 19).ast (ci 19).w.cmaj (mk st14) (mk st15))
+/// Writing D's field leaves every header alone, and every body word but
+/// D's field.
+let d0_frame (st: wst) (v: M.value)
+  : Lemma (let st' = { st with d0 = v } in
+           (mk st').M.size == (mk st).M.size /\
+           (forall (y: nat). M.is_block (mk st') y == M.is_block (mk st) y /\
+                             M.wz_of (mk st') y == M.wz_of (mk st) y /\ M.tag_of (mk st') y == M.tag_of (mk st) y /\
+                             M.col_of (mk st') y == M.col_of (mk st) y) /\
+           (forall (w: nat). w <> xD + 1 ==> (mk st').M.body w == (mk st).M.body w))
+  = let st' = { st with d0 = v } in
+    assert (forall (y: nat). (mk st').M.hd y == (mk st).M.hd y)
+
+/// The changed word: D's field, D live, not a closure, the new value storable.
+let rel20_d () : Lemma (requires ff_room)
+  (ensures (let ph = T.Sweeping (FWS.cur xP2) in
+            let x = ci 19 in
+            T.live_target fc.a ph x.ast x.w.cmaj (mk st14) xD /\ xD < xD + 1 /\
+            xD + 1 <= xD + M.wz_of (mk st14) xD /\ M.tag_of (mk st14) xD <> M.closure_tag /\
+            (M.scannable (M.tag_of (mk st14) xD) ==>
+               T.sound_value fc.a ph x.ast x.w.cmaj (mk st15) ((mk st15).M.body (xD + 1)))))
   = h19 (); xs ();
     holds_def (ci 19) d19;
     blk st15 xK; blk st14 xK; res_k2 st15;
     snd_ptr (ci 19) d19 (mk st15) (xK + 2) xK;
     IV.in_use_model (ci 19) d19 xD;
-    FWS.cur_v xP2;
+    FWS.cur_v xP2
+
+let rel20 () : Lemma (requires ff_room)
+  (ensures T.inv_frame_rel fc.a (T.Sweeping (FWS.cur xP2)) (ci 19).ast (ci 19).w.cmaj (mk st14) (mk st15))
+  = h19 ();
+    d0_frame st14 vK2;
+    rel20_d ();
     IV.rel_of (ci 19) d19 (T.Sweeping (FWS.cur xP2)) (mk st15) (xD + 1) xD
 
 let iv20 () : Lemma (requires ff_room) (ensures ivc 20)

@@ -225,13 +225,30 @@ let res_blk (m: M.mheap) (o: nat) : Lemma (requires M.is_block m o) (ensures M.r
 
 /// An infix pointer `k + 2` into a closure of three fields whose second is
 /// the infix header of offset 2.
+/// Inside a block of three fields, `k + 2` is no block.
+let not_block_k2 (m: M.mheap) (k: nat)
+  : Lemma (requires M.well_formed m /\ M.is_block m k /\ M.wz_of m k == 3) (ensures ~(M.is_block m (k + 2)))
+  = assert (M.covers m k (k + 2));
+    if M.is_block m (k + 2) then assert (M.covers m (k + 2) (k + 2))
+
+let infix_2 () : Lemma (M.infix_hdr (M.infix_word 2) == Some 2)
+  = assert_norm (M.infix_hdr (M.infix_word 2) == Some 2)
+
+/// `resolve` at a word holding an infix header of offset `j`.
+let res_hdr (m: M.mheap) (a j: nat)
+  : Lemma (requires ~(M.is_block m a) /\ M.infix_hdr (m.M.body a) == Some j /\ j >= 2 /\ j <= a /\
+                    M.is_block m (a - j) /\ M.tag_of m (a - j) == M.closure_tag /\ j < M.wz_of m (a - j))
+          (ensures M.resolve m a == Some (a - j))
+  = ()
+
 let res_infix (m: M.mheap) (k: nat)
   : Lemma (requires M.well_formed m /\ M.is_block m k /\ M.tag_of m k == M.closure_tag /\ M.wz_of m k == 3 /\
                     M.field m k 1 == M.infix_word 2)
           (ensures M.resolve m (k + 2) == Some k)
-  = assert (M.covers m k (k + 2));
-    if M.is_block m (k + 2) then assert (M.covers m (k + 2) (k + 2));
-    assert_norm (M.infix_hdr (M.infix_word 2) == Some 2)
+  = not_block_k2 m k;
+    infix_2 ();
+    assert (m.M.body (k + 2) == M.infix_word 2);
+    res_hdr m (k + 2) 2
 
 /// ---------------------------------------------------------------------------
 /// Reachability

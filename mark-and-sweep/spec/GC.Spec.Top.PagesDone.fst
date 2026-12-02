@@ -205,6 +205,14 @@ let done_in_use (ph: T.phase pprog) (st: pst) (cw: T.cworld heap minor_state) (w
 /// The forwarding map: exactly the live young blocks, each once
 /// ---------------------------------------------------------------------------
 
+/// Liveness in the code's view is liveness in any world it views.
+let live_back (cw: T.cworld heap minor_state) (w: M.world) (o: nat)
+  : Lemma (requires T.cviews byte_rep cw w /\ M.minor_live (BM.cview cw) o) (ensures M.minor_live w o)
+  = PM.views cw w;
+    R.heq_sym w.M.maj (BM.cview cw).M.maj;
+    R.heq_sym w.M.yng (BM.cview cw).M.yng;
+    PM.live_heq (BM.cview cw) w o
+
 /// **A forwarded young block is live.**
 let fwd_live (ph: T.phase pprog) (st: pst) (cw: T.cworld heap minor_state) (w: M.world) (o c: nat)
   : Lemma (requires dpre ph st cw w /\ F.fwd_of (cps_of ph st cw) o == Some c)
@@ -221,7 +229,7 @@ let fwd_live (ph: T.phase pprog) (st: pst) (cw: T.cworld heap minor_state) (w: M
     assert (LV.live (BM.cview cw) cw.T.cyng (Seq.index cs.P.queue i));
     PM.queue_objs (ptal ph st) cw.T.cyng (gl cw.T.cmaj st) st.ps cs;
     Q.obj_young w.M.yng cw.T.cyng (Seq.index cs.P.queue i);
-    PM.live_heq (BM.cview cw) w o
+    live_back cw w o
 
 /// **Two young blocks have two copies.**
 let fwd_inj (ph: T.phase pprog) (st: pst) (cw: T.cworld heap minor_state) (w: M.world) (o1 o2 c: nat)

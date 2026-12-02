@@ -261,6 +261,13 @@ let slice_blk (x: config pc) (d: dsc) (y: nat)
     assert (iu x' y == true ==> m1.M.hd y == Some ({ M.wz = b'.bw; M.tag = b'.bt; M.col = hcol x' b' y }));
     assert (usable d' b' ==> L.length b'.bf == b'.bw /\ (forall (i: nat). i < b'.bw ==> M.field m1 y i == vi b'.bf i))
 
+/// A slice changes only the major heap and the mark's state.
+let slice_keeps (x: config pc) (mvs: list T.move)
+  : Lemma (let x' = step pc x (ESlice mvs) in
+           x'.stopped == x.stopped /\ x'.w.cyng == x.w.cyng /\ x'.w.croots == x.w.croots /\
+           x'.w.crem == x.w.crem /\ x'.ph == x.ph /\ x'.ast == x.ast)
+  = ()
+
 /// **ESlice**: the grey block `fg x` scanned.
 let step_slice (x: config pc) (d: dsc)
   : Lemma (requires slpre x d)
@@ -278,4 +285,5 @@ let step_slice (x: config pc) (d: dsc)
       = if iu x y then holds_iu x d y in
     FStar.Classical.forall_intro des;
     holds_elim x d;
+    slice_keeps x (slm x);
     mk_intro x x' d d'

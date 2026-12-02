@@ -157,6 +157,27 @@ let crem_pre (k: nat)
 /// The allocations' addresses
 /// ---------------------------------------------------------------------------
 
+/// A successful allocation's word is not 0, and the model's address is its
+/// `maddr`.
+let addr_res (sty: style) (es: list event) (sz: M.size_t) (tag: M.tag_t) (vs: list M.value)
+  : Lemma (requires CP.good sty es /\ GC.Spec.Top.Transp.alloc_succeeds (CP.xc es) (EAlloc sz tag vs))
+          (ensures (let x = CP.xc es in
+                    let (_, _, o) = AT.alloc_tag (iph x.ph) (CP.hof x) (CP.sof x).ps sz (tg tag) in
+                    o =!= 0UL /\ PWA.aaddr x sz tag == maddr o))
+  = let x = CP.xc es in
+    CP.palloc_eq x sz tag;
+    PWA.a_parts x sz tag
+
+/// A first-field address `o` of a model block is 8-aligned and is the
+/// word of the pointer to that block.
+let word_of_addr (o: U64.t)
+  : Lemma (requires o =!= 0UL /\ pos (maddr o) + 8 == U64.v o)
+          (ensures U64.v o % 8 == 0 /\ concv (M.VPtr (M.Major (maddr o))) == o)
+  = base_facts ();
+    pos_aligned (maddr o);
+    FStar.Math.Lemmas.lemma_mod_plus (pos (maddr o)) 1 8;
+    U64.v_inj (concv (M.VPtr (M.Major (maddr o)))) o
+
 /// The page allocator's answer at a configuration of the witness run, as
 /// the code's allocation wrapper returns it: the new block's first-field
 /// address, the word of the model's pointer to it.
@@ -168,13 +189,10 @@ let addr_of (sty: style) (es: list event) (sz: M.size_t) (tag: M.tag_t) (vs: lis
                     o =!= 0UL /\ concv (M.VPtr (M.Major (PWA.aaddr x sz tag))) == o /\
                     U64.v o + 8 * sz <= GC.Spec.Base.heap_size /\ U64.v o % 8 == 0))
   = let x = CP.xc es in
-    CP.palloc_eq x sz tag;
-    PWA.a_parts x sz tag;
     let (_, _, o) = AT.alloc_tag (iph x.ph) (CP.hof x) (CP.sof x).ps sz (tg tag) in
-    assert (o =!= 0UL);
+    addr_res sty es sz tag vs;
     CP.alloc_some sty es sz tag vs;
-    base_facts ();
-    U64.v_inj (concv (M.VPtr (M.Major (maddr o)))) o
+    word_of_addr o
 #pop-options
 
 /// **The witness's allocations succeed** (`PWIncB.inc_run`: no failure).

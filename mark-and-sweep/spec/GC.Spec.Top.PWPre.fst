@@ -535,21 +535,43 @@ let fields_dd (x: config pc) (cA cB cK: M.colour) (o i a o': nat)
       assert (i < 3)
     end
 
-/// **The reachable blocks** of a configuration described by `dd`, with the
-/// roots and nursery given: exactly those reached from A through B to K.
-let reach_dd (x: config pc) (dk: phk) (cA cB cK: M.colour) (hasC: bool) (rs: list M.value) (j: nat)
-             (ys: GC.Gen.MinorHeap.minor_state) (ym: M.mheap)
-  : Lemma (requires pw_room /\ cok /\ holds x (dd dk cA cB cK hasC rs j ys ym) /\
-                    (forall (o: nat). M.outside_ref (wd x (dd dk cA cB cK hasC rs j ys ym)) o ==> reach7_set o))
-          (ensures forall (o: nat). M.reachable (wd x (dd dk cA cB cK hasC rs j ys ym)) o ==> reach7_set o)
+/// A, B and K are described by `dd`, usable.
+let sets_dd (dk: phk) (cA cB cK: M.colour) (hasC: bool) (rs: list M.value) (j: nat)
+            (ys: GC.Gen.MinorHeap.minor_state) (ym: M.mheap)
+  : Lemma (requires pw_room /\ cok)
+          (ensures (let d = dd dk cA cB cK hasC rs j ys ym in
+                    forall (o: nat). reach7_set o ==> Some? (d.db o) /\ usable d (Some?.v (d.db o))))
+  = db_dd dk cA cB cK hasC rs j ys ym (xB ());
+    db_dd dk cA cB cK hasC rs j ys ym (xK ());
+    db_dd dk cA cB cK hasC rs j ys ym (xA ())
+
+/// What `fields_dd` needs of B and K.
+let kfacts_dd (x: config pc) (dk: phk) (cA cB cK: M.colour) (hasC: bool) (rs: list M.value) (j: nat)
+              (ys: GC.Gen.MinorHeap.minor_state) (ym: M.mheap)
+  : Lemma (requires pw_room /\ cok /\ holds x (dd dk cA cB cK hasC rs j ys ym))
+          (ensures M.is_block (mx x) (xB ()) /\ M.is_block (mx x) (xK ()) /\ M.well_formed (mx x) /\
+                   M.tag_of (mx x) (xK ()) == M.closure_tag /\ M.wz_of (mx x) (xK ()) == 3 /\
+                   M.field (mx x) (xK ()) 1 == iw)
   = let d = dd dk cA cB cK hasC rs j ys ym in
-    distinct ();
     holds_elim x d;
     db_dd dk cA cB cK hasC rs j ys ym (xB ());
     db_dd dk cA cB cK hasC rs j ys ym (xK ());
-    db_dd dk cA cB cK hasC rs j ys ym (xA ());
-    blk x d (xB ()); blk x d (xK ()); blk x d (xA ());
-    l3 i1 iw i1;
+    blk x d (xB ()); blk x d (xK ());
+    l3 i1 iw i1
+
+/// The pointer fields of A, B and K lead to A, B or K.
+let closed_dd (x: config pc) (dk: phk) (cA cB cK: M.colour) (hasC: bool) (rs: list M.value) (j: nat)
+              (ys: GC.Gen.MinorHeap.minor_state) (ym: M.mheap)
+  : Lemma (requires pw_room /\ cok /\
+                    M.is_block (mx x) (xB ()) /\ M.is_block (mx x) (xK ()) /\ M.well_formed (mx x) /\
+                    M.tag_of (mx x) (xK ()) == M.closure_tag /\ M.wz_of (mx x) (xK ()) == 3 /\
+                    M.field (mx x) (xK ()) 1 == iw /\
+                    (let d = dd dk cA cB cK hasC rs j ys ym in
+                     forall (o: nat). reach7_set o ==> Some? (d.db o)))
+          (ensures (let d = dd dk cA cB cK hasC rs j ys ym in
+                    forall (o i a o': nat). reach7_set o /\ i < (Some?.v (d.db o)).bw /\ M.scannable (Some?.v (d.db o)).bt /\
+                      vi (Some?.v (d.db o)).bf i == M.VPtr (M.Major a) /\ M.resolve (mx x) a == Some o' ==> reach7_set o'))
+  = let d = dd dk cA cB cK hasC rs j ys ym in
     let cl (o i a o': nat)
       : Lemma (reach7_set o /\ i < (Some?.v (d.db o)).bw /\ M.scannable (Some?.v (d.db o)).bt /\
                vi (Some?.v (d.db o)).bf i == M.VPtr (M.Major a) /\ M.resolve (mx x) a == Some o' ==> reach7_set o')
@@ -560,5 +582,17 @@ let reach_dd (x: config pc) (dk: phk) (cA cB cK: M.colour) (hasC: bool) (rs: lis
           db_dd dk cA cB cK hasC rs j ys ym o;
           fields_dd x cA cB cK o i a o'
         end in
-    FStar.Classical.forall_intro_4 cl;
+    FStar.Classical.forall_intro_4 cl
+
+/// **The reachable blocks** of a configuration described by `dd`, with the
+/// roots and nursery given: exactly those reached from A through B to K.
+let reach_dd (x: config pc) (dk: phk) (cA cB cK: M.colour) (hasC: bool) (rs: list M.value) (j: nat)
+             (ys: GC.Gen.MinorHeap.minor_state) (ym: M.mheap)
+  : Lemma (requires pw_room /\ cok /\ holds x (dd dk cA cB cK hasC rs j ys ym) /\
+                    (forall (o: nat). M.outside_ref (wd x (dd dk cA cB cK hasC rs j ys ym)) o ==> reach7_set o))
+          (ensures forall (o: nat). M.reachable (wd x (dd dk cA cB cK hasC rs j ys ym)) o ==> reach7_set o)
+  = let d = dd dk cA cB cK hasC rs j ys ym in
+    sets_dd dk cA cB cK hasC rs j ys ym;
+    kfacts_dd x dk cA cB cK hasC rs j ys ym;
+    closed_dd x dk cA cB cK hasC rs j ys ym;
     reach_closed x d reach7_set

@@ -221,33 +221,70 @@ let fres_dd (x: config pc) (dk: phk) (cA cB cK: M.colour) (hasC: bool) (rs: list
     if t = xA () then (if i = 0 then ublk x d (xB ()))
     else if t = xB () then res_infix (mx x) (xK ())
 
+/// `PWK.slpre`'s parts for `dd`, one small lemma each.
+let grey_at_dd (x: config pc) (cA cB cK: M.colour) (hasC: bool) (rs: list M.value) (j: nat) (o: nat)
+  : Lemma (requires pw_room /\ cok /\ holds x (ddv DM cA cB cK hasC rs j) /\
+                    (o == xA () \/ o == xB () \/ o == xK ()) /\ (bof cA cB cK o).bc == M.Grey)
+          (ensures M.is_block (mx x) o /\ M.col_of (mx x) o == M.Grey)
+  = let d = ddv DM cA cB cK hasC rs j in
+    holds_elim x d;
+    db_dd DM cA cB cK hasC rs j ms0 (M.empty_heap ywords) o;
+    blk x d o
+
+let slpre_ng_dd (x: config pc) (cA cB cK: M.colour) (hasC: bool) (rs: list M.value) (j: nat)
+  : Lemma (requires pw_room /\ cok /\ holds x (ddv DM cA cB cK hasC rs j) /\ anygrey cA cB cK)
+          (ensures ~(T.no_grey (mx x)))
+  = distinct ();
+    if cA = M.Grey then grey_at_dd x cA cB cK hasC rs j (xA ())
+    else if cB = M.Grey then grey_at_dd x cA cB cK hasC rs j (xB ())
+    else grey_at_dd x cA cB cK hasC rs j (xK ())
+
+let slpre_res_dd (x: config pc) (cA cB cK: M.colour) (hasC: bool) (rs: list M.value) (j: nat) (t i a: nat)
+  : Lemma (requires pw_room /\ cok /\ holds x (ddv DM cA cB cK hasC rs j) /\
+                    M.is_block (mx x) t /\ M.col_of (mx x) t == M.Grey /\
+                    M.ptr_field (mx x) t i /\ M.field (mx x) t i == M.VPtr (M.Major a))
+          (ensures Some? (M.resolve (mx x) a))
+  = grey_is x DM cA cB cK hasC rs j ms0 (M.empty_heap ywords) t;
+    fres_dd x DM cA cB cK hasC rs j ms0 (M.empty_heap ywords) t i a
+
+let slpre_iu_dd (x: config pc) (cA cB cK: M.colour) (hasC: bool) (rs: list M.value) (j: nat) (t y: nat)
+  : Lemma (requires pw_room /\ cok /\ holds x (ddv DM cA cB cK hasC rs j) /\
+                    M.is_block (mx x) t /\ M.col_of (mx x) t == M.Grey /\ M.major_edge (mx x) t y)
+          (ensures iu x y == true)
+  = let d = ddv DM cA cB cK hasC rs j in
+    grey_is x DM cA cB cK hasC rs j ms0 (M.empty_heap ywords) t;
+    edges_dd x DM cA cB cK hasC rs j ms0 (M.empty_heap ywords) t y;
+    db_dd DM cA cB cK hasC rs j ms0 (M.empty_heap ywords) (xB ());
+    db_dd DM cA cB cK hasC rs j ms0 (M.empty_heap ywords) (xK ());
+    blk x d (xB ()); blk x d (xK ())
+
+let slpre_grey_dd (x: config pc) (cA cB cK: M.colour) (hasC: bool) (rs: list M.value) (j: nat) (t: nat)
+  : Lemma (requires pw_room /\ cok /\ holds x (ddv DM cA cB cK hasC rs j) /\
+                    M.is_block (mx x) t /\ M.col_of (mx x) t == M.Grey)
+          (ensures (forall (i a: nat). M.ptr_field (mx x) t i /\ M.field (mx x) t i == M.VPtr (M.Major a) ==>
+                      Some? (M.resolve (mx x) a)) /\
+                   (forall (y: nat). M.major_edge (mx x) t y ==> iu x y == true))
+  = let r (i a: nat) : Lemma (M.ptr_field (mx x) t i /\ M.field (mx x) t i == M.VPtr (M.Major a) ==>
+                               Some? (M.resolve (mx x) a))
+      = FStar.Classical.move_requires (slpre_res_dd x cA cB cK hasC rs j t i) a in
+    FStar.Classical.forall_intro_2 r;
+    let u (y: nat) : Lemma (M.major_edge (mx x) t y ==> iu x y == true)
+      = FStar.Classical.move_requires (slpre_iu_dd x cA cB cK hasC rs j t) y in
+    FStar.Classical.forall_intro u
+
 /// What a slice of `dd` needs.
 let slpre_dd (x: config pc) (cA cB cK: M.colour) (hasC: bool) (rs: list M.value) (j: nat)
   : Lemma (requires pw_room /\ cok /\ holds x (ddv DM cA cB cK hasC rs j) /\ anygrey cA cB cK)
           (ensures PWK.slpre x (ddv DM cA cB cK hasC rs j))
   = let d = ddv DM cA cB cK hasC rs j in
-    distinct ();
-    holds_elim x d;
-    db_dd DM cA cB cK hasC rs j ms0 (M.empty_heap ywords) (xA ());
-    db_dd DM cA cB cK hasC rs j ms0 (M.empty_heap ywords) (xB ());
-    db_dd DM cA cB cK hasC rs j ms0 (M.empty_heap ywords) (xK ());
-    blk x d (xA ()); blk x d (xB ()); blk x d (xK ());
-    let ng () : Lemma (~(T.no_grey (mx x)))
-      = if cA = M.Grey then assert (M.col_of (mx x) (xA ()) == M.Grey)
-        else if cB = M.Grey then assert (M.col_of (mx x) (xB ()) == M.Grey)
-        else assert (M.col_of (mx x) (xK ()) == M.Grey) in
-    ng ();
+    slpre_ng_dd x cA cB cK hasC rs j;
     let gt (t: nat) : Lemma (M.is_block (mx x) t /\ M.col_of (mx x) t == M.Grey ==>
                              (forall (i a: nat). M.ptr_field (mx x) t i /\ M.field (mx x) t i == M.VPtr (M.Major a) ==>
                                 Some? (M.resolve (mx x) a)) /\
                              (forall (y: nat). M.major_edge (mx x) t y ==> iu x y == true))
-      = if M.is_block (mx x) t && M.col_of (mx x) t = M.Grey then begin
-          grey_is x DM cA cB cK hasC rs j ms0 (M.empty_heap ywords) t;
-          FStar.Classical.forall_intro (edges_dd x DM cA cB cK hasC rs j ms0 (M.empty_heap ywords) t);
-          FStar.Classical.forall_intro_2 (fun i a ->
-            FStar.Classical.move_requires (fres_dd x DM cA cB cK hasC rs j ms0 (M.empty_heap ywords) t i) a)
-        end in
-    FStar.Classical.forall_intro gt
+      = FStar.Classical.move_requires (slpre_grey_dd x cA cB cK hasC rs j) t in
+    FStar.Classical.forall_intro gt;
+    norm_spec [delta_only [`%PWK.slpre]; iota; zeta] (PWK.slpre x d)
 
 /// **ESlice** on `dd`: the grey block the mark finds turns black, its white
 /// target grey.
@@ -294,22 +331,24 @@ let dark_is (x: config pc) (dk: phk) (cA cB cK: M.colour) (hasC: bool) (rs: list
     holds_iu x d o;
     holds_blk x d o
 
-#push-options "--z3rlimit 40"
-let hand_dd (sty: style) (x: config pc) (hasC: bool) (rs: list M.value) (j: nat)
+/// `PWS.hpre`'s parts for `ddv DM` all black, one lemma each.
+let hand_ng (x: config pc) (hasC: bool) (rs: list M.value) (j: nat)
   : Lemma (requires pw_room /\ cok /\ holds x (ddv DM M.Black M.Black M.Black hasC rs j))
-          (ensures holds (step pc x EHandover) (ddv DS M.Black M.Black M.Black hasC rs j) /\
-                   RA.conds pc sty x EHandover /\ GC.Spec.Top.Transp.alloc_succeeds x EHandover /\
-                   (forall (y: nat). iu x y == true ==> unsw (step pc x EHandover) y == true))
+          (ensures T.no_grey (mx x))
+  = let ng (o: nat) : Lemma (M.is_block (mx x) o ==> M.col_of (mx x) o <> M.Grey)
+      = if M.is_block (mx x) o && M.col_of (mx x) o = M.Grey then
+          grey_is x DM M.Black M.Black M.Black hasC rs j ms0 (M.empty_heap ywords) o in
+    FStar.Classical.forall_intro ng
+
+let hand_dc (x: config pc) (hasC: bool) (rs: list M.value) (j: nat)
+  : Lemma (requires pw_room /\ cok /\ holds x (ddv DM M.Black M.Black M.Black hasC rs j))
+          (ensures T.dark_closed (mx x))
   = let d = ddv DM M.Black M.Black M.Black hasC rs j in
     distinct ();
     holds_elim x d;
     db_dd DM M.Black M.Black M.Black hasC rs j ms0 (M.empty_heap ywords) (xB ());
     db_dd DM M.Black M.Black M.Black hasC rs j ms0 (M.empty_heap ywords) (xK ());
     blk x d (xB ()); blk x d (xK ());
-    let ng (o: nat) : Lemma (M.is_block (mx x) o ==> M.col_of (mx x) o <> M.Grey)
-      = if M.is_block (mx x) o && M.col_of (mx x) o = M.Grey then
-          grey_is x DM M.Black M.Black M.Black hasC rs j ms0 (M.empty_heap ywords) o in
-    FStar.Classical.forall_intro ng;
     let dc (o i a y: nat) : Lemma (M.is_block (mx x) o /\ M.dark (M.col_of (mx x) o) /\ M.ptr_field (mx x) o i /\
                                    M.field (mx x) o i == M.VPtr (M.Major a) /\ M.resolve (mx x) a == Some y ==>
                                    M.col_of (mx x) y =!= M.White)
@@ -320,13 +359,36 @@ let hand_dd (sty: style) (x: config pc) (hasC: bool) (rs: list M.value) (j: nat)
           dark_is x DM M.Black M.Black M.Black hasC rs j o;
           edges_dd x DM M.Black M.Black M.Black hasC rs j ms0 (M.empty_heap ywords) o y
         end in
-    FStar.Classical.forall_intro_4 dc;
+    FStar.Classical.forall_intro_4 dc
+
+let hand_lab (hasC: bool) (rs: list M.value) (j: nat)
+  : Lemma (let d = ddv DM M.Black M.Black M.Black hasC rs j in
+           forall (y: nat). Some? (d.db y) ==>
+             ((Some?.v (d.db y)).blv ==> (Some?.v (d.db y)).bc == M.Black) /\
+             (not (Some?.v (d.db y)).blv ==> (Some?.v (d.db y)).bc == M.White))
+  = let d = ddv DM M.Black M.Black M.Black hasC rs j in
     let lab (y: nat) : Lemma (Some? (d.db y) ==>
                               ((Some?.v (d.db y)).blv ==> (Some?.v (d.db y)).bc == M.Black) /\
                               (not (Some?.v (d.db y)).blv ==> (Some?.v (d.db y)).bc == M.White))
       = () in
-    FStar.Classical.forall_intro lab;
-    assert (PWS.hpre x d);
+    FStar.Classical.forall_intro lab
+
+let hpre_dd (x: config pc) (hasC: bool) (rs: list M.value) (j: nat)
+  : Lemma (requires pw_room /\ cok /\ holds x (ddv DM M.Black M.Black M.Black hasC rs j))
+          (ensures PWS.hpre x (ddv DM M.Black M.Black M.Black hasC rs j))
+  = hand_ng x hasC rs j;
+    hand_dc x hasC rs j;
+    hand_lab hasC rs j;
+    norm_spec [delta_only [`%PWS.hpre]; iota; zeta] (PWS.hpre x (ddv DM M.Black M.Black M.Black hasC rs j))
+
+#push-options "--z3rlimit 40"
+let hand_dd (sty: style) (x: config pc) (hasC: bool) (rs: list M.value) (j: nat)
+  : Lemma (requires pw_room /\ cok /\ holds x (ddv DM M.Black M.Black M.Black hasC rs j))
+          (ensures holds (step pc x EHandover) (ddv DS M.Black M.Black M.Black hasC rs j) /\
+                   RA.conds pc sty x EHandover /\ GC.Spec.Top.Transp.alloc_succeeds x EHandover /\
+                   (forall (y: nat). iu x y == true ==> unsw (step pc x EHandover) y == true))
+  = let d = ddv DM M.Black M.Black M.Black hasC rs j in
+    hpre_dd x hasC rs j;
     PWS.hand_model x d;
     PWS.step_hand x d;
     holds_ext (step pc x EHandover) (PWS.dhand d) (ddv DS M.Black M.Black M.Black hasC rs j);

@@ -284,29 +284,52 @@ let pfree_heq (st st': pst) (g g': heap) (x: nat)
 /// The invariant, up to the reading
 /// ---------------------------------------------------------------------------
 
-#push-options "--z3rlimit 40"
-let ri_heq (ph: T.phase pprog) (st0: pst) (h0: heap) (y: M.mheap) (g: heap) (st: pst) (m m': M.mheap)
-           (cps: list (nat & nat))
-  : Lemma (requires ri ph st0 h0 y g st m cps /\ R.heq m m') (ensures ri ph st0 h0 y g st m' cps)
+/// `ri`'s parts under `R.heq`, one lemma each.
+let ri_iu_heq (st0: pst) (h0: heap) (g: heap) (st: pst) (m m': M.mheap) (cps: list (nat & nat))
+  : Lemma (requires ri_iu st0 h0 g st m cps /\ R.heq m m' /\ M.well_formed m) (ensures ri_iu st0 h0 g st m' cps)
   = PIn.wf_heq m m';
     ri_iu_def st0 h0 g st m cps;
     ri_iu_def st0 h0 g st m' cps;
-    assert (forall (x: nat). T.in_use pa st g m' x == T.in_use pa st g m x);
-    ri_kept_def st0 h0 m;
-    ri_kept_def st0 h0 m';
-    ri_copies_def ph st0 h0 y m cps;
+    assert (forall (x: nat). T.in_use pa st g m' x == T.in_use pa st g m x)
+
+let ri_kept_heq (st0: pst) (h0: heap) (m m': M.mheap)
+  : Lemma (requires ri_kept st0 h0 m /\ R.heq m m') (ensures ri_kept st0 h0 m')
+  = ri_kept_def st0 h0 m;
+    ri_kept_def st0 h0 m'
+
+let copy_ok_heq (ph: T.phase pprog) (st0: pst) (h0: heap) (y: M.mheap) (m m': M.mheap) (o c: nat)
+  : Lemma (requires copy_ok ph st0 h0 y m o c /\ R.heq m m') (ensures copy_ok ph st0 h0 y m' o c)
+  = copy_ok_def ph st0 h0 y m o c;
+    copy_ok_def ph st0 h0 y m' o c;
+    assert (forall (w: nat). M.covers m' c w == M.covers m c w)
+
+let ri_copies_heq (ph: T.phase pprog) (st0: pst) (h0: heap) (y: M.mheap) (m m': M.mheap) (cps: list (nat & nat))
+  : Lemma (requires ri_copies ph st0 h0 y m cps /\ R.heq m m') (ensures ri_copies ph st0 h0 y m' cps)
+  = ri_copies_def ph st0 h0 y m cps;
     ri_copies_def ph st0 h0 y m' cps;
     let cp (o c: nat) : Lemma (copy_ok ph st0 h0 y m o c ==> copy_ok ph st0 h0 y m' o c)
-      = copy_ok_def ph st0 h0 y m o c; copy_ok_def ph st0 h0 y m' o c;
-        assert (forall (w: nat). M.covers m' c w == M.covers m c w) in
-    FStar.Classical.forall_intro_2 cp;
-    ysound_def ph st g m y;
+      = FStar.Classical.move_requires (copy_ok_heq ph st0 h0 y m m' o) c in
+    FStar.Classical.forall_intro_2 cp
+
+let ysound_heq (ph: T.phase pprog) (st: pst) (g: heap) (m m': M.mheap) (y: M.mheap)
+  : Lemma (requires ysound ph st g m y /\ R.heq m m') (ensures ysound ph st g m' y)
+  = ysound_def ph st g m y;
     ysound_def ph st g m' y;
     let sv (b: nat)
       : Lemma (T.sound_value pa ph st g m (M.VPtr (M.Major b)) ==> T.sound_value pa ph st g m' (M.VPtr (M.Major b)))
       = PIn.resolve_heq m m' b in
     FStar.Classical.forall_intro sv
-#pop-options
+
+let ri_heq (ph: T.phase pprog) (st0: pst) (h0: heap) (y: M.mheap) (g: heap) (st: pst) (m m': M.mheap)
+           (cps: list (nat & nat))
+  : Lemma (requires ri ph st0 h0 y g st m cps /\ R.heq m m') (ensures ri ph st0 h0 y g st m' cps)
+  = PIn.wf_heq m m';
+    R.heq_sym m m';
+    R.heq_trans m' m (cabs g);
+    ri_iu_heq st0 h0 g st m m' cps;
+    ri_kept_heq st0 h0 m m';
+    ri_copies_heq ph st0 h0 y m m' cps;
+    ysound_heq ph st g m m' y
 
 /// ---------------------------------------------------------------------------
 /// One promotion

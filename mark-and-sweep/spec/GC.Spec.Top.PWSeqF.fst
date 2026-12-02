@@ -87,11 +87,23 @@ let take_pre (i: nat)
   = len_pre ();
     RA.take_app_le i (pre14 ()) (L.append (PWS.repl (ksw ())) (post ()))
 
+#pop-options
+
+/// The prefixes `pre_take` names, one lemma each, by unfolding the list and
+/// `take` only.
+let take_7 () : Lemma (take 7 (pre14 ()) == [e0; e1; e2 (); e3; e4 (); e5 (); e6 ()])
+  = norm_spec [delta_only [`%pre14; `%take]; iota; zeta; primops] (take 7 (pre14 ()))
+
+let take_8 () : Lemma (take 8 (pre14 ()) == [e0; e1; e2 (); e3; e4 (); e5 (); e6 (); EStart])
+  = norm_spec [delta_only [`%pre14; `%take]; iota; zeta; primops] (take 8 (pre14 ()))
+
+let take_13 () : Lemma (take 13 (pre14 ()) == [e0; e1; e2 (); e3; e4 (); e5 (); e6 (); EStart; EMinor; PWK.esl (x9 ()); PWK.esl (x10 ()); PWK.esl (x11 ()); EHandover])
+  = norm_spec [delta_only [`%pre14; `%take]; iota; zeta; primops] (take 13 (pre14 ()))
+
 let pre_take () : Lemma (take 7 (pre14 ()) == [e0; e1; e2 (); e3; e4 (); e5 (); e6 ()] /\
                          take 8 (pre14 ()) == [e0; e1; e2 (); e3; e4 (); e5 (); e6 (); EStart] /\
                          take 13 (pre14 ()) == [e0; e1; e2 (); e3; e4 (); e5 (); e6 (); EStart; EMinor; PWK.esl (x9 ()); PWK.esl (x10 ()); PWK.esl (x11 ()); EHandover])
-  = ()
-#pop-options
+  = take_7 (); take_8 (); take_13 ()
 
 #push-options "--fuel 1"
 let exec_cons (x: config pc) (e: event) (tl: list event) : Lemma (exec pc x (e :: tl) == exec pc (step pc x e) tl) = ()
