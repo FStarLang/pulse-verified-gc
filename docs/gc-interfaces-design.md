@@ -5025,6 +5025,7 @@ Goal: the OCaml runtime's minor collection, for first-fit, calls our
 with akhil's the default until the benchmarks pass.  The bridge holds
 akhil's collector state (`GC.Gen.Impl.gc_state`), so the call goes through
 an adapter with his `minor_collect` contract (the user's option (B)).
+Update (2026-12-03): the benchmarks passed and ff is now the default; see section 18.21.
 
 **The extra condition (option B+, the user's decision 2026-12-01).**  Our
 collection's precondition includes the first-fit allocator's invariant
@@ -5112,7 +5113,8 @@ additions are the 14 functions of FFMinorGen, FFMinor and FFForward (in
 its own).
 
 **Bridge** (`verified_gc/alloc_gen.c`).
-- `VERGC_MINOR=akhil|ff|compare` (default akhil): every verified minor
+- `VERGC_MINOR=akhil|ff|compare` (default ff since 2026-12-03, akhil
+  before; an unknown value is ff, with a warning): every verified minor
   collection goes through `run_minor_collect`.  `compare` runs akhil's,
   restores the inputs, runs ours and compares the flag, major heap, free
   list head, phase record, bump, cleared nursery, roots and forwarding
@@ -5154,3 +5156,46 @@ unboxed-primitive-args test.ml).  The same six pass under
 doing; the list's reasons for them (MAX_ROOTS, which `alloc_gen.c` no
 longer has; -output-complete-obj packaging) look stale or specific to
 Linux CI.  The expected-failure lists are unchanged.
+
+**Benchmarks (checkpoint 4, 2026-12-02).**  Native, the 16 programs of
+pgc-pages-rt's `tools/pages-bench.py` with its heap sizes, akhil against
+ff in stw and incremental, 3 interleaved runs (configuration order
+reversed on the middle run), each started at a 1-minute load below 2.5
+(1.79-2.50, median 2.28), medians; every output equal to stock's.
+livegraph runs out of major heap in stw at 16 M words under both
+collections, so it was rerun (all four configurations) at 32 M words.
+- ff's minor pause mean, GC time, wall time and peak RSS are at most
+  akhil's +0.4% in every program and mode (wall: 0.75-1.004; GC time:
+  0.68-1.001; mean pause: 0.67-1.000; RSS: 0.73-1.000).
+- The median of the worst minor pause is above akhil's by more than 5%
+  in five cases: markbench stw 1.15 and inc 1.65, bt18 inc 1.08, fft inc
+  1.10, livegraph stw 1.18.  In the first four the worst pause varies
+  about 2x between runs of one configuration (akhil markbench stw:
+  5.3/9.9/6.1 ms) and the ranges overlap; in livegraph stw ff's three
+  (5.5/6.5/9.1 ms) are all at or above akhil's (5.4/5.6/5.6 ms).
+
+**Default ff (2026-12-03).**  `VERGC_MINOR` unset (or unknown) is now ff;
+`akhil` and `compare` stay selectable.  After the rebuild, `make test` and
+`make test-native` with `VERGC_MINOR` unset, `VERGC_CHECK_NURSERY=1
+VERGC_CHECK_HEAP=1`, stw and incremental: all four pass (stw 121 s and
+24 s, incremental 63 s and 30 s); `VERGC_MINOR_STATS` reports mode=ff
+when unset.
+
+The five worst-pause cases above, rerun: native, 7 interleaved runs each
+(akhil and ff alternating which goes first), each started at a 1-minute
+load below 2.5 (1.90-2.50, median 2.33), livegraph at 32 M words; all 70
+outputs equal to stock's.  Worst minor pause, median [range] in ms:
+
+| Case | akhil | ff | ff ÷ akhil |
+|---|---|---|---|
+| markbench stw | 6.33 [4.97-9.19] | 5.69 [4.00-8.43] | 0.90 |
+| markbench inc | 6.31 [5.22-13.05] | 5.19 [4.81-10.16] | 0.82 |
+| bt18 inc | 9.13 [6.75-74.16] | 6.59 [3.98-44.49] | 0.72 |
+| fft inc | 4.90 [4.47-9.24] | 4.94 [3.89-7.75] | 1.01 |
+| livegraph stw | 5.69 [4.51-8.51] | 5.13 [3.40-5.68] | 0.90 |
+
+None is above akhil's by more than 5%; every pair of ranges overlaps, and
+the spread within one configuration (up to 11x in bt18 inc, one outlier
+run each) is far larger than any difference between them, so the
+checkpoint-4 flags were noise.  In the same runs ff's mean minor pause is
+0.88-1.002 of akhil's, and wall time 0.92-1.004.
