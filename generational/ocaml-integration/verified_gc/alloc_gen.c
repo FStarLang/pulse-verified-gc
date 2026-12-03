@@ -32,8 +32,8 @@
  *                     (FFWrite.fshape) before and after
  *
  * Minor collection (VERGC_MINOR, read once at start-up):
- *   akhil (default) — minor_collect
- *   ff              — GC_Impl_FFMinorGen_minor_collect.  Its extra
+ *   akhil           — minor_collect
+ *   ff (default)    — GC_Impl_FFMinorGen_minor_collect.  Its extra
  *     precondition, first-fit's invariant, is a trusted condition of this
  *     bridge (design doc §18.5): every block in use has a field, and, idle,
  *     no two adjacent free blocks.  VERGC_CHECK_HEAP=1 checks it.
@@ -277,7 +277,7 @@ static pause_stat pause_minor, pause_start, pause_mark, pause_sweep, pause_finis
  * gathering to write-back; not those of stw full collections, which
  * pause_full counts). */
 enum { MINOR_AKHIL = 0, MINOR_FF = 1, MINOR_COMPARE = 2 };
-static int        minor_mode = MINOR_AKHIL;
+static int        minor_mode = MINOR_FF;
 static int        minor_stats = 0;     /* VERGC_MINOR_STATS */
 static int        time_minor = 0;      /* minor_stats || stats_enabled */
 static pause_stat pause_mcall;
@@ -390,8 +390,8 @@ static void read_major_mode(void) {
     if (stats_enabled) atexit(print_major_stats);
 }
 
-/* VERGC_MINOR=akhil|ff|compare, read once; anything else is akhil, with one
- * warning.  VERGC_MINOR_STATS=1 prints the minor pauses at exit. */
+/* VERGC_MINOR=akhil|ff|compare, read once; unset or empty is ff, anything
+ * else is ff with one warning.  VERGC_MINOR_STATS=1 prints the minor pauses at exit. */
 static void print_minor_stats(void) {
     static const char *names[] = { "akhil", "ff", "compare" };
     fprintf(stderr, "vergc-minor: mode=%s promoted=%lu compares=%lu",
@@ -407,10 +407,10 @@ static void print_minor_stats(void) {
 static void read_minor_mode(void) {
     const char *mode = getenv("VERGC_MINOR");
     if (mode != NULL && *mode != '\0') {
-        if (strcmp(mode, "ff") == 0) minor_mode = MINOR_FF;
+        if (strcmp(mode, "akhil") == 0) minor_mode = MINOR_AKHIL;
         else if (strcmp(mode, "compare") == 0) minor_mode = MINOR_COMPARE;
-        else if (strcmp(mode, "akhil") != 0)
-            fprintf(stderr, "verified gen GC: unknown VERGC_MINOR=%s, using akhil "
+        else if (strcmp(mode, "ff") != 0)
+            fprintf(stderr, "verified gen GC: unknown VERGC_MINOR=%s, using ff "
                             "(want akhil, ff or compare)\n", mode);
     }
     minor_stats = env_flag("VERGC_MINOR_STATS");
