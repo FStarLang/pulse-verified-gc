@@ -211,7 +211,7 @@ verify: check-orphans $(VERIFY_CHECKED)
 CUSTARD_ENTRY_MODS = \
   GC.Gen.Impl GC.Gen.Impl.Barrier GC.Gen.Impl.MinorHeap GC.Gen.Impl.Cheney GC.Gen.Impl.UpdatePtrs \
   GC.Impl GC.Impl.Allocator GC.Impl.MarkBounded \
-  GC.Impl.FFMinorGen GC.Impl.Pages.TopMark
+  GC.Impl.FFMinorGen GC.Impl.Pages.TopMark GC.Impl.Pages.TopRt
 
 # Our first-fit minor collection (design doc §18.20), which the bridge calls
 # under VERGC_MINOR=ff.  It and the modules it calls (GC.Impl.FFMinor,
@@ -221,6 +221,20 @@ CUSTARD_ENTRY_MODS = \
 # file comes from the top-level verify (it is in ../mark-and-sweep/impl).
 FF_CHECKED = $(CACHE_DIR)/GC.Impl.FFMinorGen.fst.checked
 
+# The pages code as the runtime drives it under VERGC_ALLOC=pages (design
+# doc §18.22): GC.Impl.Pages.TopRt (alloc_rt, grow_rt, minor_rt, sweep_rt,
+# full_rt, phase_rt) and GC.Impl.Pages.TopMark (init3, write3, start3,
+# slice3, ...), whose minor collection is GC.Impl.Pages.Minor, our verified
+# page promotion.  They keep their prefix for the same reason, and so do the
+# modules below them whose names clash with akhil's (see the bundle below).
+# Their checked files come from the top-level verify too, through
+# GC.Gen.Impl.Extract.
+
+# The modules extracted without their prefix.  GC.Spec.Heap is not one: it
+# put no symbol in the C before the pages code, and the pages wrappers call
+# its `hd_address`, which would clash with GC.Impl.Heap's (KaRaMeL would
+# rename akhil's to hd_address0); with its prefix it is
+# GC_Spec_Heap_hd_address, in the spec bundle.
 ALL_KRML_MODS = \
   GC.Gen.Impl GC.Gen.Impl.Barrier GC.Gen.Impl.MarkSlice GC.Gen.Impl.MinorHeap GC.Gen.Impl.Cheney \
   GC.Gen.Impl.Promote GC.Gen.Impl.UpdatePtrs \
@@ -258,7 +272,16 @@ $(FF_CHECKED):
 #                         GC.Impl.FFMinorGen (prefixed: GC_Impl_FFMinorGen_minor_collect),
 #                         GC.Impl.FFMinor, GC.Impl.FFForward (public only so that they keep their
 #                         prefix: as internal functions KaRaMeL would give them the short names
-#                         and rename akhil's minor_collect, scan_loop, forward_if_minor instead)
+#                         and rename akhil's minor_collect, scan_loop, forward_if_minor instead),
+#                         GC.Impl.Pages.TopRt, GC.Impl.Pages.TopMark (prefixed: GC_Impl_Pages_TopRt_minor_rt,
+#                         GC_Impl_Pages_TopMark_write3, ...),
+#                         GC.Impl.Pages.Minor, GC.Impl.Pages.Cheney, GC.Impl.Pages.Forward (public only
+#                         to keep their prefix, as FFMinor's: else akhil's minor_collect, scan_loop,
+#                         scan_one, forward_if_minor become minor_collect0, ...),
+#                         GC.Impl.Pages.TopMinor (public so that its global `fsz`, the forwarding
+#                         array's length, is GC_Impl_Pages_TopMinor_fsz, which krmlinit.c resets from
+#                         the runtime's nursery size; internal, it is a static folded from the spec's
+#                         2048-byte nursery)
 # Internal (static):      Cheney, Promote, UpdatePtrs, Mark, Sweep, Fields, ...
 # Hidden (no C output):   Spec modules, Prims, FStar, Pulse
 #
@@ -268,7 +291,7 @@ $(FF_CHECKED):
 KRML_FLAGS = \
   -tmpdir $(EXTRACT_DIR) \
   -skip-compilation -skip-linking \
-  -bundle 'GC.Gen.Impl+GC.Gen.Impl.Barrier+GC.Gen.Impl.MinorHeap+GC.Gen.Impl.Cheney+GC.Gen.Impl.UpdatePtrs+GC.Impl+GC.Impl.Allocator+GC.Impl.MarkBounded+GC.Impl.FFMinorGen+GC.Impl.FFMinor+GC.Impl.FFForward+GC.Impl.Pages.TopMark+GC.Impl.Pages.Minor+GC.Impl.Pages.Cheney+GC.Impl.Pages.Forward+GC.Impl.Pages.TopMinor=GC.Gen.Impl.*,GC.Impl.*,Pulse.Lib.Array[rename=GC_Gen_Impl]' \
+  -bundle 'GC.Gen.Impl+GC.Gen.Impl.Barrier+GC.Gen.Impl.MinorHeap+GC.Gen.Impl.Cheney+GC.Gen.Impl.UpdatePtrs+GC.Impl+GC.Impl.Allocator+GC.Impl.MarkBounded+GC.Impl.FFMinorGen+GC.Impl.FFMinor+GC.Impl.FFForward+GC.Impl.Pages.TopRt+GC.Impl.Pages.TopMark+GC.Impl.Pages.Minor+GC.Impl.Pages.Cheney+GC.Impl.Pages.Forward+GC.Impl.Pages.TopMinor=GC.Gen.Impl.*,GC.Impl.*,Pulse.Lib.Array[rename=GC_Gen_Impl]' \
   -bundle 'GC.Spec.ZeroAddr=GC.Spec.ZeroAddr' \
   -bundle 'GC.Gen.Base,GC.Spec.*,GC.Lib.Header,GC.Lib.Address' \
   $(foreach m,$(ALL_KRML_MODS),-no-prefix $(m)) \

@@ -1,0 +1,498 @@
+/// ---------------------------------------------------------------------------
+/// GC.Impl.Pages.TopRtExample - a run of the runtime's pages wrappers, so
+/// their contracts are not vacuous
+/// ---------------------------------------------------------------------------
+///
+/// Design doc §18.22 (vacuity rule).  `toprt_example` starts a fresh pages
+/// state (`CodePagesExample.fresh`) and performs, through the runtime's
+/// wrappers (`GC.Impl.Pages.TopRt`), the first seven events of the pages
+/// incremental witness run (`PWIncB.es_inc`):
+///   - A = [1; 1], B = [1] and C = [B] allocated with a constant Fill
+///     (`alloc_rt`); K, a closure with an infix header, by `alloc3`;
+///   - the table moved from 16 to 32 words (`grow_rt`);
+///   - A.0 := B and B.0 := an infix pointer into K (`write3`, the barrier),
+///     roots [A];
+/// then a whole cycle at once (`full_rt`: the start, one unbounded slice,
+/// the sweep to its end by `sweep_rt`), which does not fail (the nursery is
+/// empty).  Then a cycle step by step, with, in each phase, the program's
+/// roots dropped, a young block holding 1 allocated (`yalloc3`), and a
+/// minor collection with that block as its one young root (`minor_rt`,
+/// `young_minor`): marking (after `start3`), sweeping (after an unbounded
+/// `slice3`), and idle (after `sweep_rt` with a budget above the number of
+/// pages).  A collection that promotes a block needs a major allocation,
+/// which the model does not promise here, so from the first of them on the
+/// run goes on only while each collection succeeds; when all do, the
+/// result is true and the code's state represents an idle run.
+///
+/// The witness run needs at least 12 pages and a nursery of at least 4
+/// words (`PWPre.pw_room`); both sizes are the platform's, so the example
+/// tests them and does nothing otherwise.
+
+module GC.Impl.Pages.TopRtExample
+
+#lang-pulse
+
+open Pulse.Lib.Pervasives
+open GC.Spec.Base
+open GC.Gen.Base
+open GC.Gen.Impl.MinorHeap
+open GC.Impl.Heap
+open GC.Impl.Stack
+open GC.Impl.Pages.State
+open GC.Spec.Top.Run
+open GC.Spec.Top.PWDesc
+open GC.Spec.Top.PWPre
+
+module U64 = FStar.UInt64
+module U8 = FStar.UInt8
+module SZ = FStar.SizeT
+module R = Pulse.Lib.Reference
+module A = Pulse.Lib.Array
+module V = Pulse.Lib.Vec
+module Seq = FStar.Seq
+module L = FStar.List.Tot
+module M = GC.Spec.Top.Heap
+module T = GC.Spec.Top.Iface
+module W = GC.Spec.Top.Word
+module Abs = GC.Spec.Top.Abs
+module SB = GC.Spec.Base
+module MP = GC.Spec.MarkPhase
+module CP = GC.Spec.Top.CodePages
+module CR = GC.Spec.Top.CodeRun
+module PE = GC.Spec.Top.CodePagesExample
+module PWA = GC.Spec.Top.PWAlloc
+module IB = GC.Spec.Top.PWIncB
+module IF = GC.Spec.Top.PWIncF
+module Own = GC.Spec.Top.CodePagesOwn
+module LV = GC.Spec.Top.PagesLive
+module Y = GC.Spec.Top.Young
+module PX = GC.Spec.Top.PagesRtExample
+module PK = GC.Impl.Pages.TopMark
+module RT = GC.Impl.Pages.TopRt
+module CPE = GC.Impl.CodePagesExample
+module TM = GC.Impl.Pages.TopMinor
+module FA = GC.Gen.ForwardingArray
+
+#set-options "--fuel 0 --ifuel 1 --z3rlimit 20"
+
+/// ---------------------------------------------------------------------------
+/// The run's facts
+/// ---------------------------------------------------------------------------
+
+/// The run is good and has not stopped (opaque, so that a Pulse context
+/// holding several of them does not unfold the runs).
+[@@"opaque_to_smt"]
+let gd (es: list event) : prop = CP.good Incremental es /\ (CP.xc es).stopped == false
+
+let gd_elim (es: list event) : Lemma (requires gd es) (ensures CP.good Incremental es /\ (CP.xc es).stopped == false)
+  = reveal_opaque (`%gd) (gd es)
+
+ghost fn facts_of (c: PK.pcs) (#es: erased (list event))
+  requires PK.crep3 c Incremental es
+  ensures PK.crep3 c Incremental es ** pure (gd es)
+{
+  unfold PK.crep3;
+  with d b tv n. assert (is_minor c.PK.mh d b ** A.pts_to c.PK.tb tv ** R.pts_to c.PK.tn n);
+  reveal_opaque (`%gd) (gd es);
+  fold (PK.crep3 c Incremental es)
+}
+
+/// After `ERoots []`: no roots, the phase kept (opaque, as `gd`).
+[@@"opaque_to_smt"]
+let dropped (es: list event) : prop =
+  (CP.xc (L.append es [ERoots []])).w.croots == [] /\
+  (CP.xc (L.append es [ERoots []])).ph == (CP.xc es).ph
+
+/// `ERoots []` is allowed, and leaves no roots in the same phase.
+let drop_lemma (es: list event)
+  : Lemma (requires gd es)
+          (ensures CR.allowed CP.pc Incremental (CP.xc es) (ERoots []) /\
+                   (gd (L.append es [ERoots []]) ==> dropped es))
+  = gd_elim es;
+    PX.nil_allowed es;
+    let step_ok () : Lemma (requires gd (L.append es [ERoots []])) (ensures dropped es)
+      = gd_elim (L.append es [ERoots []]);
+        PX.last_step Incremental es (ERoots []);
+        reveal_opaque (`%dropped) (dropped es) in
+    FStar.Classical.move_requires step_ok ()
+
+/// What the code needs of `dropped`: no roots after it, the phase kept.
+let dropped_roots (es: list event)
+  : Lemma (requires dropped es)
+          (ensures (CP.xc (L.append es [ERoots []])).w.croots == [] /\
+                   (CP.xc (L.append es [ERoots []])).ph == (CP.xc es).ph)
+  = reveal_opaque (`%dropped) (dropped es)
+
+/// **`ERoots []`**: the program drops its roots.
+ghost fn drop_roots (c: PK.pcs) (#es: erased (list event))
+  requires PK.crep3 c Incremental es
+  ensures PK.crep3 c Incremental (L.append es [ERoots []]) ** pure (dropped es)
+{
+  facts_of c;
+  drop_lemma es;
+  PK.roots3 c [];
+  facts_of c
+}
+
+/// The young allocation of the example is the program's to make.
+let yalloc_lemma (es: list event)
+  : Lemma (requires gd es) (ensures style_ok Incremental (CP.xc es) PX.ey /\ mutator_ok (CP.xc es) PX.ey)
+  = gd_elim es; PX.yalloc_ok es
+
+/// ---------------------------------------------------------------------------
+/// The first seven events
+/// ---------------------------------------------------------------------------
+
+/// The constant Fills of the witness's first three blocks.
+#push-options "--fuel 3"
+let rep_eqs (_: unit) : Lemma (RT.rep 2 i1 == [i1; i1] /\ RT.rep 1 i1 == [i1] /\ RT.rep 1 (vB ()) == [vB ()]) = ()
+#pop-options
+
+/// A major pointer's word is not a young pointer.
+let major_not_young (a: nat) (o: U64.t)
+  : Lemma (requires o == W.concv (M.VPtr (M.Major a)) /\ o =!= 0UL) (ensures not (W.is_young_w o))
+  = W.base_facts ()
+
+/// The integer 1's word is not a young pointer.
+let one_not_young (_: unit) : Lemma (W.concv i1 == 1UL /\ not (W.is_young_w (W.concv i1))) = ()
+
+/// **`EAlloc` with a constant Fill**, the `k`-th event, by `alloc_rt`: the
+/// result is the model's address's word.
+#push-options "--z3rlimit 40"
+fn alloc_rt_step (c: PK.pcs) (k: erased nat) (wz: U64.t{U64.v wz >= 1}) (tag: U64.t{U64.v tag < 256})
+  (w: U64.t) (v: erased M.value)
+  requires PK.crep3 c Incremental (PE.pre k) **
+           pure (pw_room /\ k < 7 /\ U64.v tag <> M.infix_tag /\ k < L.length (IB.es_inc ()) /\
+                 ev (IB.es_inc ()) k == RT.ealloc (U64.v wz) (U64.v tag) v /\
+                 w == W.concv v /\ not (W.is_young_w w))
+  returns o: U64.t
+  ensures PK.crep3 c Incremental (PE.pre (k + 1)) **
+          pure (o == W.concv (M.VPtr (M.Major (PWA.aaddr (IF.atn k) (U64.v wz) (U64.v tag)))) /\ o =!= 0UL /\
+                U64.v o + 8 * U64.v wz <= SB.heap_size /\ U64.v o % 8 == 0)
+{
+  PE.allowed_pre k;
+  PE.crem_pre k;
+  PE.pre_step k;
+  PE.succeeds_pre k;
+  PE.xc_pre k;
+  RT.good_of c;
+  PE.addr_of Incremental (PE.pre k) (U64.v wz) (U64.v tag) (RT.rep (U64.v wz) v);
+  let o = RT.alloc_rt c wz tag w v;
+  rewrite (PK.crep3 c Incremental (L.append (PE.pre k) [RT.ealloc (U64.v wz) (U64.v tag) v]))
+       as (PK.crep3 c Incremental (PE.pre (k + 1)));
+  o
+}
+#pop-options
+
+/// ---------------------------------------------------------------------------
+/// A minor collection with one young root
+/// ---------------------------------------------------------------------------
+
+/// The events: the roots dropped, a young block holding 1.
+let ymin (es: list event) : GTot (list event) = L.append (L.append es [ERoots []]) [PX.ey]
+
+/// After them: the promotion's one young root, 8 below the bump pointer
+/// `b`; the phase kept.
+#push-options "--z3rlimit 40"
+let ymin_facts (es: list event) (b: U64.t)
+  : Lemma (requires dropped es /\ gd (L.append es [ERoots []]) /\ gd (ymin es) /\
+                    (CP.xc (ymin es)).w.cyng.GC.Gen.MinorHeap.bump == b)
+          (ensures U64.v b >= 16 /\
+                   LV.yroots (Y.ycabs (CP.xc (ymin es)).w.cyng) (CP.xc (ymin es)).w.croots == Seq.create 1 (U64.sub b 8UL) /\
+                   Own.kof (ymin es) == 1 /\
+                   (CP.xc (ymin es)).ph == (CP.xc es).ph)
+  = reveal_opaque (`%dropped) (dropped es);
+    gd_elim (L.append es [ERoots []]);
+    gd_elim (ymin es);
+    PX.yroot_word (L.append es [ERoots []]) b;
+    PX.last_step Incremental (L.append es [ERoots []]) PX.ey
+#pop-options
+
+/// A fresh array (a vector, seen as an array).
+fn new_arr (#a: Type0) (x: a) (n: SZ.t)
+  returns arr: V.vec a
+  ensures A.pts_to (V.vec_to_array arr) (Seq.create (SZ.v n) x) ** pure (V.is_full_vec arr)
+{
+  let v = V.alloc x n;
+  V.to_array_pts_to v;
+  v
+}
+
+/// Free it.
+fn free_arr (#a: Type0) (v: V.vec a)
+  requires (exists* (s: Seq.seq a). A.pts_to (V.vec_to_array v) s) ** pure (V.is_full_vec v)
+  ensures emp
+{
+  V.to_vec_pts_to v;
+  V.free v
+}
+
+/// The bump pointer of the nursery, as the run's configuration has it.
+fn read_bump (c: PK.pcs) (#es: erased (list event))
+  requires PK.crep3 c Incremental es
+  returns b: U64.t
+  ensures PK.crep3 c Incremental es ** pure ((CP.xc es).w.cyng.GC.Gen.MinorHeap.bump == b)
+{
+  unfold PK.crep3;
+  with d b tv n. assert (is_minor c.PK.mh d b ** A.pts_to c.PK.tb tv ** R.pts_to c.PK.tn n);
+  unfold is_minor;
+  let bv = !c.PK.mh.bump_ref;
+  fold (is_minor c.PK.mh d b);
+  fold (PK.crep3 c Incremental es);
+  bv
+}
+
+/// What the minor collection leaves: the run after it, in the same phase.
+let ymin_post (c: PK.pcs) (es: list event) (ok: bool) : slprop =
+  if ok then PK.crep3 c Incremental (L.append (ymin es) [EMinor]) **
+             pure ((CP.xc (L.append (ymin es) [EMinor])).ph == (CP.xc es).ph /\ Own.kof (ymin es) == 1)
+  else emp
+
+/// **A minor collection with one young root** (`minor_rt`), in any phase:
+/// the roots dropped, a young block holding 1 allocated, then the
+/// collection, whose young roots are that block alone (`Own.kof` is 1).
+/// False when the nursery has no room or the collection fails.
+#push-options "--z3rlimit 40"
+fn young_minor (c: PK.pcs) (#es: erased (list event))
+  requires PK.crep3 c Incremental es ** pure (SZ.v c.PK.tcap <= 1024)
+  returns ok: bool
+  ensures ymin_post c es ok
+{
+  drop_roots c;
+  facts_of c;
+  yalloc_lemma (L.append es [ERoots []]);
+  let vf = new_arr (W.concv i1) 1sz;
+  CPE.words1 i1 (W.concv i1);
+  let o = PK.yalloc3 c 1UL 0UL (V.vec_to_array vf) (hide [i1]);
+  free_arr vf;
+  if (o = 0UL) {
+    drop_ (PK.crep3 c Incremental (L.append es [ERoots []]));
+    fold (ymin_post c es false);
+    false
+  } else {
+    rewrite (PK.crep3 c Incremental (L.append (L.append es [ERoots []]) [EYoungAlloc 1 0 [i1]]))
+         as (PK.crep3 c Incremental (ymin es));
+    facts_of c;
+    let b = read_bump c;
+    ymin_facts es b;
+    let yb : U64.t = U64.sub b 8UL;
+    let vy = new_arr #U64.t yb 1sz;
+    let vfa = new_arr #U64.t 0UL TM.fsz;
+    let vq = new_arr #U64.t 0UL TM.fsz;
+    let ok = RT.minor_rt c (V.vec_to_array vfa) (V.vec_to_array vq) (V.vec_to_array vy) 1sz (hide Seq.empty);
+    free_arr vfa;
+    free_arr vq;
+    free_arr vy;
+    if ok {
+      rewrite (if ok then PK.crep3 c Incremental (L.append (ymin es) [EMinor])
+               else PK.stopped3 c Incremental (L.append (ymin es) [EMinor]))
+           as (PK.crep3 c Incremental (L.append (ymin es) [EMinor]));
+      fold (ymin_post c es true);
+      true
+    } else {
+      rewrite (if ok then PK.crep3 c Incremental (L.append (ymin es) [EMinor])
+               else PK.stopped3 c Incremental (L.append (ymin es) [EMinor]))
+           as (PK.stopped3 c Incremental (L.append (ymin es) [EMinor]));
+      drop_ (PK.stopped3 c Incremental (L.append (ymin es) [EMinor]));
+      fold (ymin_post c es false);
+      false
+    }
+  }
+}
+#pop-options
+
+/// ---------------------------------------------------------------------------
+/// The example
+/// ---------------------------------------------------------------------------
+
+/// What the example ends with: an idle run.
+let ex_post (ok: bool) : slprop =
+  if ok then (exists* (c: PK.pcs) (es: list event). PK.crep3 c Incremental es ** pure (T.Idle? (CP.xc es).ph))
+  else emp
+
+/// The run after the seven events.
+let es7 () : GTot (list event) = PE.pre 7
+
+/// No roots: no young root, and no major one.
+#push-options "--fuel 1"
+let no_roots (es: list event)
+  : Lemma (requires (CP.xc es).w.croots == [])
+          (ensures LV.yroots (Y.ycabs (CP.xc es).w.cyng) (CP.xc es).w.croots == Seq.empty /\
+                   Own.mr_ok es Seq.empty)
+  = let none (u: U64.t) : Lemma (Seq.mem u (Seq.empty #U64.t) == false) =
+      assert (Seq.length (Seq.empty #U64.t) == 0);
+      assert (Seq.Properties.count u (Seq.empty #U64.t) == 0)
+    in
+    FStar.Classical.forall_intro none
+#pop-options
+
+/// **The cycle step by step**, from an idle run, with a minor collection
+/// with one young root in each phase (`young_minor`).
+#push-options "--z3rlimit 40"
+fn stepwise (c: PK.pcs) (#es: erased (list event))
+  requires PK.crep3 c Incremental es ** pure (T.Idle? (CP.xc es).ph /\ SZ.v c.PK.tcap <= 1024)
+  returns ok: bool
+  ensures ex_post ok
+{
+  // the start, on no roots
+  drop_roots c;
+  dropped_roots es;
+  no_roots (L.append es [ERoots []]);
+  let vfa = new_arr #U64.t 0UL TM.fsz;
+  let vq = new_arr #U64.t 0UL TM.fsz;
+  let vyr = new_arr #U64.t 0UL 0sz;
+  let vmr = new_arr #U64.t 0UL 0sz;
+  assert (pure (Seq.equal (Seq.create 0 0UL) Seq.empty));
+  let started = PK.start3 c (V.vec_to_array vfa) (V.vec_to_array vq) (V.vec_to_array vyr) 0sz
+                  (V.vec_to_array vmr) 0sz;
+  free_arr vfa;
+  free_arr vq;
+  free_arr vyr;
+  free_arr vmr;
+  if started {
+    rewrite (if started then PK.crep3 c Incremental (L.append (L.append (L.append es [ERoots []]) [EMinor]) [EStart])
+             else PK.stopped3 c Incremental (L.append (L.append es [ERoots []]) [EMinor]))
+         as (PK.crep3 c Incremental (L.append (L.append (L.append es [ERoots []]) [EMinor]) [EStart]));
+    // marking: a minor collection with one young root
+    let ok1 = young_minor c;
+    if ok1 {
+      unfold (ymin_post c (L.append (L.append (L.append es [ERoots []]) [EMinor]) [EStart]) true);
+      // one unbounded slice: marking ends, the hand-over
+      let fin = PK.slice3 c 0xFFFFFFFFFFFFFFFFUL;
+      with g2 sp2. assert (PK.crep3 c Incremental
+        (PK.slice_es (L.append (ymin (L.append (L.append (L.append es [ERoots []]) [EMinor]) [EStart])) [EMinor]) g2 sp2 fin));
+      RT.unb ();
+      // sweeping: a minor collection with one young root
+      let ok2 = young_minor c;
+      if ok2 {
+        with es2. assert (ymin_post c es2 true);
+        unfold (ymin_post c es2 true);
+        // the sweep to its end
+        n_pages_small ();
+        FStar.Math.Lemmas.pow2_lt_compat 64 54;
+        let np = n_pages_u64 ();
+        let swept = RT.sweep_rt c (U64.add np 1UL);
+        with tl. assert (PK.crep3 c Incremental (L.append (L.append (ymin es2) [EMinor]) tl));
+        // idle: a minor collection with one young root
+        let ok3 = young_minor c;
+        if ok3 {
+          with es3. assert (ymin_post c es3 true);
+          unfold (ymin_post c es3 true);
+          fold (ex_post true);
+          true
+        } else {
+          with es3. assert (ymin_post c es3 false);
+          unfold (ymin_post c es3 false);
+          fold (ex_post false);
+          false
+        }
+      } else {
+        with es2. assert (ymin_post c es2 false);
+        unfold (ymin_post c es2 false);
+        fold (ex_post false);
+        false
+      }
+    } else {
+      unfold (ymin_post c (L.append (L.append (L.append es [ERoots []]) [EMinor]) [EStart]) false);
+      fold (ex_post false);
+      false
+    }
+  } else {
+    rewrite (if started then PK.crep3 c Incremental (L.append (L.append (L.append es [ERoots []]) [EMinor]) [EStart])
+             else PK.stopped3 c Incremental (L.append (L.append es [ERoots []]) [EMinor]))
+         as (PK.stopped3 c Incremental (L.append (L.append es [ERoots []]) [EMinor]));
+    drop_ (PK.stopped3 c Incremental (L.append (L.append es [ERoots []]) [EMinor]));
+    fold (ex_post false);
+    false
+  }
+}
+#pop-options
+
+/// **The example**: when there are at least 12 pages and the nursery has at
+/// least 4 words, the run above, on a fresh state.
+#push-options "--z3rlimit 40"
+fn toprt_example (_: unit)
+  returns ok: bool
+  ensures ex_post ok
+{
+  if (U64.lte 12UL (n_pages_u64 ()) && 4 <= W.ywords) {
+    PE.evs ();
+    let r = CPE.fresh ();
+    let st = fst r;
+    let c = snd r;
+    if st {
+      rewrite (if fst r then PK.crep3 (snd r) Incremental [] ** pure (SZ.v (snd r).PK.tcap == 16) else emp)
+           as (PK.crep3 c Incremental [] ** pure (SZ.v c.PK.tcap == 16));
+      CPE.pre0 ();
+      rewrite (PK.crep3 c Incremental []) as (PK.crep3 c Incremental (PE.pre 0));
+      PE.at_x ();
+      rep_eqs ();
+      one_not_young ();
+      // 0: A = [1; 1], a constant Fill
+      let oa = alloc_rt_step c 0 2UL 0UL (W.concv i1) (hide i1);
+      // 1: B = [1]
+      let ob = alloc_rt_step c 1 1UL 0UL (W.concv i1) (hide i1);
+      // 2: C = [B]
+      major_not_young (xB ()) ob;
+      let _oc = alloc_rt_step c 2 1UL 0UL ob (hide (vB ()));
+      // 3: K, a closure with an infix header at K.1 (`alloc3`)
+      let vk = V.alloc (W.concv i1) 3sz;
+      V.to_array_pts_to vk;
+      let ak = V.vec_to_array vk;
+      rewrite (A.pts_to (V.vec_to_array vk) (Seq.create (SZ.v 3sz) (W.concv i1)))
+           as (A.pts_to ak (Seq.create 3 (W.concv i1)));
+      ak.(1sz) <- W.concv iw;
+      CPE.words_k i1 iw;
+      let ok = CPE.alloc_step c 3 3UL 247UL ak (hide [i1; iw; i1]);
+      rewrite (A.pts_to ak (Seq.upd (Seq.create 3 (W.concv i1)) 1 (W.concv iw)))
+           as (A.pts_to (V.vec_to_array vk) (Seq.upd (Seq.create 3 (W.concv i1)) 1 (W.concv iw)));
+      V.to_vec_pts_to vk;
+      V.free vk;
+      // the table moved to 32 words (`grow_rt`); the old one is dropped
+      let vt = new_arr #U64.t 0UL 32sz;
+      let c2 = RT.grow_rt c (V.vec_to_array vt) 32sz;
+      drop_ (exists* tv. A.pts_to c.PK.tb tv);
+      // 4: A.0 := B
+      PE.ptr_word (xA ()) oa;
+      PE.ptr_word (xB ()) ob;
+      let oa' : obj_addr = oa;
+      CPE.write_step c2 4 oa' 0UL ob (hide (xA ())) (hide (vB ()));
+      // 5: B.0 := the infix pointer into K
+      PE.k2_word ok;
+      let ob' : obj_addr = ob;
+      CPE.write_step c2 5 ob' 0UL (U64.add ok 16UL) (hide (xB ())) (hide (vK2 ()));
+      // 6: roots [A]
+      CPE.roots_step c2;
+      PE.start7 ();
+      PE.mr_ok7 oa;
+      // a whole cycle at once (`full_rt`), on the roots [A]; the nursery is
+      // empty, so it does not fail
+      let vfa = new_arr #U64.t 0UL TM.fsz;
+      let vq = new_arr #U64.t 0UL TM.fsz;
+      let vyr = new_arr #U64.t 0UL 0sz;
+      let vmr = new_arr #U64.t oa 1sz;
+      assert (pure (Seq.equal (Seq.create 0 0UL) Seq.empty));
+      let full = RT.full_rt c2 (V.vec_to_array vfa) (V.vec_to_array vq) (V.vec_to_array vyr) 0sz
+                   (V.vec_to_array vmr) 1sz;
+      free_arr vfa;
+      free_arr vq;
+      free_arr vyr;
+      free_arr vmr;
+      assert (pure (full == true));
+      rewrite (if full then RT.cycled c2 Incremental (PE.pre 7) else PK.stopped3 c2 Incremental (L.append (PE.pre 7) [EMinor]))
+           as (RT.cycled c2 Incremental (PE.pre 7));
+      unfold RT.cycled;
+      // then a cycle step by step, with a minor collection in each phase
+      stepwise c2
+    } else {
+      rewrite (if fst r then PK.crep3 (snd r) Incremental [] ** pure (SZ.v (snd r).PK.tcap == 16) else emp)
+           as emp;
+      fold (ex_post false);
+      false
+    }
+  } else {
+    fold (ex_post false);
+    false
+  }
+}
+#pop-options

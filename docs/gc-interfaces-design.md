@@ -5199,3 +5199,102 @@ the spread within one configuration (up to 11x in bt18 inc, one outlier
 run each) is far larger than any difference between them, so the
 checkpoint-4 flags were noise.  In the same runs ff's mean minor pause is
 0.88-1.002 of akhil's, and wall time 0.92-1.004.
+
+
+### 18.22 The runtime's pages mode through the wrappers: `TopRt` (step B, checkpoints 1-2, 2026-12-03)
+
+Goal of step B: the OCaml runtime's pages mode (`VERGC_ALLOC=pages`)
+calls our verified page promotion for every minor collection, in every
+phase and both modes, with no unverified glue.  The user's route B: the
+runtime drives the pages code through `GC.Impl.Pages.TopMark` (§18.15),
+whose `crep3 c sty es` (the code's state represents the configuration
+after the events `es`) is the precondition of every wrapper and the
+postcondition of the one before, so the page invariant of every phase is
+proved and none is a trusted condition of the bridge.  `TopMark` and the
+other modules of PR #66 are unchanged.
+
+**Extraction (checkpoint 1).**  `TopMark` (and now `TopRt`) are Custard
+entry modules, named by `GC.Gen.Impl.Extract`, and API modules of the
+main bundle; so are `Pages.Minor`, `Pages.Cheney` and `Pages.Forward`
+(else their `minor_collect`, `scan_loop`, `scan_one` and
+`forward_if_minor` take the short names and akhil's become `*0`, as with
+`FFMinor`, §18.21) and `Pages.TopMinor` (else its `fsz`, the forwarding
+array's length, is a static folded from the spec's 2048-byte nursery; as
+the public `GC_Impl_Pages_TopMinor_fsz` the snapshot's `krmlinit.c`
+resets it from the runtime's nursery size, checkpoint 3).  `GC.Spec.Heap`
+is no longer extracted without its prefix: it put no symbol in the C
+before, and the wrappers call its `hd_address`, which clashed with
+`GC.Impl.Heap`'s.  Every block of the old snapshot is in the new
+extraction byte for byte; only functions were added; the C compiles with
+the runtime's flags.
+
+**The adapter, `GC.Impl.Pages.TopRt` (checkpoint 2).**  What the runtime
+needs and the wrappers do not offer as they are; each function keeps
+`crep3`:
+- `alloc_rt c wz tag w v`: `EAlloc wz tag [v; ...; v]` (`ealloc`, the Fill
+  `rep wz v`), every field the word `w = concv v`, not a young pointer
+  (the runtime passes `Val_unit`).  `alloc3` asks the table for room for
+  every field (`tcap - n >= wz`), a million entries for `Array.make` of a
+  million; a Fill with no young word remembers nothing
+  (`ynew_const`: `CodeMinor.ynew_s` is empty), so `alloc_rt` does not
+  touch the table.  It is `Pages.Top.alloc_top` with a constant Fill
+  (`fill_const`) and `TopMark.alloc_side3` for the rest of `crep3`.
+  Returns the block, or 0 when the heap has no room (no change).
+- `grow_rt c nt ncap`: the table copied into the caller's array `nt`
+  (`ncap >= tcap`); returns the state with the new table
+  (`with_tbl c nt ncap`); the old array is the caller's again.
+  `caml_modify` cannot run a minor collection (its C callers hold unrooted
+  values), so a full table grows, as 4.14's does, and `write3` is retried.
+  (`tbl_prefix`: the table is its first `n` words.)
+- `minor_rt c fa q yr k0 mr`: `EMinor` by `minor_run3` (the collection of
+  the phase, `Pages.Minor.minor_collect` at `CM.mtal`), then the first
+  `k0` words of its roots, the rewritten young roots, copied back into
+  `yr` in order (`roots_back`, from `Own.roots_after`), and its vector
+  freed (`minor3` frees them unread).  False is the model's `OutOfRoom`
+  (`stopped3`).
+- `sweep_rt c budget`: up to `budget` steps of `sweep3`, `EEnd` included;
+  true when the sweep has ended (idle), and always when `budget >
+  n_pages` (`sweep_moves`: each step moves the cursor past a unit; from
+  the last page on, the step is the end).
+- `full_rt`: a whole cycle at once (stw): `start3`, one unbounded
+  `slice3` (it ends marking and hands over), then `sweep_rt` with a budget
+  of `n_pages + 1`; `cycled`: the run after the start, then the rest of
+  the cycle with a hand-over, idle again.  Never fails on an empty
+  nursery.
+- `phase_rt`: the phase code (0 idle, 1 marking, 2 sweeping; akhil's
+  `ps_kind` numbers them 0 idle, 1 sweeping, 2 marking), which tells the
+  bridge which wrapper it may call.
+`nextu_ge`, `allowed_last` and `sweep_moves` are copies of
+`CodePagesExample`'s, so that `TopRt` does not depend on the witness
+run's modules.
+
+**Witness (vacuity rule).**  `GC.Impl.Pages.TopRtExample.toprt_example`,
+with `GC.Spec.Top.PagesRtExample` for the model's side: on a fresh state
+(`CodePagesExample.fresh`), the first seven events of the pages
+incremental witness run (`PWIncB.es_inc`): A = [1; 1], B = [1] and C = [B]
+by `alloc_rt`; K (a closure with an infix header) by `alloc3`; the table
+moved from 16 to 32 words by `grow_rt`; A.0 := B and B.0 := the infix
+pointer into K by `write3`; roots [A].  Then `full_rt` on the roots [A],
+which does not fail (the nursery is empty; `CodePagesExample.start7`).
+Then a cycle step by step with a minor collection with one young root in
+each phase (`young_minor`: roots dropped, a young block holding 1
+allocated by `yalloc3`, then `minor_rt` with that block's word as its one
+young root, `Own.kof` = 1): marking (after `start3`), sweeping (after an
+unbounded `slice3`), idle (after `sweep_rt` with budget `n_pages + 1`).
+The model's side: `last_step`, `nil_allowed` (`ERoots []` is allowed in
+any phase), `yalloc_ok`, and `yroot_word` (after that allocation from no
+roots, the promotion's young roots are one word, 8 below the bump
+pointer).  A collection that promotes needs a major allocation, which
+the model does not promise here, so from the first of those on the run
+goes on only while each collection succeeds.
+
+**Checks.**  `GC.Impl.Pages.TopRt`, `GC.Spec.Top.PagesRtExample` and
+`GC.Impl.Pages.TopRtExample` each verify at `--z3seed` 0, 1 and 2,
+without `--retry` (`RETRY=" "`), with the Makefile's flags
+(`--z3refresh` included for the impl modules); rlimits 40 or below, no
+admits or assumes.  `PagesRtExample`'s slowest query at seed 1 takes
+0.07 s (`--query_stats`; the module 6.7 s); `TopRtExample` takes about
+70 s, F* at about 1.6 GB.  (A seed run that took three hours did so
+because the machine slept, dark wakes only; none of the checks is slow.)
+`TopRt` and `TopRtExample` are in `ROOT_MODULES` (`PagesRtExample` is
+checked as the witness's dependency).

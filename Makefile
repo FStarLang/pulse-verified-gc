@@ -209,6 +209,8 @@ ROOT_MODULES = \
   mark-and-sweep/spec/GC.Spec.Top.CodePagesMark.fst \
   mark-and-sweep/spec/GC.Spec.Top.CodePagesWrite.fst \
   mark-and-sweep/impl/GC.Impl.Pages.TopMark.fst \
+  mark-and-sweep/impl/GC.Impl.Pages.TopRt.fst \
+  mark-and-sweep/impl/GC.Impl.Pages.TopRtExample.fst \
   mark-and-sweep/spec/GC.Spec.Top.CodeEnd.fst \
   mark-and-sweep/impl/GC.Impl.CodeEnd.fst \
   mark-and-sweep/spec/GC.Spec.Top.CodeExample.fst \
