@@ -211,7 +211,7 @@ verify: check-orphans $(VERIFY_CHECKED)
 CUSTARD_ENTRY_MODS = \
   GC.Gen.Impl GC.Gen.Impl.Barrier GC.Gen.Impl.MinorHeap GC.Gen.Impl.Cheney GC.Gen.Impl.UpdatePtrs \
   GC.Impl GC.Impl.Allocator GC.Impl.MarkBounded \
-  GC.Impl.FFMinorGen
+  GC.Impl.FFMinorGen GC.Impl.Pages.TopMark
 
 # Our first-fit minor collection (design doc §18.20), which the bridge calls
 # under VERGC_MINOR=ff.  It and the modules it calls (GC.Impl.FFMinor,
@@ -229,7 +229,7 @@ ALL_KRML_MODS = \
   GC.Impl.MarkBounded \
   GC.Impl.FusedSweepCoalesce GC.Impl.Allocator \
   GC.Impl.ArrayWord GC.Impl.Heap GC.Impl.Object GC.Impl.Stack \
-  GC.Spec.ZeroAddr GC.Spec.Base GC.Spec.Heap GC.Spec.Object \
+  GC.Spec.ZeroAddr GC.Spec.Base GC.Spec.Object \
   GC.Lib.Header GC.Lib.Address
 
 CUSTARD_KRML = $(OUTPUT_DIR)/Custard.krml
@@ -268,7 +268,7 @@ $(FF_CHECKED):
 KRML_FLAGS = \
   -tmpdir $(EXTRACT_DIR) \
   -skip-compilation -skip-linking \
-  -bundle 'GC.Gen.Impl+GC.Gen.Impl.Barrier+GC.Gen.Impl.MinorHeap+GC.Gen.Impl.Cheney+GC.Gen.Impl.UpdatePtrs+GC.Impl+GC.Impl.Allocator+GC.Impl.MarkBounded+GC.Impl.FFMinorGen+GC.Impl.FFMinor+GC.Impl.FFForward=GC.Gen.Impl.*,GC.Impl.*,Pulse.Lib.Array[rename=GC_Gen_Impl]' \
+  -bundle 'GC.Gen.Impl+GC.Gen.Impl.Barrier+GC.Gen.Impl.MinorHeap+GC.Gen.Impl.Cheney+GC.Gen.Impl.UpdatePtrs+GC.Impl+GC.Impl.Allocator+GC.Impl.MarkBounded+GC.Impl.FFMinorGen+GC.Impl.FFMinor+GC.Impl.FFForward+GC.Impl.Pages.TopMark+GC.Impl.Pages.Minor+GC.Impl.Pages.Cheney+GC.Impl.Pages.Forward+GC.Impl.Pages.TopMinor=GC.Gen.Impl.*,GC.Impl.*,Pulse.Lib.Array[rename=GC_Gen_Impl]' \
   -bundle 'GC.Spec.ZeroAddr=GC.Spec.ZeroAddr' \
   -bundle 'GC.Gen.Base,GC.Spec.*,GC.Lib.Header,GC.Lib.Address' \
   $(foreach m,$(ALL_KRML_MODS),-no-prefix $(m)) \

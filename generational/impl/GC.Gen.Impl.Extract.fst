@@ -12,3 +12,4 @@ module GC.Gen.Impl.Extract
 
 module Barrier = GC.Gen.Impl.Barrier
 module FFMinorGen = GC.Impl.FFMinorGen
+module PagesTopMark = GC.Impl.Pages.TopMark
