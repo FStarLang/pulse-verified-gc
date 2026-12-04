@@ -5298,3 +5298,47 @@ admits or assumes.  `PagesRtExample`'s slowest query at seed 1 takes
 because the machine slept, dark wakes only; none of the checks is slow.)
 `TopRt` and `TopRtExample` are in `ROOT_MODULES` (`PagesRtExample` is
 checked as the witness's dependency).
+
+**Young words as the runtime stores them (checkpoint 3, 2026-12-04; this
+branch only, not PR #66).**  The model's young pointer is a nursery
+offset (`Word.is_young_w`: aligned, `8 <= w < minor_heap_size`), but OCaml
+stores a young value in a field as its absolute address
+(`minor_base_addr + offset`).  akhil's code reads such a word through
+`GB.to_minor_offset_u64` (his barrier's `GC.Gen.Barrier.is_young`,
+`Pages.Cheney`'s field scan, `UpdatePtrs.rewrite_heap_slots`); the proofs
+equate the two forms by the trusted `GB.to_minor_offset_stable_above_minor`
+(`compat.c`; `CodeFFMinor.young_eq` rests on it).  Two of the pages
+wrappers tested the stored word as an offset, so at run time:
+- `TopMark.write3`'s remember test (`TM.young_u64 w && not (TM.young_u64
+  old)`) would never remember a major-to-young store;
+- `TopMinor.count_young` and `fill_roots` (`ysel_u64`) would add no
+  remembered slot's young target to the promotion's roots, so a block
+  reachable only from a remembered slot would not be promoted.
+The witness runs never store a young value into a major block, so they
+did not show it.  The user's choice (option 2 of two; the other was
+translating in the bridge): the tests translate first, as akhil's barrier
+does.  `TopMinor.young_tr` and `ysel_tr` are `young_u64` and `ysel_u64` of
+`to_minor_offset_u64 w`, with the same refinements, proved by `tmo_id`
+(`to_minor_offset w == w`, from `to_minor_offset_in_minor_range` and the
+trusted `to_minor_offset_stable_above_minor`).  `write3` remembers by
+`young_tr`; `count_young` counts by `ysel_tr`, and `fill_roots`' `push_if`
+pushes the translated word (the offset; in the model the same word).  No
+statement changed; `young_u64` and `ysel_u64` are unchanged (`alloc2`'s
+and `alloc3`'s Fill and `GC.Impl.FFGen` still use them: the runtime's
+`alloc_rt` fills with `Val_unit`).  The trust is the one akhil's
+generational code already has; nothing new is trusted.
+
+Checks: `GC.Impl.Pages.TopMinor` and `GC.Impl.Pages.TopMark` at seeds 0, 1
+and 2, one at a time, without `--retry`, with `--z3refresh`, nothing else
+running: TopMinor 204, 219, 227 s; TopMark 365, 350, 329 s.  The new
+functions' largest query uses 0.54 of 40 (`fill_roots`); `write3`'s
+5.8 of 40.  Not changed, and the closest to the limit: `TopMinor.alloc2`
+up to 34.2/40 (86%, seed 2; 64% at seeds 0 and 1) and `TopMark.alloc3` up
+to 30.5/40 (76%, seed 0).  Their dependents (`.depend`), seed 0, no `--retry`, the Makefile's flags:
+`GC.Impl.Pages.TopRt` 86 s, `GC.Impl.FFGen` 249 s, `GC.Impl.CodeEnd` 18 s,
+`GC.Impl.CodePagesExample` 59 s, `GC.Impl.Pages.TopRtExample` 66 s,
+`GC.Impl.CodeExample` 23 s, `GC.Gen.Impl.Extract` 2 s; no query failed,
+the largest 22.3/40 (`FFGen.allocg`).  (The first run of three of them
+took 1-2 hours each because the machine slept with its lid closed, which
+`caffeinate -i` does not prevent; they spent under 30 s in Z3, and were
+rerun awake.)

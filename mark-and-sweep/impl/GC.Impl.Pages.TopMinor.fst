@@ -146,6 +146,24 @@ inline_for_extraction
 let young_u64 (w: U64.t) : (r: bool{r == W.is_young_w w}) =
   U64.rem w 8UL = 0UL && U64.gte w 8UL && U64.lt w minor_heap_size_u64
 
+/// `to_minor_offset` leaves every word as it is, by the trusted lemmas of
+/// `GC.Gen.Base` (the nursery's offsets lie below the major heap: an
+/// aligned word under the nursery's size is its own offset, one at or above
+/// it is unchanged; `CodeFFMinor.young_eq` rests on the same two).
+let tmo_id (w: U64.t) : Lemma (to_minor_offset w == w)
+  = if U64.v w % 8 = 0 then
+      (if U64.v w < minor_heap_size then to_minor_offset_in_minor_range w
+       else to_minor_offset_stable_above_minor w)
+
+/// The young test on a word as the runtime stores it: an absolute nursery
+/// address translated to its offset first (`to_minor_offset_u64`, as akhil's
+/// barrier tests `GC.Gen.Barrier.is_young`).  In the model it is
+/// `young_u64` (`tmo_id`).  The barrier (`TopMark.write3`) uses it.
+inline_for_extraction
+let young_tr (w: U64.t) : (r: bool{r == W.is_young_w w}) =
+  tmo_id w;
+  young_u64 (to_minor_offset_u64 w)
+
 /// What the allocation does to the nursery, the remembered set and the run.
 #push-options "--z3rlimit 40"
 let alloc_side (sty: style) (es: list event) (wz: nat) (tag: nat) (vs: list M.value) (ws: Seq.seq U64.t)
@@ -527,6 +545,14 @@ inline_for_extraction
 let ysel_u64 (w: U64.t) : (r: bool{r == (W.is_young_w w && U64.v w + 8 <= minor_heap_size)}) =
   young_u64 w && U64.lte w (U64.sub minor_heap_size_u64 8UL)
 
+/// `ysel_u64` on a word as the runtime stores it, translated first (as
+/// `young_tr`): what `count_young` and `fill_roots` test a remembered slot's
+/// word with.
+inline_for_extraction
+let ysel_tr (w: U64.t) : (r: bool{r == (W.is_young_w w && U64.v w + 8 <= minor_heap_size)}) =
+  tmo_id w;
+  ysel_u64 (to_minor_offset_u64 w)
+
 let ysel_len (w: U64.t)
   : Lemma (Seq.length (CM.ysel w) == (if W.is_young_w w && U64.v w + 8 <= minor_heap_size then 1 else 0) /\
            (W.is_young_w w && U64.v w + 8 <= minor_heap_size ==> Seq.index (CM.ysel w) 0 == w))
@@ -562,7 +588,7 @@ fn count_young (heap: heap_t) (tb: A.array U64.t) (n: SZ.t) (#g: erased SB.heap)
     let w = read_word heap a;
     CM.ypre_tbl_step g tv (SZ.v vk);
     ysel_len w;
-    if (ysel_u64 w) { m := SZ.add vm 1sz } else { () };
+    if (ysel_tr w) { m := SZ.add vm 1sz } else { () };
     k := SZ.add vk 1sz
   };
   !m
@@ -608,7 +634,8 @@ let inv_next (yv a: Seq.seq U64.t) (w: U64.t) (rv: Seq.seq U64.t) (vp: nat)
       = if j < vp + Seq.length (CM.ysel w) then snoc_idx yv a (CM.ysel w) j in
     FStar.Classical.forall_intro one
 
-/// Push `w` at `vp` when `ysel` keeps it.
+/// Push `w` at `vp` when `ysel` keeps it: its offset when it is an absolute
+/// nursery address (`to_minor_offset_u64`), the same word in the model.
 fn push_if (ra: A.array U64.t) (vp: SZ.t) (w: U64.t) (#rv: erased (Seq.seq U64.t))
   requires A.pts_to ra rv **
            pure (SZ.v vp + Seq.length (CM.ysel w) <= Seq.length rv /\ SZ.fits (Seq.length rv))
@@ -619,9 +646,10 @@ fn push_if (ra: A.array U64.t) (vp: SZ.t) (w: U64.t) (#rv: erased (Seq.seq U64.t
                 (Seq.length (CM.ysel w) == 0 ==> rv' == rv))
 {
   ysel_len w;
-  if (ysel_u64 w) {
+  if (ysel_tr w) {
     SZ.fits_lte (SZ.v vp + 1) (Seq.length rv);
-    ra.(vp) <- w;
+    tmo_id w;
+    ra.(vp) <- to_minor_offset_u64 w;
     SZ.add vp 1sz
   } else {
     vp

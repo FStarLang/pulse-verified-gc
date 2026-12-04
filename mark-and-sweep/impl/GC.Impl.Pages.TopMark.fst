@@ -852,7 +852,7 @@ fn write3 (c: pcs) (obj: obj_addr) (i: U64.t) (w: U64.t) (#sty: erased style) (#
     let old = read_word c.heap a;
     FMi.young_eq w;
     FMi.young_eq old;
-    let rc = scn && TM.young_u64 w && not (TM.young_u64 old);
+    let rc = scn && TM.young_tr w && not (TM.young_tr old);
     darken_if c.heap c.stk c.ovr (marking && scn) old;
     with s1 st1 ov1. assert (is_heap c.heap s1 ** is_gray_stack c.stk st1 ** R.pts_to c.ovr ov1);
     after_darken (marking && scn) (CP.hof (CP.xc es)) s1 st st1 ov ov1 (stack_capacity c.stk) a w;
