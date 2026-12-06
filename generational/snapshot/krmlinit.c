@@ -23,5 +23,11 @@ void krmlinit_globals(void)
   zero_addr1 = zero_addr0;
   minor_heap_size_sz = (size_t)minor_heap_size_u64;
   queue_size_sz = (size_t)(minor_heap_size_u64 / 8ULL);
+  /* GC.Impl.Pages.TopMinor.fsz (FA.fwd_array_size): the forwarding array's
+     length for the pages minor collection; extracted as a public global so
+     that it follows the runtime's nursery (and native code's window, which
+     calls krmlinit_globals at every collection) instead of the spec's
+     2048-byte constant. */
+  GC_Impl_Pages_TopMinor_fsz = (size_t)(minor_heap_size_u64 / 8ULL);
 }
 

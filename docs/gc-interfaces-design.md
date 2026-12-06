@@ -3851,9 +3851,21 @@ wrappers), not silent assumptions:
   in `generational/PATCHES.md`.
 - **Policy:** when to slice, sweep, promote or finish a cycle (pacing,
   triggers, `ensure_room_for_promotion`).  The theorems hold for every
-  order of events, so policy needs no proof, only that it calls wrappers.
+  order of events, so policy needs no proof, only that it calls wrappers.  In pages
+  mode (stw) the bridge also runs a full collection before a minor one
+  when the page heap's space in use (measured after each full
+  collection), plus the words promoted since and the nursery at 1.15
+  times, plus a page per class, would not fit (§18.23).
 - **Missing runtime features:** finalisers, weak references and ephemerons
   fail early (commit e56328ed); nothing about them is claimed.
+- **The pages start state** (the user's decision, 2026-12-05, §18.22).
+  The runtime starts pages mode with `init3` minus its `zero_heap`
+  (`vergc_pages_init3_nozero`, appended to the build's hooked copy of the
+  C by `verified_gc/pages/hook_allocate.py`; the snapshot is unchanged):
+  the layout step `init`, `pr := 0`, `cr := 0`, `minor_heap_reset`,
+  `tn := 0`, on a major heap from `calloc`.  That the heap is zero is
+  trusted, as first-fit's start state is.  **To remove it (option 2):**
+  zero from `zero_addr` in `Pages.Top` and its spec, after PR #66 merges.
 - **Gap: the first-fit nursery's shape at a minor collection** (the
   user's decision, 2026-11-28, option (a) of §18.11).  The first-fit
   minor wrapper calls akhil's `minor_collect_with`, whose precondition
@@ -4501,7 +4513,10 @@ platform and the build), these are all of them:
    `startg` only (§18.5).  **Removed** on 2026-11-29 (§18.14);
 5. the start state: the first-fit start (`initg`) takes akhil's record
    with the mark state off at Idle (the bridge allocates it so); the pages
-   starts take any heap and arrays of the right lengths;
+   starts take any heap and arrays of the right lengths.  At run time the
+   pages start is `init3` without `zero_heap`, on a `calloc`'d heap, so
+   that the heap is zero there is trusted too, like first-fit's start
+   (2026-12-05, §18.5, §18.22);
 6. termination: Pulse proves partial correctness, so the end theorems are
    about the states the code reaches; the wrappers' loops are not proved
    to terminate.
@@ -5342,3 +5357,140 @@ the largest 22.3/40 (`FFGen.allocg`).  (The first run of three of them
 took 1-2 hours each because the machine slept with its lid closed, which
 `caffeinate -i` does not prevent; they spent under 30 s in Z3, and were
 rerun awake.)
+
+**The start-up is trusted (checkpoint 3, 2026-12-05; the user's
+decision, option 1 of two).**  `init3` is `init_top` (`zero_heap`, then
+the layout step `init`, `pr := 0`, `cr := 0`) followed by
+`minor_heap_reset` and `tn := 0`.  `zero_heap` writes zero to the spec
+heap `[0, heap_size)`; under the bridge's NULL-base trick (`heap.data =
+NULL`, every offset an absolute address, §18.21) that is every byte of
+the process below the end of the major heap, and the first pages run
+crashed in it.  The build's hooked copy of the C
+(`verified_gc/pages/hook_allocate.py`, which writes
+`GC_Gen_Impl_hooked.c` from the snapshot; the snapshot is unchanged)
+appends `vergc_pages_init3_nozero`: `init3` minus `zero_heap`, the same
+calls in the same order.  The script checks that `init3` and `init_top`
+have exactly the bodies it was written against, so a change to either
+stops the build.  The major heap comes from `calloc`, so it is zero on
+`[zero_addr, heap_size)`, the only part the collector reads or writes;
+the model's initial heap also calls the bytes below `zero_addr` zero,
+and nothing reads them.  So pages start-up is now trusted, like
+first-fit's (§18.5, §18.13 item 5).  **The later fix (option 2):**
+`Pages.Top` and its spec zero from `zero_addr`, not from 0, after PR #66
+merges; then the bridge calls `init3` itself.
+
+### 18.23 The bridge in pages mode, stw (checkpoint 3, 2026-12-06)
+
+`VERGC_ALLOC=pages` (stw only; with `VERGC_MAJOR=incremental` it is a
+fatal error for now) runs the runtime's major heap through the verified
+wrappers of `TopMark` and `TopRt`; first-fit mode (`VERGC_ALLOC` unset or
+`firstfit`) is unchanged.
+
+**The bridge** (`verified_gc/alloc_gen.c`, "Pages mode"):
+- start-up: the page state's arrays from `calloc` (a page record per page,
+  `w_len` = 272 words, the remembered table of 1024 entries, the phase,
+  cursor and length cells), akhil's mark cells reused, then `init3`
+  without `zero_heap` (trusted, §18.22);
+- a major allocation (`caml_alloc_shr`, direct or by the runtime) is
+  `alloc_rt` with `Val_unit`; 0 is the usual failure path (a full
+  collection and a retry, then `Out_of_memory`);
+- `caml_modify`, `caml_initialize` (and `caml_array_fill` through them) on
+  a major field is `write3`, its block found from the field's address
+  (`pages_block_of`: pool arithmetic, or the run's head page from a cache
+  checked against the page records, then a header walk), the table grown
+  by `grow_rt` and `write3` retried when it is full; the runtime's
+  `caml_ref_table` gets nothing;
+- a minor collection is `minor_rt` on the young roots (the roots that are
+  nursery offsets, in `caml_do_roots` order, plus static slots that
+  `caml_ref_table` remembered), written back in order;
+- a full collection is `minor_rt` then `full_rt` on the major roots
+  (`Own.mr_ok`), with no young root;
+- the phase predicates read `pr` (TopMark's codes 0/1/2 = idle, marking,
+  sweeping; akhil's `ps_kind` numbers sweeping 1 and marking 2);
+- `krmlinit.c` sets `GC_Impl_Pages_TopMinor_fsz` from the runtime's
+  nursery (`minor_heap_size / 8`).
+`VERGC_MINOR` in pages mode: `pages` (the default), `akhil` and
+`compare`.  `akhil` runs akhil's `minor_collect` on the page heap, its
+promotions sent to `alloc_rt` by a hooked `allocate` (the build's copy of
+the C, `pages/hook_allocate.py`), with each remembered slot's young value
+added to its roots (it promotes from roots only, as in first-fit mode);
+TEST ONLY, UNVERIFIED, never the default.  `compare` runs it, restores
+the input, runs ours, and stops unless the heap, the page records and
+words, the phase, the bump, the table and the young roots agree.
+
+**`TopMinor` for extraction.**  KaRaMeL could not extract `write3` with
+`young_tr` and `ysel_tr` inlined (a `let` inside `&&`, Warning 11).  With
+the user's approval `inline_for_extraction` was dropped from both and
+their bodies bind `let x = to_minor_offset_u64 w` first; no statement or
+proof changed.  `TopMinor` and its 8 dependents verified at seeds 0, 1
+and 2.  `make snapshot`: every old block byte-identical, only additions.
+
+**`caml_ref_table` in pages mode (audit).**  Every runtime path that
+touches it:
+- `memory.c` `caml_initialize`, `caml_modify`, and `array.c`
+  `caml_array_fill` (through them): `vergc_initialize`/`vergc_modify`
+  return 0 for a major field (`write3` remembered it), so they add only
+  slots outside both heaps (static data);
+- `minor_gc.c` table set-up, `caml_alloc_table` and
+  `caml_realloc_ref_table`: growth for those static slots only;
+- `minor_gc.c` reset in `caml_set_minor_heap_size`: unreachable after
+  start-up; the stock `caml_empty_minor_heap` uses are inside `#if 0`, and
+  `caml_empty_minor_heap` and `memprof.c` call the verified minor
+  collection;
+- `major_gc.c` (stock marking and ephemerons) and `compact.c` (an
+  assertion): unreachable, the verified collector runs instead;
+- `weak.c` (`ephe_ref_table`): weak references and ephemerons are not
+  supported in any mode (§18.5); `obj.c` truncate is disabled;
+- the bridge: `collect_minor_roots_and_refs` reads it (static slots as
+  roots, written back), the minor and full collections empty it, and only
+  first-fit passes it to the collector as slots.
+Raw stores into a new block (`caml_alloc_small`, `caml_alloc_shr`
+callers) of values that are not young are trusted, as with first-fit.
+
+**Room for a promotion (policy).**  `alloc_exact_promotion` (60% of a
+4M-word heap live, then garbage churn) failed in pages mode: the
+promotion found no free page.  The page dump at the failure showed 613
+pages of class 108 (the dropped victims) and 323 full pages of class 65
+(the churn), none free, before the first full collection was due.  Not
+the verified code (the failure is the model's `OutOfRoom`), nor a lost
+block: the stw safety net counts words promoted since the last full
+collection, which is first-fit's space but not a page heap's (a slot
+rounds up to its class, at most 1.11 times; a page's tail; a partly used
+page per class), so with 60% live it fired too late.  The bridge now
+measures the page heap's space in use after each full collection and, in
+pages mode, also runs a full collection before a minor one when that
+space plus 1.15 times the words promoted since and the nursery, plus a
+page per class, exceeds the heap (`pages_room_low`; not right after a
+full collection).  The test then passes at 60%, 65% and 70% fill.
+
+**Tests** (`make test`, `make test-native`; 35 and 17 sections):
+`VERGC_ALLOC=pages VERGC_CHECK_NURSERY=1` under `VERGC_MINOR=pages` and
+`compare`, and the first-fit default: all pass.  Under `compare`, our
+minor collection equals akhil's byte for byte at every collection
+(binarytrees 12: 342 collections, the words promoted equal to
+first-fit's).
+
+**Measurements** (native, stw, median of 3 interleaved runs, 1-minute
+load 2.21-2.48 at each start, every output equal to stock's; first-fit
+= `VERGC_MINOR=ff`, pages = `VERGC_ALLOC=pages`; heaps as in the earlier
+allocator comparison; start-up RSS = an empty program with the same
+heap; GC time = the runtime's minor and full pauses):
+
+| Program | wall s ff / pages | GC s ff / pages | start-up RSS MB ff / pages | peak RSS MB ff / pages |
+|---|---|---|---|---|
+| bdd (72 MB heap) | 5.92 / 6.17 (1.04) | 1.65 / 1.94 (1.18) | 2 / 13 | 28 / 32 (1.15) |
+| minilight (32 MB) | 1.53 / 1.63 (1.06) | 0.56 / 0.67 (1.21) | 1 / 7 | 13 / 15 (1.20) |
+| bt16 (512 MB) | 11.91 / 11.98 (1.01) | 10.40 / 10.57 (1.02) | 9 / 75 | 525 / 483 (0.92) |
+
+The barrier (`VERGC_BARRIER_STATS=1`, timed runs): bdd makes 22.6 M
+major-field writes, minilight 0.1 M, bt16 none.  On bdd the lookup plus
+`write3` take about 0.4 s after the clock's own cost (about 6% of the
+run; rough, the clock costs most of what it measures); minilight 0.2%.
+The wall-time gap equals the GC-time gap on both (bdd 0.25 s against
+0.29 s), so the pages barrier costs about what first-fit's does.
+Start-up memory: `init` writes a header into every 32 KB page, which
+touches one 4 KB OS page in eight: an empty program holds about an
+eighth of the heap (75 MB of a 512 MB heap).  The peak is no worse (bt16
+lower), but a small program with a large fixed heap pays it; a lazy
+layout (a page's header written on first use) would change the verified
+`init` and is not done.

@@ -22,9 +22,18 @@ NATIVE_CFLAGS  = $(CFLAGS) -DNATIVE_CODE
 # VPATH lets make find .c files in the snapshot directory
 VPATH = $(SNAPSHOT)
 
-OBJECTS = GC_Gen_Impl.o GC_Gen_Base_GC_Spec_GC_Lib_Header_GC_Lib_Address.o \
+# GC_Gen_Impl_hooked.c is the snapshot's GC_Gen_Impl.c with `allocate`
+# renamed and a dispatcher in its place, which sends a promotion to the page
+# allocator only while akhil's minor_collect runs on the pages heap
+# (VERGC_ALLOC=pages with VERGC_MINOR=akhil or compare: TEST ONLY,
+# unverified); otherwise it is first-fit's `allocate`.  The snapshot itself
+# is unchanged (pages/hook_allocate.py).
+OBJECTS = GC_Gen_Impl_hooked.o GC_Gen_Base_GC_Spec_GC_Lib_Header_GC_Lib_Address.o \
           krmlinit.o compat.o alloc_gen.o
 NATIVE_OBJECTS = $(OBJECTS:.o=.n.o)
+
+GC_Gen_Impl_hooked.c: $(SNAPSHOT)/GC_Gen_Impl.c $(MAKEFILE_DIR)pages/hook_allocate.py
+	python3 $(MAKEFILE_DIR)pages/hook_allocate.py $< $@
 
 all: libvergc_gen.a libvergc_gen_native.a
 
@@ -41,6 +50,6 @@ libvergc_gen_native.a: $(NATIVE_OBJECTS)
 	$(AR) rcs $@ $^
 
 clean:
-	rm -f *.o *.a
+	rm -f *.o *.a GC_Gen_Impl_hooked.c
 
 .PHONY: all clean

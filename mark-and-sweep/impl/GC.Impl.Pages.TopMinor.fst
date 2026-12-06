@@ -159,10 +159,10 @@ let tmo_id (w: U64.t) : Lemma (to_minor_offset w == w)
 /// address translated to its offset first (`to_minor_offset_u64`, as akhil's
 /// barrier tests `GC.Gen.Barrier.is_young`).  In the model it is
 /// `young_u64` (`tmo_id`).  The barrier (`TopMark.write3`) uses it.
-inline_for_extraction
 let young_tr (w: U64.t) : (r: bool{r == W.is_young_w w}) =
   tmo_id w;
-  young_u64 (to_minor_offset_u64 w)
+  let x = to_minor_offset_u64 w in
+  young_u64 x
 
 /// What the allocation does to the nursery, the remembered set and the run.
 #push-options "--z3rlimit 40"
@@ -548,10 +548,10 @@ let ysel_u64 (w: U64.t) : (r: bool{r == (W.is_young_w w && U64.v w + 8 <= minor_
 /// `ysel_u64` on a word as the runtime stores it, translated first (as
 /// `young_tr`): what `count_young` and `fill_roots` test a remembered slot's
 /// word with.
-inline_for_extraction
 let ysel_tr (w: U64.t) : (r: bool{r == (W.is_young_w w && U64.v w + 8 <= minor_heap_size)}) =
   tmo_id w;
-  ysel_u64 (to_minor_offset_u64 w)
+  let x = to_minor_offset_u64 w in
+  ysel_u64 x
 
 let ysel_len (w: U64.t)
   : Lemma (Seq.length (CM.ysel w) == (if W.is_young_w w && U64.v w + 8 <= minor_heap_size then 1 else 0) /\
