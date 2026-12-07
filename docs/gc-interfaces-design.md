@@ -3852,10 +3852,10 @@ wrappers), not silent assumptions:
 - **Policy:** when to slice, sweep, promote or finish a cycle (pacing,
   triggers, `ensure_room_for_promotion`).  The theorems hold for every
   order of events, so policy needs no proof, only that it calls wrappers.  In pages
-  mode (stw) the bridge also runs a full collection before a minor one
-  when the page heap's space in use (measured after each full
-  collection), plus the words promoted since and the nursery at 1.15
-  times, plus a page per class, would not fit (§18.23).
+  mode the bridge also checks, before a minor collection, that the page
+  heap has room for two nurseries (free pages, not free slots), and
+  otherwise finishes the cycle or runs a full collection (§18.23,
+  §18.24).
 - **Missing runtime features:** finalisers, weak references and ephemerons
   fail early (commit e56328ed); nothing about them is claimed.
 - **The pages start state** (the user's decision, 2026-12-05, §18.22).
@@ -5461,7 +5461,9 @@ measures the page heap's space in use after each full collection and, in
 pages mode, also runs a full collection before a minor one when that
 space plus 1.15 times the words promoted since and the nursery, plus a
 page per class, exceeds the heap (`pages_room_low`; not right after a
-full collection).  The test then passes at 60%, 65% and 70% fill.
+full collection).  The test then passes at 60%, 65% and 70% fill.  (Checkpoint 4 made the estimate stricter: no credit for free slots, the
+room of two nurseries, and an exact count of the free pages when it is
+tight: §18.24.)
 
 **Tests** (`make test`, `make test-native`; 35 and 17 sections):
 `VERGC_ALLOC=pages VERGC_CHECK_NURSERY=1` under `VERGC_MINOR=pages` and
@@ -5494,3 +5496,115 @@ eighth of the heap (75 MB of a 512 MB heap).  The peak is no worse (bt16
 lower), but a small program with a large fixed heap pays it; a lazy
 layout (a page's header written on first use) would change the verified
 `init` and is not done.
+
+### 18.24 Pages in incremental mode (checkpoint 4, 2026-12-06)
+
+`VERGC_ALLOC=pages VERGC_MAJOR=incremental` now runs; the stw pages mode
+and first-fit (both modes) are unchanged.  Every operation is still one
+of the verified wrappers, each from `crep3` to `crep3`, at the runtime's
+4.14 pacing (`paced_slice`, the same code first-fit mode uses):
+- **the start of a cycle** (`start_major_cycle`, after the minor
+  collection that the trigger or `begin_cycle_now` runs): `minor_rt` has
+  promoted the nursery and the young roots are written back, so
+  `pages_start_cycle` calls `start3` with no young root and the major
+  roots (`pages_major_roots`, as `full_rt` is given them in stw).  `start3`
+  runs a minor collection of its own first (of the empty nursery; it
+  cannot fail: `cyng == ms0 ==> ok`) and does not return rewritten roots,
+  which is why the runtime's minor collection is `minor_rt` beforehand.
+  It runs inside `nursery_begin`/`nursery_end`; native code resets
+  `young_ptr` first, so that the window sees the empty nursery;
+- **a mark slice**: `slice3` with the slice's budget in words of marking
+  work; a finish passes `UINT64_MAX`, which ends marking (`slice3`'s
+  `GI.unbounded` clause) and hands over to the sweep;
+- **a sweep slice**: `sweep_rt` with the budget in pages (`budget / 4096 +
+  1` steps; a step sweeps a page or a run); a finish passes `n_pages + 1`
+  steps, which ends the sweep (`sweep_rt`'s `budget > n_pages ==> fin`);
+- **a minor collection** in any phase: `minor_rt`, as in stw (the model's
+  `EMinor` keeps the phase; its copies black while marking);
+- the barrier (`write3`, which darkens the old value while marking) and
+  allocation (`alloc_rt`) are stw's.
+The phase is read from `pr` (0/1/2 = idle, marking, sweeping).
+`vergc_allocation_color` in pages mode is now `alloc_ph`'s rule: black
+while marking, white otherwise, mid-sweep included (in stw it answered
+black whenever not idle, which never mattered there).
+
+**Room.**  First-fit's incremental check (`ensure_room_for_promotion`)
+walks its free list, which is empty in pages mode.  Pages mode uses
+`pages_room_low` with the words promoted or allocated since the last
+cycle ended (`since_end`; the space is measured in `cycle_ended`).  When
+it is low before a minor collection, a cycle in progress is finished
+(`finish_promote`); if still low, a whole collection runs (`full_room`).
+
+The first version (§18.23's) credited the free slots of pool pages as
+room, and asked for one nursery's room.  Two runs with tiny slices
+(`VERGC_SLICE_WORDS` 200 to 20000) failed a promotion:
+- livemap (1 M map entries, a 25 M-word heap), mid-mark, with the
+  estimate saying there was room: class 1 (3-word slots, the records and
+  list cells) was full and no page was free, while class 4 (6-word slots,
+  the map's nodes) held 2.3 M free words.  A free slot serves its own
+  class only;
+- binarytrees 14 (33.5 M words; its 129-word arrays are just over the
+  largest class, so each goes in a run), right after a cycle the check had
+  finished: about 7800 of 8191 pages in use, 54 free.  What was promoted
+  while the long marking ran is black and survives that cycle (floating
+  garbage); only a whole collection frees it, and a collection starts
+  with a minor collection that needs room of its own, which the check's
+  "not right after a collection" rule then refused to run.
+`pages_room_low` now asks for the room of two nurseries (this minor
+collection's and that of the collection that may have to run before the
+next one: need2 = twice 1.15 times the nursery, plus a page per class
+once, since the second collection fills the pages the first started), in
+both modes:
+- cheap: the pages in use (every page not free, no credit for free
+  slots), measured after each full collection or cycle end, plus 1.15
+  times the words promoted since, plus need2; if that fits, there is
+  room;
+- otherwise exact: a scan of the page records for the pages free now,
+  which must hold need2 (free pages serve every class).
+Incremental, low: the cycle in progress is finished, and if still low a
+whole collection runs, also right after the cycle ended (at most one per
+minor collection).  When the check last passed the free pages held need2
+and a minor collection uses at most half of it, so that collection's own
+minor collection finds room.  (With the class margin counted twice,
+`mark_scanned_writes`, a 1 M-word heap of 255 pages against a 64-page
+nursery, finished a cycle mid-mark and failed its own check that marking
+ends in slices.)  Both runs then pass at every slice size;
+livemap at 25 M words with tiny slices needs about 150 whole collections
+(it runs close to the heap's capacity: after a cycle, class 4 holds about
+12.7 M free words spread over its partly used pages, and a pool page
+returns to the free pages only when it is empty; a size-class heap that
+cannot grow and has no compaction pays for that), but completes.
+
+**Per-phase counters.**  `VERGC_MAJOR_STATS=1` now prints `minor_idle`,
+`minor_mid_mark` and `minor_mid_sweep` (incremental).
+
+**Tests** (VERGC_CHECK_NURSERY=1): `make test` and `make test-native`
+(45 and 27 sections) in incremental under `VERGC_MINOR=pages` and
+`compare`; pages stw and the first-fit default (35 and 17): all pass.
+`incremental_sweep`'s own variants (64-word slices, a 32 K-word nursery,
+an 8-entry mark stack) run minor collections mid-mark and mid-sweep in
+pages mode.  Tiny-slice runs (`VERGC_SLICE_WORDS` 200, 2000, 20000) of
+binarytrees 14 (33.5 M words), livemap (37.7 M words) and binarytrees 12
+(4 M words, also under `compare`): all complete, with minor collections
+while marking (198-1622 per run) and, at 2000 and 20000, while sweeping
+(79-757); under `compare` every collection (342) agrees byte for byte, in
+every phase.  (Forcing `VERGC_SLICE_WORDS=2000` on the whole suite makes
+`incremental_sweep`'s 8-entry-stack variant fail its check that a sweep
+slice ran, in first-fit mode too: marking never ends in such slices
+before a finish; that configuration is not one of the suite's.)
+
+**Measurements** (native, incremental, median of 3 interleaved runs,
+load 2.03-2.49 at each start, every output equal to stock's; the room
+check never fired in these runs):
+
+| Program | wall s ff / pages | GC s ff / pages | minor pause mean us ff / pages | minor pause max us ff / pages | peak RSS MB ff / pages |
+|---|---|---|---|---|---|
+| bdd | 4.97 / 5.38 (1.08) | 1.40 / 1.65 (1.18) | 295 / 347 (1.18) | 4781 / 3558 | 28 / 32 (1.13) |
+| minilight | 1.34 / 1.53 (1.15) | 0.48 / 0.63 (1.30) | 295 / 381 (1.29) | 2656 / 2592 | 13 / 16 (1.27) |
+| bt16 | 11.72 / 11.47 (0.98) | 10.27 / 10.13 (0.99) | 917 / 935 (1.02) | 6451 / 14870 | 525 / 485 (0.92) |
+
+The maximum pause is one event per run and varies widely between runs
+(bt16 pages 14870, 3254, 23446 us; first-fit 21971, 6451, 5258), so its
+ratio says little.  The pages minor collection's mean pause is 18-29%
+above first-fit's on bdd and minilight (as its GC time is in stw,
+§18.23), equal on bt16.
