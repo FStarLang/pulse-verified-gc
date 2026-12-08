@@ -107,9 +107,11 @@
  *     fills caml_ref_table, the remembered set handed to every minor
  *     collection, and darkens the old value while marking;
  *   - the minor collection's arguments: the forwarding array is zeroed before
- *     every call, the remembered set is caml_ref_table (reset after every
- *     minor collection, so it never names a slot in an object that was
- *     unreachable when marking ended), its targets are added to the roots;
+ *     every call (by the bridge; in pages mode with VERGC_MINOR=pages by the
+ *     wrappers themselves, TopMinor.zero_fwd), the remembered set is
+ *     caml_ref_table (reset after every minor collection, so it never names
+ *     a slot in an object that was unreachable when marking ended), its
+ *     targets are added to the roots;
  *   - while marking, every white object the program holds is one the marker
  *     will reach: the roots are darkened at once by start_cycle, and the
  *     program only obtains values by allocating (black) or loading fields of
@@ -1261,19 +1263,34 @@ static void fatal_promotion_failed(void) {
  * The minor heap is zeroized by the collection, so headers come either from
  * the major copies (snapshot == NULL: valid only when nothing has swept
  * the major heap since promotion) or from a pre-collection copy of the minor
- * heap. */
+ * heap.
+ *
+ * Few objects survive, so nearly every entry is zero: the scan tests a block
+ * of 8 entries (one cache line) at once and looks inside only a block with
+ * an entry set, which reads the array at memory speed (design doc §18.25);
+ * the sum is the same as entry by entry. */
+static inline uint64_t promoted_entry_words(const uint64_t *snapshot, size_t i) {
+    uint64_t fwd = gc_fwd_arr[i];
+    header_t hd;
+    if (fwd == 0 || i == 0) return 0;   /* entry 0: no object has its header at minor word -1 */
+    hd = snapshot != NULL ? (header_t)snapshot[i - 1]
+                          : Hd_val((value)(uintptr_t)fwd);
+    if (Tag_hd(hd) == Infix_tag) return 0;
+    return Whsize_hd(hd);
+}
+
 static uint64_t promoted_words(const uint64_t *snapshot) {
+    const uint64_t *f = gc_fwd_arr;
+    const size_t n = (size_t)queue_size_sz;
+    const size_t n8 = n & ~(size_t)7;
     uint64_t words = 0;
-    size_t i;
-    for (i = 1; i < queue_size_sz; i++) {
-        uint64_t fwd = gc_fwd_arr[i];
-        header_t hd;
-        if (fwd == 0) continue;
-        hd = snapshot != NULL ? (header_t)snapshot[i - 1]
-                              : Hd_val((value)(uintptr_t)fwd);
-        if (Tag_hd(hd) == Infix_tag) continue;
-        words += Whsize_hd(hd);
+    size_t b, i;
+    for (b = 0; b < n8; b += 8) {
+        if ((f[b] | f[b + 1] | f[b + 2] | f[b + 3] | f[b + 4] | f[b + 5] | f[b + 6] | f[b + 7]) == 0)
+            continue;
+        for (i = b; i < b + 8; i++) words += promoted_entry_words(snapshot, i);
     }
+    for (i = n8; i < n; i++) words += promoted_entry_words(snapshot, i);
     return words;
 }
 
@@ -1965,6 +1982,17 @@ static inline uint64_t pages_alloc(mlsize_t wosize, uint8_t tag) {
 
 /* --- The pages minor collection --- */
 
+/* The forwarding array zeroed before a minor collection or a cycle start,
+ * as the verified calls require; except with the pages collection
+ * (VERGC_MINOR=pages), whose wrappers zero it themselves: minor_rt, start3
+ * and full_rt all begin with TopMinor.zero_fwd (minor_run3), so the bridge's
+ * memset would be a second zeroing of the same 8 bytes per nursery word
+ * (design doc §18.25).  akhil's and compare's runs need it zeroed. */
+static inline void zero_fwd_for_call(void) {
+    if (alloc_pages && minor_mode == MINOR_PAGES) return;
+    memset(gc_fwd_arr, 0, (size_t)queue_size_sz * sizeof(uint64_t));
+}
+
 /* The young roots of one collection (offsets, in caml_do_roots' order) and
  * their slots; the major roots of a full collection. */
 static uint64_t *py_vals;
@@ -2186,7 +2214,7 @@ static void pages_start_cycle(void) {
     vergc_native_reset_young_ptr();
 #endif
     nursery_begin();
-    memset(gc_fwd_arr, 0, (size_t)queue_size_sz * sizeof(uint64_t));
+    zero_fwd_for_call();
     bool ok = GC_Impl_Pages_TopMark_start3(pages_pcs(), gc_fwd_arr, gc_queue, &no_young, 0,
                                            pm_vals, km);
     nursery_end();
@@ -2259,7 +2287,7 @@ static uint64_t do_minor_gc_core(void) {
 
     /* 4. Zero forwarding array */
     PROF_START(fwd_arr_zero);
-    memset(gc_fwd_arr, 0, (size_t)queue_size_sz * sizeof(uint64_t));
+    zero_fwd_for_call();
     PROF_END(fwd_arr_zero);
 
     /* 5. Minor collection via verified minor_collect, at the collector's
@@ -2612,7 +2640,7 @@ static void do_full_gc_stw(void) {
     PROF_END(root_scan);
 
     PROF_START(fwd_arr_zero);
-    memset(gc_fwd_arr, 0, (size_t)queue_size_sz * sizeof(uint64_t));
+    zero_fwd_for_call();
     PROF_END(fwd_arr_zero);
 
     /* The minor collection rewrites this roots array in place, then
@@ -2648,7 +2676,7 @@ static void do_full_gc_stw(void) {
         stat_mcall_promoted += promoted_full;
         size_t km = pages_major_roots();
         uint64_t no_young = 0;
-        memset(gc_fwd_arr, 0, (size_t)queue_size_sz * sizeof(uint64_t));
+        zero_fwd_for_call();
         if (!GC_Impl_Pages_TopRt_full_rt(pages_pcs(), gc_fwd_arr, gc_queue, &no_young, 0,
                                          pm_vals, km)) {
             free(roots_for_gc);

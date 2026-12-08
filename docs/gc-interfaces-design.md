@@ -5608,3 +5608,111 @@ The maximum pause is one event per run and varies widely between runs
 ratio says little.  The pages minor collection's mean pause is 18-29%
 above first-fit's on bdd and minilight (as its GC time is in stw,
 §18.23), equal on bt16.
+
+### 18.25 Where pages' extra GC time went, and the bridge fixes (2026-12-08)
+
+After checkpoint 4, pages' GC time was 18-23% above first-fit's on bdd
+and minilight (§18.23, §18.24).  This section finds where it went and
+records the fixes, all in the bridge (`alloc_gen.c`); no F* module, no
+TopMark or PR #66 module, changed.
+
+**Cost of verification.**  Pages mode under `VERGC_MINOR=pages` against
+`VERGC_MINOR=akhil` (akhil's minor collection on the same page allocator,
+test only), native, 3 interleaved runs, load 1.5-2.5: pages' GC time is
+0.79 / 0.81 / 0.93 of akhil's on bdd / minilight / bt16 in stw, and
+0.74 / 0.76 / 0.89 in incremental.  Verification costs nothing measurable;
+akhil's collection is slower mainly because it zeroes its 2 MB queue at
+every collection.
+
+**Breakdown.**  rdtsc timers in a copy of the generated
+`GC_Gen_Impl_hooked.c` and the bridge (scratch builds only, since
+removed), per minor collection, bdd stw, first-fit / pages:
+
+| part | ff | pages |
+|---|---|---|
+| minor collection, mean | 326 us | 371 us |
+| verified call | 172 us | 219 us |
+| of it: TopMinor.zero_fwd (minor_run3) | - | 50.7 us |
+| of it: count_young, calloc + fill_roots, copy back + free | - | 1.7 us |
+| of it: promotion (promote_all) | 5.6 us | 4.5 us |
+| of it: update_promoted_objects | 113 us | 110 us |
+| of it: minor_heap_reset | 52 us | 51 us |
+| bridge: forwarding-array memset | 53 us | 52 us |
+| bridge: promoted_words scan | 90 us | 91 us |
+| bridge: root scan | 8.4 us | 8.5 us |
+| bridge: room check (pages_room_low) | - | 0.1 us |
+
+Same number of minor and full collections in both modes; the room
+trigger added no full collection and finished no cycle in any timed run.
+Allocation is faster in pages (19 / 36 / 41 ns per call against first-fit's
+21 / 45 / 44 on bdd / minilight / bt16), so is the sweep (bt16 1.0 s
+against 1.5 s), and mark is the same code.  The whole gap was the second
+zeroing of the forwarding array: the bridge's memset, then minor_run3's own
+`zero_fwd` (about 50 us per minor collection, 0.23 s of bdd's run).
+
+**Fix 1: one zeroing.**  `zero_fwd_for_call` skips the bridge's memset
+when `VERGC_MINOR=pages`, before the minor collection, the cycle start
+(start3) and the full collection (full_rt): those wrappers begin with
+TopMinor.zero_fwd.  akhil's and compare's runs keep the memset.
+
+**The barrier, side by side.**  The whole barrier (`vergc_modify` and
+`vergc_initialize`, rdtsc, timer pairs removed), stw, 3 runs: bdd (22.6 M
+writes) first-fit 51.7 ns per write, pages 54.7 ns (0.07 s over the run,
+about 1% of it); minilight (0.1 M writes) 59.2 against 48.8 ns.  The
+block lookup (`pages_block_of`) alone is below what the timer resolves.
+A reciprocal per size class in place of its division (checked
+exhaustively at start-up) gave 57.4 ns per write on bdd: it does not close
+the gap, so it was not applied.  The rest of bdd's wall-time difference
+between the modes varies in sign between campaigns and is not the barrier.
+
+**Fix 3a: the promoted_words scan skips zero blocks.**  The scan tests 8
+entries (a cache line) at once and looks inside a block only when one is
+set; the sum is the same.  Timed alone (3 runs): 91 to 82 us per minor
+collection on bdd, 139 to 114 us on bt16 (first-fit; pages alike),
+81 us both on minilight.  The rest is reading the 2 MB array.
+
+**Dropped: 3b.**  The minor collection's scan zeroed the entries it read,
+so that the next collection could skip the memset (first-fit, akhil,
+compare).  A check under `VERGC_CHECK_NURSERY` found a nonzero entry
+where the array should have been all zero (first-fit stw,
+`incremental_mark.native`, entry 260), so some path writes the forwarding
+array outside the ones traced, or the scan misses an entry.  It was not
+investigated further; 3b is reverted, the memset stays.
+
+**Follow-ups** (not changed now):
+- 3b and the unexplained nonzero entries above;
+- PR #66: `update_promoted_objects` scans the whole forwarding array
+  (about 110 us per minor collection on bdd) instead of the promoted
+  objects in the queue;
+- PR #66: `minor_heap_reset` zeroes the whole nursery at every
+  collection (about 52 us), which its spec requires;
+- the promoted words could come from the collection itself (the queue's
+  length and the copies' headers) instead of the bridge's scan of the
+  array, which needs the verified call to return them;
+- pages' start-up RSS (page records, about heap/8, §18.23).
+Together these nursery-sized costs are most of a minor collection's time
+in both modes (about 300 of bdd's 326 us).
+
+**Tests** (VERGC_CHECK_NURSERY=1) after fix 1, after 3a, and on the final
+state (fix 1 and 3a): `make test` and `make test-native` in pages mode, stw
+and incremental, under `VERGC_MINOR=pages` and `compare`, and the
+first-fit default: all pass.
+
+**Measurements** (final state, native, median of 3 interleaved runs, on
+AC power, load 1.9-2.5 at each start, every output equal to stock's):
+
+| Program | mode | wall s ff / pages | GC s ff / pages | minor pause mean us ff / pages | peak RSS MB ff / pages |
+|---|---|---|---|---|---|
+| bdd | stw | 5.66 / 5.40 (0.95) | 1.581 / 1.428 (0.90) | 333 / 301 | 28 / 32 |
+| minilight | stw | 1.79 / 1.57 (0.87) | 0.540 / 0.565 (1.05) | 332 / 346 | 13 / 15 |
+| bt16 | stw | 13.93 / 13.02 (0.93) | 12.151 / 11.333 (0.93) | 1216 / 1153 | 525 / 483 |
+| bdd | incremental | 5.40 / 5.80 (1.07) | 1.550 / 1.561 (1.01) | 326 / 327 | 28 / 32 |
+| minilight | incremental | 1.41 / 1.42 (1.01) | 0.511 / 0.501 (0.98) | 312 / 304 | 13 / 16 |
+| bt16 | incremental | 14.37 / 13.51 (0.94) | 12.583 / 11.807 (0.94) | 1163 / 1100 | 525 / 485 |
+
+Pages' GC time is now within 5% of first-fit's or below it.  These
+campaigns are noisy at this load: two configurations running the same
+GC code (pages with and without the barrier reciprocal) differed by up to
+15% in GC time, so single ratios within about 15% are not significant;
+the per-part timings above are the firmer evidence.  An earlier campaign
+on battery (lid closed, a sleep mid-run) is not used.
