@@ -350,24 +350,38 @@ let nursery_write_enabled (r: real_state) (h: cycle_history) (im: I.ideal_memory
     assert (nursery_write_step r n i v r')
 #pop-options
 
-let nursery_alloc_enabled (r: real_state) (tag: I.tag_t) (size: nat) (init: seq U64.t)
+let nursery_alloc_enabled (r: real_state) (tag: I.tag_t) (size: nat) (init: seq U64.t) (b: block_addr)
   : Lemma (requires size >= 1 /\ size <= GBase.max_young_wosize /\ U64.v tag <> 249 /\
                     Seq.length init == size /\ init_storable r tag init /\
-                    minor_can_alloc r.memory.nursery size /\ nursery_trusted r (Alloc InNursery tag size init))
-          (ensures exists (r': real_state). step r (Alloc InNursery tag size init) r')
+                    minor_can_alloc r.memory.nursery size /\
+                    alloc_returns r (Alloc InNursery tag size init b) /\
+                    nursery_trusted r (Alloc InNursery tag size init b))
+          (ensures exists (r': real_state). step r (Alloc InNursery tag size init b) r')
   = let r' = { r with memory = { r.memory with nursery = nursery_after_alloc r tag size init } } in
-    assert (nursery_alloc_step r tag size init r')
+    assert (nursery_alloc_step r tag size init r');
+    assert (step r (Alloc InNursery tag size init b) r')
+
+/// A direct major allocation at the address the allocator returns can be
+/// taken.
+let major_alloc_enabled (r: real_state) (tag: I.tag_t) (size: nat) (init: seq U64.t) (b: block_addr)
+  : Lemma (requires phase_shape r /\ size >= 1 /\ Seq.length init == size /\ tag <> infix_tag /\
+                    init_storable r tag init /\
+                    room_for r (Alloc InMajor tag size init b) /\
+                    alloc_returns r (Alloc InMajor tag size init b))
+          (ensures exists (r': real_state). step r (Alloc InMajor tag size init b) r')
+  = alloc_phase_major_alloc_step r tag size init;
+    let r' = alloc_then_init r tag size init in
+    assert (step r (Alloc InMajor tag size init b) r')
 
 #push-options "--z3rlimit 40"
 let program_step_enabled_given r h im ids e pe =
   match e, pe with
-  | Alloc site tag size init, I.Alloc _ _ f id ->
+  | Alloc site tag size init b, I.Alloc _ _ f id ->
       alloc_init_storable r h im ids tag size f id init;
       infix_tag_val ();
       (match site with
-       | InNursery -> nursery_alloc_enabled r tag size init
-       | InMajor ->
-           alloc_phase_major_alloc_step r tag size init)
+       | InNursery -> nursery_alloc_enabled r tag size init b
+       | InMajor -> major_alloc_enabled r tag size init b)
   | Write (Major x) i v, I.Write obj _ v' -> major_write_enabled r h im ids x i v obj v'
   | Write (Nursery n) i v, I.Write obj _ v' -> nursery_write_enabled r h im ids n i v obj v'
   | Read b i _, I.Read obj _ _ ->
@@ -379,7 +393,7 @@ let program_step_enabled_given r h im ids e pe =
 #push-options "--z3rlimit 40"
 let stores_in_kept_given r h im ids e pe =
   match e, pe with
-  | Alloc _ tag _ init, I.Alloc _ _ f _ ->
+  | Alloc _ tag _ init _, I.Alloc _ _ f _ ->
       (match f with
        | I.Scannable vs ->
            introduce forall (i: nat). i < Seq.length init ==> in_kept r h (Seq.index init i)

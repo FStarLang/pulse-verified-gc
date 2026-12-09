@@ -193,7 +193,7 @@ let represents (r: real_state) (h: cycle_history) (im: I.ideal_memory) (ids: blo
 /// shape (`GC.Gen.Run.Simulation.Enabled.word_layout_holds`).
 let translates (m: real_memory) (ids: block_id_map) (e: event) (pe: I.program_event) : prop =
   match e, pe with
-  | Alloc _ tag size init, I.Alloc tag' size' f _ ->
+  | Alloc _ tag size init _, I.Alloc tag' size' f _ ->
       tag == tag' /\ size == size' /\ fields_rep ids f init
   | Write b i v, I.Write obj i' v' ->
       ids b == Some obj /\ i == i' /\
@@ -244,7 +244,7 @@ let forwarded (r r': real_state) (fwd: Promote.forwarding_map) (ids: block_id_ma
 let update_block_ids (ids: block_id_map) (next: I.obj_id) (r: real_state) (e: event) (r': real_state)
   : block_id_map =
   match e with
-  | Alloc _ _ _ _ -> with_new_block r r' ids next
+  | Alloc _ _ _ _ _ -> with_new_block r r' ids next
   | Minor roots -> forwarded r r' (minor_result r roots).Promote.mc_fwd ids
   | _ -> restrict r'.memory ids
 

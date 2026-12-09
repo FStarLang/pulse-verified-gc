@@ -234,8 +234,8 @@ val reads_agree (#es: list event) (#r: real_state) (rn: run (initial_state ()) e
 /// object; in the major heap, a block the allocator finds.
 let room_for (r: real_state) (e: event) : prop =
   match e with
-  | Alloc InNursery _ size _ -> size <= GBase.max_young_wosize /\ minor_can_alloc r.memory.nursery size
-  | Alloc InMajor tag size _ -> (AC.alloc_phase r.memory.major r.free_list r.phase size tag).SA.obj_out <> 0UL
+  | Alloc InNursery _ size _ _ -> size <= GBase.max_young_wosize /\ minor_can_alloc r.memory.nursery size
+  | Alloc InMajor tag size _ _ -> (AC.alloc_phase r.memory.major r.free_list r.phase size tag).SA.obj_out <> 0UL
   | _ -> True
 
 /// **A well-formed program's event can always be carried out** (given room
@@ -243,7 +243,10 @@ let room_for (r: real_state) (e: event) : prop =
 /// write barrier's `modify_ok` (a non-free, non-closure block, a storable
 /// value, while marking one the marker will reach), the initialising
 /// writes' values, the nursery's -- follow from the program's
-/// well-formedness and the invariant.
+/// well-formedness and the invariant.  The event records what the runtime
+/// returns: a read the word its field holds (`read_returns`), an allocation
+/// the address the allocator returns
+/// (`GC.Gen.Run.Simulation.Enabled.alloc_returns`).
 ///
 /// **Trusted, for the nursery steps** (`GC.Gen.Run.Simulation.Enabled.nursery_trusted`):
 /// nursery allocation and nursery stores are modelled steps on the trusted
@@ -257,7 +260,8 @@ let room_for (r: real_state) (e: event) : prop =
 val program_step_enabled (r: real_state) (h: cycle_history) (im: I.ideal_memory) (ids: block_id_map)
     (e: event) (pe: I.program_event)
   : Lemma (requires sim_inv r h im ids /\ I.wf_event im pe /\ translates r.memory ids e pe /\ room_for r e /\
-                    read_returns r e /\ GC.Gen.Run.Simulation.Enabled.nursery_trusted r e)
+                    read_returns r e /\ GC.Gen.Run.Simulation.Enabled.alloc_returns r e /\
+                    GC.Gen.Run.Simulation.Enabled.nursery_trusted r e)
           (ensures exists (r': real_state). step r e r')
 
 /// ---------------------------------------------------------------------------

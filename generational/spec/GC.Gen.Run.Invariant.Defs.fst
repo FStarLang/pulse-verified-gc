@@ -108,7 +108,7 @@ let in_kept (r: real_state) (h: cycle_history) (v: U64.t) : prop =
 /// into is kept (the program writes only into objects it holds).
 let stores_in_kept (r: real_state) (h: cycle_history) (e: event) : prop =
   match e with
-  | Alloc _ tag _ init ->
+  | Alloc _ tag _ init _ ->
       I.tag_scannable tag ==> (forall (i: nat). i < Seq.length init ==> in_kept r h (Seq.index init i))
   | Write (Major x) _ v -> kept h x /\ (scannable r.memory.major x ==> in_kept r h v)
   | Write (Nursery o) _ v -> minor_tag r.memory.nursery o < 251 ==> in_kept r h v

@@ -3,8 +3,9 @@
 /// invariant
 /// ---------------------------------------------------------------------------
 ///
-/// From the relational step alone (`major_alloc_step`, properties (1)-(4)
-/// and the walk's end), not from the allocator: the new block `a` was free
+/// From the relational step alone (`major_alloc_at` the address the event
+/// records, properties (1)-(4) and the walk's end), not from the allocator:
+/// the new block `a` was free
 /// memory, so it was not an allocated block (`a_fresh`), and every other
 /// block keeps whether it is allocated, its header and its fields
 /// (`GC.Gen.Run.Invariant.Allocator.frame`).  The history adds `a` to the
@@ -652,7 +653,7 @@ let extra_after (r r': real_state) (tag: I.tag_t) (a: obj_addr) (init: seq U64.t
 #push-options "--z3rlimit 30"
 let init_after (r r': real_state) (h h': cycle_history) (tag: I.tag_t) (init: seq U64.t) (a: obj_addr)
   : Lemma (requires AL.frame r.memory.major r'.memory.major a /\ hist_ok h h' a /\
-                    init_storable r tag init /\ D.stores_in_kept r h (Alloc InMajor tag (Seq.length init) init) /\
+                    init_storable r tag init /\ D.stores_in_kept r h (Alloc InMajor tag (Seq.length init) init (Major a)) /\
                     free_def_ok (GI.phase_free r.phase) /\
                     well_formed_heap_with (GI.phase_free r.phase) r.memory.major /\
                     no_infix_block r.memory.major /\ no_infix_block r'.memory.major)
@@ -692,10 +693,10 @@ let new_after (r r': real_state) (tag: I.tag_t) (size: nat) (init: seq U64.t) (a
 #push-options "--z3rlimit 40"
 let keeps_with (r: real_state) (h: cycle_history) (tag: I.tag_t) (size: nat) (init: seq U64.t)
                (r': real_state) (a: obj_addr)
-  : Lemma (requires D.run_invariant r h /\ D.stores_in_kept r h (Alloc InMajor tag size init) /\
+  : Lemma (requires D.run_invariant r h /\ D.stores_in_kept r h (Alloc InMajor tag size init (Major a)) /\
                     mctx r tag size init r' a)
-          (ensures D.run_invariant r' (update_history h r (Alloc InMajor tag size init) r'))
-  = let h' = update_history h r (Alloc InMajor tag size init) r' in
+          (ensures D.run_invariant r' (update_history h r (Alloc InMajor tag size init (Major a)) r'))
+  = let h' = update_history h r (Alloc InMajor tag size init (Major a)) r' in
     let g = r.memory.major in
     let g' = r'.memory.major in
     let ph = r.phase in
@@ -731,20 +732,9 @@ let keeps_with (r: real_state) (h: cycle_history) (tag: I.tag_t) (size: nat) (in
 
 /// **A direct major allocation keeps the run invariant.**
 let major_alloc_keeps (r: real_state) (h: cycle_history) (tag: I.tag_t) (size: nat) (init: seq U64.t)
-                      (r': real_state)
-  : Lemma (requires D.run_invariant r h /\ D.stores_in_kept r h (Alloc InMajor tag size init) /\
-                    step r (Alloc InMajor tag size init) r')
-          (ensures D.run_invariant r' (update_history h r (Alloc InMajor tag size init) r'))
-  = assert (major_alloc_step r tag size init r');
-    eliminate exists (a: obj_addr).
-      was_free r.memory.major r'.memory.major a /\
-      is_allocated r'.memory (Major a) /\
-      tag_of_object a r'.memory.major == tag /\ U64.v (wosize_of_object a r'.memory.major) == size /\
-      color_of_object a r'.memory.major == Ph.allocation_color r.phase (hd_address a) /\
-      (forall (i: nat). i < size ==> block_field r'.memory (Major a) i == Seq.index init i) /\
-      (forall (x: obj_addr). x <> a ==>
-         (is_allocated r.memory (Major x) <==> is_allocated r'.memory (Major x)) /\
-         (is_allocated r.memory (Major x) ==> same_block r.memory.major r'.memory.major x)) /\
-      r'.ref_table == (if I.tag_scannable tag then Seq.append r.ref_table (young_slots a init)
-                       else r.ref_table)
-    with keeps_with r h tag size init r' a
+                      (b: block_addr) (r': real_state)
+  : Lemma (requires D.run_invariant r h /\ D.stores_in_kept r h (Alloc InMajor tag size init b) /\
+                    step r (Alloc InMajor tag size init b) r')
+          (ensures D.run_invariant r' (update_history h r (Alloc InMajor tag size init b) r'))
+  = match b with
+    | Major a -> keeps_with r h tag size init r' a

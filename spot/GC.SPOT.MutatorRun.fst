@@ -97,7 +97,11 @@ let init1 : seq U64.t = Seq.create 1 one
 
 let r0_ (_: unit) : GTot real_state = initial_state ()
 
-let alloc_e : event = Alloc InNursery 0UL 1 init1
+/// The allocation of one field holding `one` that returned the nursery
+/// object at `o`: the first returns 8, the second 24.
+let alloc_at (o: U64.t) : event = Alloc InNursery 0UL 1 init1 (Nursery o)
+let alloc_e1 : event = alloc_at 8UL
+let alloc_e2 : event = alloc_at 24UL
 
 /// The state after a nursery allocation of one field holding `one`.
 let after_alloc (r: real_state) : GTot real_state =
@@ -479,7 +483,7 @@ let alloc1_owed () : Lemma
     introduce forall (j: nat). j < Seq.length init1 ==> nursery_storable (r0_ ()) (Seq.index init1 j)
     with introduce _ ==> _ with lt1 j
 
-let step1 () : Lemma (step (r0_ ()) alloc_e (r1_ ())) =
+let step1 () : Lemma (step (r0_ ()) alloc_e1 (r1_ ())) =
   room ();
   init1_facts ();
   frame1 ();
@@ -546,7 +550,7 @@ let alloc2_addr () : Lemma ((minor_alloc_spec (r1_ ()).memory.nursery 1 0).obj_a
   assert (U64.v (minor_alloc_spec ms1 1 0).obj_addr == 24)
 #pop-options
 
-let step2 () : Lemma (step (r1_ ()) alloc_e (r2_ ())) =
+let step2 () : Lemma (step (r1_ ()) alloc_e2 (r2_ ())) =
   room ();
   init1_facts ();
   frame2 ();
@@ -599,16 +603,16 @@ let step4 () : Lemma (step (r3_ ()) read_e (r3_ ())) =
 /// The run
 /// ---------------------------------------------------------------------------
 
-let rn1_ (_: unit) : GTot (run (r0_ ()) ([] @ [alloc_e]) (r1_ ())) =
-  step1 (); Step (Done (r0_ ())) alloc_e (r1_ ()) ()
+let rn1_ (_: unit) : GTot (run (r0_ ()) ([] @ [alloc_e1]) (r1_ ())) =
+  step1 (); Step (Done (r0_ ())) alloc_e1 (r1_ ()) ()
 
-let rn2_ (_: unit) : GTot (run (r0_ ()) (([] @ [alloc_e]) @ [alloc_e]) (r2_ ())) =
-  step2 (); Step (rn1_ ()) alloc_e (r2_ ()) ()
+let rn2_ (_: unit) : GTot (run (r0_ ()) (([] @ [alloc_e1]) @ [alloc_e2]) (r2_ ())) =
+  step2 (); Step (rn1_ ()) alloc_e2 (r2_ ()) ()
 
-let rn3 (_: unit) : GTot (run (r0_ ()) ((([] @ [alloc_e]) @ [alloc_e]) @ [write_e]) (r3_ ())) =
+let rn3 (_: unit) : GTot (run (r0_ ()) ((([] @ [alloc_e1]) @ [alloc_e2]) @ [write_e]) (r3_ ())) =
   step3 (); Step (rn2_ ()) write_e (r3_ ()) ()
 
-let rn4 (_: unit) : GTot (run (r0_ ()) (((([] @ [alloc_e]) @ [alloc_e]) @ [write_e]) @ [read_e]) (r3_ ())) =
+let rn4 (_: unit) : GTot (run (r0_ ()) (((([] @ [alloc_e1]) @ [alloc_e2]) @ [write_e]) @ [read_e]) (r3_ ())) =
   step4 (); Step (rn3 ()) read_e (r3_ ()) ()
 
 /// ---------------------------------------------------------------------------
@@ -652,7 +656,7 @@ let ids2_facts (b: block_addr)
   = ms1_facts ();
     ms2_facts ();
     ids1_facts b;
-    assert (ids_of_run (rn2_ ()) b == update_block_ids (ids_of_run (rn1_ ())) 1 (r1_ ()) alloc_e (r2_ ()) b);
+    assert (ids_of_run (rn2_ ()) b == update_block_ids (ids_of_run (rn1_ ())) 1 (r1_ ()) alloc_e2 (r2_ ()) b);
     match b with
     | Major x -> no_major x (r1_ ()); no_major x (r2_ ())
     | Nursery _ -> ()
@@ -674,7 +678,8 @@ let ids3_facts (_: unit) (b: block_addr)
 let w_outside () : Lemma (outside_heaps w) =
   assert (GBase.to_minor_offset w == w)
 
-let alloc_translates (m: real_memory) (ids: block_id_map) (id: I.obj_id) : Lemma (translates m ids alloc_e (p_alloc id)) =
+let alloc_translates (m: real_memory) (ids: block_id_map) (id: I.obj_id) (o: U64.t)
+  : Lemma (translates m ids (alloc_at o) (p_alloc id)) =
   assert (GBase.to_minor_offset one == one)
 
 #push-options "--z3rlimit 40"
@@ -690,12 +695,12 @@ let read_translates (_: unit) : Lemma (translates (r3_ ()).memory (ids_of_run (r
 
 #push-options "--z3rlimit 40"
 let executes_1 () : Lemma (executes (rn1_ ()) ps1) =
-  alloc_translates (r0_ ()).memory (ids_of_run (Done (r0_ ()))) 0;
+  alloc_translates (r0_ ()).memory (ids_of_run (Done (r0_ ()))) 0 8UL;
   assert_norm (ps1 == [] @ [p_alloc 0])
 
 let executes_2 () : Lemma (executes (rn2_ ()) ps2) =
   executes_1 ();
-  alloc_translates (r1_ ()).memory (ids_of_run (rn1_ ())) 1;
+  alloc_translates (r1_ ()).memory (ids_of_run (rn1_ ())) 1 24UL;
   assert_norm (ps2 == ps1 @ [p_alloc 1])
 
 let executes_3 (_: unit) : Lemma (executes (rn3 ()) ps3) =

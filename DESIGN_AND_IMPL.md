@@ -1933,7 +1933,11 @@ execution with its results: an `Alloc` records the id the new object gets,
 a `Read obj i c` the content `c` it returns, and a well-formed program
 records the ideal memory's (`wf_event`: the next id; what the field holds).
 The real `Read b i w` likewise records the word `w` it returns, which its
-step requires to be the word in field `i` of block `b`.  `translates` relates
+step requires to be the word in field `i` of block `b`; the real
+`Alloc site tag size init a` records the block `a` it returns, where its
+step places the new object (in the major heap, properties (1)-(4) of
+`major_alloc_at` at `a`: any address meeting them may be recorded, and
+`alloc_phase_major_alloc_step` shows the allocator's does).  `translates` relates
 the events without their results, so that the results agree is proved, not
 assumed.  `GC.Gen.Run.Observation` states what that means for the program
 as an equality of traces:

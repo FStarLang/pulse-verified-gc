@@ -12,10 +12,10 @@ let initial_run_invariant _ = GC.Gen.Run.Invariant.Initial.initial_run_invariant
 
 /// A nursery allocation: `GC.Gen.Run.Invariant.Write`; a major one:
 /// `GC.Gen.Run.Invariant.MajorAlloc`.
-let alloc_keeps_run_invariant r h site tag size init r' =
+let alloc_keeps_run_invariant r h site tag size init b r' =
   match site with
-  | InNursery -> GC.Gen.Run.Invariant.Write.nursery_alloc_keeps r h tag size init r'
-  | InMajor -> GC.Gen.Run.Invariant.MajorAlloc.major_alloc_keeps r h tag size init r'
+  | InNursery -> GC.Gen.Run.Invariant.Write.nursery_alloc_keeps r h tag size init b r'
+  | InMajor -> GC.Gen.Run.Invariant.MajorAlloc.major_alloc_keeps r h tag size init b r'
 
 /// A write (the barrier, a raw no-scan store, a nursery store):
 /// `GC.Gen.Run.Invariant.Write`.
@@ -36,7 +36,7 @@ let slice_keeps_run_invariant r h budget r' =
 
 let step_keeps_run_invariant r h e r' =
   match e with
-  | Alloc site tag size init -> alloc_keeps_run_invariant r h site tag size init r'
+  | Alloc site tag size init b -> alloc_keeps_run_invariant r h site tag size init b r'
   | Write b i v -> write_keeps_run_invariant r h b i v r'
   | Read _ _ _ | SetRoots _ -> ()
   | Minor roots -> minor_keeps_run_invariant r h roots r'

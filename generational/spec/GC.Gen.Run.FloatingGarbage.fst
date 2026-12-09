@@ -276,7 +276,7 @@ let update_image (ids: block_id_map) (next: I.obj_id) (r: real_state) (e: event)
   = introduce forall (b: block_addr). update_block_ids ids next r e r' b =!= Some id
     with begin
       match e with
-      | Alloc _ _ _ _ -> ()
+      | Alloc _ _ _ _ _ -> ()
       | Minor roots ->
           (match b with
            | Nursery _ -> ()

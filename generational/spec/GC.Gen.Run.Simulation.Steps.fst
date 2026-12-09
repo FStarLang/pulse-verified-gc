@@ -67,44 +67,33 @@ let was_free_not_allocated (r r': real_state) (a: obj_addr)
     end
 
 #push-options "--z3rlimit 80"
-/// A direct major allocation meets `alloc_frame`.
-let major_alloc_frame (r: real_state) (tag: I.tag_t) (size: nat) (init: seq U64.t) (r': real_state)
-  : Lemma (requires step r (Alloc InMajor tag size init) r')
-          (ensures exists (a: obj_addr). alloc_frame r r' (Major a) tag size init)
-  = eliminate exists (a: obj_addr).
-      was_free r.memory.major r'.memory.major a /\
-      is_allocated r'.memory (Major a) /\
-      tag_of_object a r'.memory.major == tag /\ U64.v (wosize_of_object a r'.memory.major) == size /\
-      color_of_object a r'.memory.major == GC.Spec.Phase.allocation_color r.phase (hd_address a) /\
-      (forall (i: nat). i < size ==> block_field r'.memory (Major a) i == Seq.index init i) /\
-      (forall (x: obj_addr). x <> a ==>
-         (is_allocated r.memory (Major x) <==> is_allocated r'.memory (Major x)) /\
-         (is_allocated r.memory (Major x) ==> same_block r.memory.major r'.memory.major x)) /\
-      r'.ref_table == (if I.tag_scannable tag then Seq.append r.ref_table (young_slots a init)
-                       else r.ref_table)
-    with begin
-      was_free_not_allocated r r' a;
-      let g = r.memory.major in
-      let g' = r'.memory.major in
-      let aux (x: obj_addr)
-        : Lemma (is_allocated r.memory (Major x) ==>
-                 U64.v (tag_of_object x g') == U64.v (tag_of_object x g) /\
-                 U64.v (wosize_of_object x g') == U64.v (wosize_of_object x g))
-        = if x = a then ()
-          else begin
-            tag_of_object_spec x g; tag_of_object_spec x g';
-            wosize_of_object_spec x g; wosize_of_object_spec x g'
-          end in
-      FStar.Classical.forall_intro aux;
-      assert (alloc_frame r r' (Major a) tag size init)
-    end
+/// A direct major allocation meets `alloc_frame`, at the address it
+/// returned.
+let major_alloc_frame (r: real_state) (tag: I.tag_t) (size: nat) (init: seq U64.t) (a: obj_addr) (r': real_state)
+  : Lemma (requires step r (Alloc InMajor tag size init (Major a)) r')
+          (ensures alloc_frame r r' (Major a) tag size init)
+  = was_free_not_allocated r r' a;
+    let g = r.memory.major in
+    let g' = r'.memory.major in
+    let aux (x: obj_addr)
+      : Lemma (is_allocated r.memory (Major x) ==>
+               U64.v (tag_of_object x g') == U64.v (tag_of_object x g) /\
+               U64.v (wosize_of_object x g') == U64.v (wosize_of_object x g))
+      = if x = a then ()
+        else begin
+          tag_of_object_spec x g; tag_of_object_spec x g';
+          wosize_of_object_spec x g; wosize_of_object_spec x g'
+        end in
+    FStar.Classical.forall_intro aux;
+    assert (alloc_frame r r' (Major a) tag size init)
 #pop-options
 
 #push-options "--z3rlimit 80"
-/// A nursery allocation meets `alloc_frame` (the step relation's frame).
-let nursery_alloc_frame_of (r: real_state) (tag: I.tag_t) (size: nat) (init: seq U64.t) (r': real_state)
-  : Lemma (requires step r (Alloc InNursery tag size init) r')
-          (ensures exists (a: U64.t). alloc_frame r r' (Nursery a) tag size init)
+/// A nursery allocation meets `alloc_frame` (the step relation's frame), at
+/// the address it returned.
+let nursery_alloc_frame_of (r: real_state) (tag: I.tag_t) (size: nat) (init: seq U64.t) (b: block_addr) (r': real_state)
+  : Lemma (requires step r (Alloc InNursery tag size init b) r')
+          (ensures alloc_frame r r' b tag size init)
   = let res = minor_alloc_spec r.memory.nursery size (U64.v tag) in
     let a = res.obj_addr in
     assert (alloc_frame r r' (Nursery a) tag size init)
@@ -135,22 +124,22 @@ let write_keeps (r: real_state) (h: cycle_history) (im: I.ideal_memory) (ids: bl
 
 #push-options "--z3rlimit 60"
 let alloc_keeps_at (r: real_state) (h: cycle_history) (im: I.ideal_memory) (ids: block_id_map)
-    (site: alloc_site) (tag: I.tag_t) (size: nat) (init: seq U64.t) (f: I.ideal_fields) (r': real_state)
-    (nb: block_addr)
+    (site: alloc_site) (tag: I.tag_t) (size: nat) (init: seq U64.t) (b: block_addr) (f: I.ideal_fields)
+    (r': real_state)
   : Lemma (requires sim_inv_parts r h im ids /\ I.wf_event im (I.Alloc tag size f (Seq.length im.I.objects)) /\
-                    translates r.memory ids (Alloc site tag size init) (I.Alloc tag size f (Seq.length im.I.objects)) /\
-                    step r (Alloc site tag size init) r' /\ alloc_frame r r' nb tag size init)
-          (ensures (let e = Alloc site tag size init in
+                    translates r.memory ids (Alloc site tag size init b) (I.Alloc tag size f (Seq.length im.I.objects)) /\
+                    step r (Alloc site tag size init b) r' /\ alloc_frame r r' b tag size init)
+          (ensures (let e = Alloc site tag size init b in
                     sim_inv_parts r' (update_history h r e r') (I.ideal_step im (I.Alloc tag size f (Seq.length im.I.objects)))
                       (update_block_ids ids (Seq.length im.I.objects) r e r')))
-  = let e = Alloc site tag size init in
+  = let e = Alloc site tag size init b in
     let pe = I.Alloc tag size f (Seq.length im.I.objects) in
     stores_in_kept_given r h im ids e pe;
-    alloc_keeps_run_invariant r h site tag size init r';
+    alloc_keeps_run_invariant r h site tag size init b r';
     I.ideal_step_wf im pe;
     let h' = update_history h r e r' in
-    assert (history_grows h h' nb);
-    alloc_represents r r' h h' im ids nb tag size f init
+    assert (history_grows h h' b);
+    alloc_represents r r' h h' im ids b tag size f init
 #pop-options
 
 /// **`GC.Gen.Run.Simulation.alloc_keeps_sim_inv`.**
@@ -161,11 +150,9 @@ let alloc_keeps (r: real_state) (h: cycle_history) (im: I.ideal_memory) (ids: bl
           (ensures sim_inv_parts r' (update_history h r e r') (I.ideal_step im pe)
                      (update_block_ids ids (Seq.length im.I.objects) r e r'))
   = match e, pe with
-    | Alloc InMajor tag size init, I.Alloc _ _ f _ ->
-        major_alloc_frame r tag size init r';
-        eliminate exists (a: obj_addr). alloc_frame r r' (Major a) tag size init
-        with alloc_keeps_at r h im ids InMajor tag size init f r' (Major a)
-    | Alloc InNursery tag size init, I.Alloc _ _ f _ ->
-        nursery_alloc_frame_of r tag size init r';
-        eliminate exists (a: U64.t). alloc_frame r r' (Nursery a) tag size init
-        with alloc_keeps_at r h im ids InNursery tag size init f r' (Nursery a)
+    | Alloc InMajor tag size init (Major a), I.Alloc _ _ f _ ->
+        major_alloc_frame r tag size init a r';
+        alloc_keeps_at r h im ids InMajor tag size init (Major a) f r'
+    | Alloc InNursery tag size init b, I.Alloc _ _ f _ ->
+        nursery_alloc_frame_of r tag size init b r';
+        alloc_keeps_at r h im ids InNursery tag size init b f r'

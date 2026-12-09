@@ -60,7 +60,7 @@ let nursery_after_store (r: real_state) (o: U64.t) (i: nat) (v: U64.t) : minor_s
 /// `docs/minor-infix-support-plan.md` lifted that restriction.)
 let nursery_trusted (r: real_state) (e: event) : prop =
   match e with
-  | Alloc InNursery tag size init ->
+  | Alloc InNursery tag size init _ ->
       (size > 0 /\ size <= GBase.max_young_wosize /\ U64.v tag <> 249 ==>
          nursery_alloc_frame r.memory.nursery (nursery_after_alloc r tag size init)
            (minor_alloc_spec r.memory.nursery size (U64.v tag)).obj_addr (U64.v tag) init)
@@ -78,8 +78,24 @@ let kept_not_pending (r: real_state) (h: cycle_history) : prop =
 /// `GC.Gen.Run.Simulation.room_for`, verbatim.
 let room_for (r: real_state) (e: event) : prop =
   match e with
-  | Alloc InNursery _ size _ -> size <= GBase.max_young_wosize /\ minor_can_alloc r.memory.nursery size
-  | Alloc InMajor tag size _ -> (AC.alloc_phase r.memory.major r.free_list r.phase size tag).SA.obj_out <> 0UL
+  | Alloc InNursery _ size _ _ -> size <= GBase.max_young_wosize /\ minor_can_alloc r.memory.nursery size
+  | Alloc InMajor tag size _ _ -> (AC.alloc_phase r.memory.major r.free_list r.phase size tag).SA.obj_out <> 0UL
+  | _ -> True
+
+/// **The allocation `e`, if it is one, records the address the allocator
+/// returns**: in the nursery, the bump allocator's (`minor_alloc_spec`); in
+/// the major heap, `AC.alloc_phase`'s.  (`step` asks it of a nursery
+/// allocation; a statement that a step can be taken asks it of the event,
+/// as `read_returns` of a read.)
+let alloc_returns (r: real_state) (e: event) : prop =
+  match e with
+  | Alloc InNursery tag size _ a ->
+      (size > 0 /\ size <= GBase.max_young_wosize /\ U64.v tag <> 249 ==>
+         a == Nursery (minor_alloc_spec r.memory.nursery size (U64.v tag)).obj_addr)
+  | Alloc InMajor tag size _ a ->
+      (match a with
+       | Major x -> x == (AC.alloc_phase r.memory.major r.free_list r.phase size tag).SA.obj_out
+       | Nursery _ -> False)
   | _ -> True
 
 /// Mid-sweep, no kept block is pending free: the invariant's sweeping
@@ -121,11 +137,12 @@ val usable_storable (r: real_state) (h: cycle_history) (im: I.ideal_memory) (ids
           (ensures storable_value r w /\ in_kept r h w)
 
 /// **`GC.Gen.Run.Simulation.program_step_enabled`, given what the
-/// nursery steps trust (`nursery_trusted`).**
+/// nursery steps trust (`nursery_trusted`).**  An allocation records the
+/// address the allocator returns (`alloc_returns`).
 val program_step_enabled_given (r: real_state) (h: cycle_history) (im: I.ideal_memory) (ids: block_id_map)
     (e: event) (pe: I.program_event)
   : Lemma (requires sim_inv_parts r h im ids /\ I.wf_event im pe /\ translates r.memory ids e pe /\ room_for r e /\
-                    read_returns r e /\ nursery_trusted r e)
+                    read_returns r e /\ alloc_returns r e /\ nursery_trusted r e)
           (ensures exists (r': real_state). step r e r')
 
 /// **What a well-formed program's step stores points at kept blocks**

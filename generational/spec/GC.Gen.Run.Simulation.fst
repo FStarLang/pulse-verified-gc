@@ -33,7 +33,7 @@ let slice_keeps_sim_inv r h im ids budget r' =
 
 let program_step_keeps_sim_inv r h im ids e pe r' =
   match e with
-  | Alloc _ _ _ _ -> alloc_keeps_sim_inv r h im ids e pe r'
+  | Alloc _ _ _ _ _ -> alloc_keeps_sim_inv r h im ids e pe r'
   | Write _ _ _ -> write_keeps_sim_inv r h im ids e pe r'
   | Read _ _ _ | SetRoots _ -> read_roots_keep_sim_inv r h im ids e pe r'
   | _ -> ()
