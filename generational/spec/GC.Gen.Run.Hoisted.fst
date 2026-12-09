@@ -186,7 +186,7 @@ let rec acc_along (#es: list event) (#r: real_state) (rn: run (initial_state ())
           sim_ok_run rn' ps;
           executes_alloc_count rn' ps;
           executes_length rn' ps;
-          account_snoc empty_acc (kinds es') ps (kind_of e) (I.Read 0 0);
+          account_snoc empty_acc (kinds es') ps (kind_of e) (I.Read 0 0 (I.FRaw 0UL));
           kind_step_rt_ok (account empty_acc (kinds es') ps) (kind_of e) None;
           collector_case r1 r2 (history_of_run rn') (I.ideal_run ps) (ids_of_run rn')
                          (account empty_acc (kinds es') ps) e

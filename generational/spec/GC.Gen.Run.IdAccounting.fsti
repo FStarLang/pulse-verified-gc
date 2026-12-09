@@ -117,7 +117,7 @@ let program_step (a: acc) (site: alloc_site) (pe: I.program_event) : acc =
   let n = Seq.length a.mem.I.objects in
   let mem' = I.ideal_step a.mem pe in
   match pe with
-  | I.Alloc _ _ init ->
+  | I.Alloc _ _ init _ ->
       (match site with
        | InNursery -> { a with mem = mem'; nurs = (fun id -> a.nurs id \/ id == n) }
        | InMajor -> { a with mem = mem'; kept = (fun id -> a.kept id \/ id == n);

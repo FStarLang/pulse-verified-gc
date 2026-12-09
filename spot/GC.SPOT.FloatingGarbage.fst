@@ -51,13 +51,14 @@ module FG = GC.Gen.Run.FloatingGarbage
 let word1 : I.value = I.Word 1UL
 let ptr1 : I.value = I.Ptr { I.head = 1; I.infix_offset = 0 }
 
-let p_alloc : I.program_event = I.Alloc 0UL 1 (I.Scannable (Seq.create 1 word1))
+/// An allocation of one field holding the int 0, which gets the id `id`.
+let p_alloc (id: I.obj_id) : I.program_event = I.Alloc 0UL 1 (I.Scannable (Seq.create 1 word1)) id
 let p_drop : I.program_event = I.SetRoots (Seq.create 1 ptr1)
 
-let ps : list I.program_event = [p_alloc; p_alloc; p_drop]
+let ps : list I.program_event = [p_alloc 0; p_alloc 1; p_drop]
 
-let m1 : I.ideal_memory = I.ideal_step I.empty_ideal p_alloc
-let m2 : I.ideal_memory = I.ideal_step m1 p_alloc
+let m1 : I.ideal_memory = I.ideal_step I.empty_ideal (p_alloc 0)
+let m2 : I.ideal_memory = I.ideal_step m1 (p_alloc 1)
 let m3 : I.ideal_memory = I.ideal_step m2 p_drop
 
 #push-options "--fuel 4 --ifuel 1"
@@ -101,7 +102,7 @@ let rec only_one (n: nat) (x: I.obj_id)
     end
 #pop-options
 
-let wf_alloc (m: I.ideal_memory) : Lemma (I.wf_event m p_alloc) =
+let wf_alloc (m: I.ideal_memory) : Lemma (I.wf_event m (p_alloc (Seq.length m.I.objects))) =
   O.infix_tag_val ();
   O.no_scan_tag_val ();
   assert_norm (1 < pow2 54);
@@ -116,6 +117,7 @@ let garbage_after () : Lemma (I.wf_program ps /\
   = run_ps ();
     m2_facts (); m3_facts ();
     wf_alloc I.empty_ideal;
+    assert (Seq.length m1.I.objects == 1);
     wf_alloc m1;
     assert (I.root_names m2 1);
     reach_root m2 1;
@@ -155,9 +157,9 @@ let cycle_is_start () : Lemma (account empty_acc ks_cycle ps == start_acc (accou
     assert_norm (n_program ks_float == List.Tot.length ps);
     n_program_snoc ks_float KStart;
     n_program_snoc (ks_float @ [KStart]) (KSlice unbounded_budget);
-    account_snoc empty_acc ks_float ps KStart p_alloc;
-    account_snoc empty_acc (ks_float @ [KStart]) ps (KSlice unbounded_budget) p_alloc;
-    account_snoc empty_acc ((ks_float @ [KStart]) @ [KSlice unbounded_budget]) ps (KSlice unbounded_budget) p_alloc
+    account_snoc empty_acc ks_float ps KStart (p_alloc 0);
+    account_snoc empty_acc (ks_float @ [KStart]) ps (KSlice unbounded_budget) (p_alloc 0);
+    account_snoc empty_acc ((ks_float @ [KStart]) @ [KSlice unbounded_budget]) ps (KSlice unbounded_budget) (p_alloc 0)
 #pop-options
 
 /// **After a cycle, object 0 is gone** and object 1 stays.

@@ -4,12 +4,14 @@
 ///
 /// Observational equivalence, stated as an equality of traces.
 ///
-///   * **The ideal trace** (`ideal_obs ps`): the field contents the reads of
-///     the program `ps` return, in order, each read on the ideal memory
-///     (`GC.Model.Ideal`) just before it.
-///   * **The real trace** (`real_obs rn`): for each `Read b i` of the real
-///     run `rn`, the word field `i` of the block `b` holds just before it,
-///     **abstracted through the map from blocks to objects at that point**
+///   * **The program's trace** (`results ps`): the field contents the reads
+///     of the program `ps` record, in order.  A program records what each
+///     read returns (`GC.Model.Ideal.Read obj i c`), and a well-formed one
+///     records what the ideal memory holds there (`wf_event`).
+///   * **The real trace** (`real_obs rn`): for each `Read b i w` of the real
+///     run `rn`, the word `w` it returns (the word field `i` of the block `b`
+///     holds, by the step), **abstracted through the map from blocks to
+///     objects at that point**
 ///     (`ids_of_run`, `abs_content`): in a scannable block, a word that points
 ///     `k` words into an allocated block with id `id` is `Ptr { id; k }`, any
 ///     other word is `Word` itself; in a no-scan block the word is raw
@@ -23,8 +25,9 @@
 /// **The theorem** (`observational_equivalence`): for a well-formed program
 /// and any run of the real runtime that carries it out -- any schedule of
 /// minor collections, cycle starts and slices, stop-the-world or
-/// incremental, any allocation sites -- the real trace *is* the ideal trace.
-/// The collector's events add nothing to either trace, and each read agrees
+/// incremental, any allocation sites -- the real trace *is* the program's:
+/// every read returns what the program records it returns.  The collector's
+/// events add nothing to the real trace, and each read agrees
 /// (`GC.Gen.Run.Simulation.reads_agree_state`).  So any two runs that carry
 /// out the same program observe the same values (`same_program_same_obs`).
 ///
@@ -50,29 +53,21 @@ module I = GC.Model.Ideal
 module ID = FStar.IndefiniteDescription
 
 /// ---------------------------------------------------------------------------
-/// The ideal trace
+/// The program's trace
 /// ---------------------------------------------------------------------------
 
-/// What the event `e` lets the program observe in the memory `m`: for a
-/// read, the field it reads (nothing for an ill-formed read); nothing for
-/// any other event.
-let ideal_observe (m: I.ideal_memory) (e: I.program_event) : list I.field_content =
+/// What the event `e` records it observes: for a read, the content it
+/// returns; nothing for any other event.
+let recorded (e: I.program_event) : list I.field_content =
   match e with
-  | I.Read obj i ->
-      if I.valid_id m obj && i < (Seq.index m.I.objects obj).I.size
-      then [I.field_at (Seq.index m.I.objects obj) i]
-      else []
+  | I.Read _ _ c -> [c]
   | _ -> []
 
-/// The observations of the events `ps` from the memory `m`.
-let rec ideal_obs_from (m: I.ideal_memory) (ps: list I.program_event)
-  : Tot (list I.field_content) (decreases ps) =
+/// **The program's trace**: what the reads of `ps` record, in order.
+let rec results (ps: list I.program_event) : list I.field_content =
   match ps with
   | [] -> []
-  | e :: rest -> ideal_observe m e @ ideal_obs_from (I.ideal_step m e) rest
-
-/// **The ideal trace** of the program `ps`.
-let ideal_obs (ps: list I.program_event) : list I.field_content = ideal_obs_from I.empty_ideal ps
+  | e :: rest -> recorded e @ results rest
 
 /// ---------------------------------------------------------------------------
 /// The real trace
@@ -100,7 +95,7 @@ let abs_content (m: real_memory) (ids: block_id_map) (b: block_addr) (w: U64.t) 
 /// What the real event `e` lets the program observe in `m`, through `ids`.
 let real_observe (m: real_memory) (ids: block_id_map) (e: event) : GTot (list I.field_content) =
   match e with
-  | Read b i -> [abs_content m ids b (block_field m b i)]
+  | Read b _ w -> [abs_content m ids b w]
   | _ -> []
 
 /// **The real trace** of the run `rn`: each read, observed through the map
@@ -141,18 +136,29 @@ val abs_content_rep (r: real_state) (h: cycle_history) (im: I.ideal_memory) (ids
 /// Observational equivalence
 /// ---------------------------------------------------------------------------
 
-/// The ideal trace grows at the end with the program.
-val ideal_obs_snoc (ps: list I.program_event) (e: I.program_event)
-  : Lemma (ideal_obs (ps @ [e]) == ideal_obs ps @ ideal_observe (I.ideal_run ps) e)
+/// The program's trace grows at the end with the program.
+val results_snoc (ps: list I.program_event) (e: I.program_event)
+  : Lemma (results (ps @ [e]) == results ps @ recorded e)
+
+/// **Each read returns what the program records.**  A real read that
+/// carries out a well-formed read of the program, from a state the
+/// simulation relates to the program's memory, returns a word that reads
+/// back, through the map, as the content the program records.
+val read_returns_recorded (r: real_state) (h: cycle_history) (im: I.ideal_memory) (ids: block_id_map)
+                          (e: event) (pe: I.program_event)
+  : Lemma (requires sim_inv r h im ids /\ I.wf_event im pe /\ translates r.memory ids e pe /\
+                    read_returns r e)
+          (ensures real_observe r.memory ids e == recorded pe)
 
 /// **Observational equivalence.**  For a well-formed program `ps` and any
 /// run `rn` of the real runtime that carries it out, the reads of the run,
 /// abstracted through the map from blocks to objects, return exactly what
-/// the program's reads return with no collector.
+/// the program records its reads return -- what they return with no
+/// collector.
 val observational_equivalence (#es: list event) (#r: real_state) (rn: run (initial_state ()) es r)
                               (ps: list I.program_event)
   : Lemma (requires I.wf_program ps /\ executes rn ps)
-          (ensures real_obs rn == ideal_obs ps)
+          (ensures real_obs rn == results ps)
           (decreases rn)
 
 /// **The schedule is invisible**: two runs that carry out the same

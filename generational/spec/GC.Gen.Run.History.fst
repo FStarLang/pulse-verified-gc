@@ -76,7 +76,7 @@ let update_history (h: cycle_history) (r: real_state) (e: event) (r': real_state
   match e with
   | StartCycle roots ->
       { start_memory = r.memory; start_roots = roots; allocated_during_cycle = SPC.nothing_new }
-  | Alloc _ _ _ _
+  | Alloc _ _ _ _ _
   | Minor _ ->
       { h with allocated_during_cycle = (fun x -> h.allocated_during_cycle x \/ made r r' x) }
   | _ -> h

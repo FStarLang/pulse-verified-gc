@@ -1928,21 +1928,33 @@ its size, tag and field.
 `GC.Gen.Run.Simulation` relates a real run (`GC.Gen.Run.Step`: the program's
 events and the collector's, in any interleaving) to the program's ideal run
 (`GC.Model.Ideal`: no collector, unlimited memory) through a map from blocks
-to object ids (`GC.Model.Represents`).  `GC.Gen.Run.Observation` states what
-that means for the program as an equality of traces:
+to object ids (`GC.Model.Represents`).  A program is a trace of one
+execution with its results: an `Alloc` records the id the new object gets,
+a `Read obj i c` the content `c` it returns, and a well-formed program
+records the ideal memory's (`wf_event`: the next id; what the field holds).
+The real `Read b i w` likewise records the word `w` it returns, which its
+step requires to be the word in field `i` of block `b`; the real
+`Alloc site tag size init a` records the block `a` it returns, where its
+step places the new object (in the major heap, properties (1)-(4) of
+`major_alloc_at` at `a`: any address meeting them may be recorded, and
+`alloc_phase_major_alloc_step` shows the allocator's does).  `translates` relates
+the events without their results, so that the results agree is proved, not
+assumed.  `GC.Gen.Run.Observation` states what that means for the program
+as an equality of traces:
 
-- the **ideal trace** `ideal_obs ps`: the field contents the program's reads
-  return, each on the ideal memory just before the read;
-- the **real trace** `real_obs rn`: for each `Read b i` of the run, the word
-  in field `i` of block `b`, read back through the map at that point
-  (`abs_content`).  In a scannable block, a word that points `k` words into a
+- the **program's trace** `results ps`: the contents the program's reads
+  record, in order;
+- the **real trace** `real_obs rn`: for each `Read b i w` of the run, the
+  word `w`, read back through the map at that point (`abs_content`).  In a scannable block, a word that points `k` words into a
   block with id `id` becomes `Ptr { id; k }` and any other word stays a
   `Word`; in a no-scan block the word stays raw.
 
 `observational_equivalence`: for a well-formed program and any run that
-carries it out (`executes`), `real_obs rn == ideal_obs ps`.  The proof goes by
-induction over the run.  Collector events add nothing to either trace, and a
-read agrees by `reads_agree_state`, because the abstraction inverts
+carries it out (`executes`), `real_obs rn == results ps`: every read returns
+what the program records it returns, which is what it returns with no
+collector.  The proof goes by induction over the run.  Collector events add
+nothing to the real trace, and a read agrees
+(`read_returns_recorded`, from `reads_agree_state`), because the abstraction inverts
 `value_rep` (`abs_value_rep`).  That inversion needs a pointer to name exactly
 one block, at exactly one offset (`points_into_unique`: major bodies are
 disjoint, `GC.Gen.MarkState.bodies_disjoint`; nursery bodies are disjoint,
@@ -1956,7 +1968,7 @@ schedules, incremental or stop the world, observe the same values) and
 values are equal exactly when the values are, so `==` on real words is `==`
 on the program's values).  `GC.SPOT.Observation` computes the trace of the
 concrete run of `GC.SPOT.MutatorRun`: it is the one read, returning the
-written int.
+written int, as the program records.
 
 #### Floating garbage
 

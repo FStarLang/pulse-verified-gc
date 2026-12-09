@@ -176,10 +176,10 @@ let newly (r r': real_state) (b: block_addr) : prop =
 
 /// The new object is a root, so reachable.
 #push-options "--z3rlimit 20 --fuel 1 --ifuel 1"
-let alloc_reachable (im: I.ideal_memory) (tag: I.tag_t) (size: nat) (init: I.ideal_fields)
+let alloc_reachable (im: I.ideal_memory) (tag: I.tag_t) (size: nat) (init: I.ideal_fields) (id: I.obj_id)
   : Lemma (requires I.fields_length init == size)
-          (ensures I.reachable (I.ideal_step im (I.Alloc tag size init)) (Seq.length im.I.objects))
-  = let im' = I.ideal_step im (I.Alloc tag size init) in
+          (ensures I.reachable (I.ideal_step im (I.Alloc tag size init id)) (Seq.length im.I.objects))
+  = let im' = I.ideal_step im (I.Alloc tag size init id) in
     let k = Seq.length im.I.roots in
     assert (Seq.index im'.I.roots k == I.Ptr { I.head = Seq.length im.I.objects; I.infix_offset = 0 });
     assert (I.root_names im' (Seq.length im.I.objects));
@@ -200,8 +200,8 @@ let alloc_fresh (r: real_state) (h: cycle_history) (im: I.ideal_memory) (ids: bl
   = let n = Seq.length im.I.objects in
     let ids' = update_block_ids ids n r e r' in
     match pe with
-    | I.Alloc tag size init ->
-        alloc_reachable im tag size init;
+    | I.Alloc tag size init id ->
+        alloc_reachable im tag size init id;
         let im' = I.ideal_step im pe in
         assert (covers_reachable im' ids');
         let wnb (b: block_addr)

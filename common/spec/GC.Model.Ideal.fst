@@ -22,9 +22,14 @@
 ///     write), `Write`, `Read`, `SetRoots`, and their effect, a function
 ///     (`ideal_step`).  The allocation's result is held by the program: it is
 ///     appended to the roots (until the program drops it with `SetRoots`).
-///   * **Well-formedness** (`wf_event`, `wf_program`): OCaml's type safety,
+///     An event records what it returns: an `Alloc` the id of the new
+///     object, a `Read` the content of the field.  A program is thus a trace
+///     of one execution, results included.
+///   * **Well-formedness** (`wf_event`, `wf_program`): the program is memory
+///     safe and keeps OCaml's block layout (what OCaml's types guarantee),
 ///     stated once -- every event mentions only objects the program can reach,
-///     valid field indices, and values only into scannable fields.
+///     valid field indices, and values only into scannable fields -- and
+///     every recorded result is the one the ideal memory gives.
 
 module GC.Model.Ideal
 
@@ -164,15 +169,18 @@ let usable (m: ideal_memory) (v: value) : prop =
 /// Program events
 /// ---------------------------------------------------------------------------
 
-/// What the program does.  `Alloc tag size init`: a new object, with every
-/// initialising write; `Write obj i v`: store `v` in field `i` of `obj`
-/// (a raw word, for a no-scan object, is `Word`'s word); `Read obj i`;
-/// `SetRoots rs`: the program's roots are now `rs` (registers, stack, and
-/// the static slots that hold heap values).
+/// What the program does, and what it gets back.  `Alloc tag size init id`:
+/// a new object, with every initialising write, which gets the id `id`;
+/// `Write obj i v`: store `v` in field `i` of `obj` (a raw word, for a
+/// no-scan object, is `Word`'s word); `Read obj i c`: read field `i` of
+/// `obj`, which holds `c`; `SetRoots rs`: the program's roots are now `rs`
+/// (registers, stack, and the static slots that hold heap values).  The
+/// results (`id`, `c`) are what the program observes; `wf_event` asks that
+/// they be the ideal memory's.
 noeq type program_event =
-  | Alloc : tag: tag_t -> size: nat -> init: ideal_fields -> program_event
+  | Alloc : tag: tag_t -> size: nat -> init: ideal_fields -> id: obj_id -> program_event
   | Write : obj: obj_id -> field: nat -> v: value -> program_event
-  | Read : obj: obj_id -> field: nat -> program_event
+  | Read : obj: obj_id -> field: nat -> result: field_content -> program_event
   | SetRoots : roots: seq value -> program_event
 
 /// Replace field `i` of `o`.  A no-scan field takes the word of a `Word`.
@@ -188,7 +196,7 @@ let update_field (o: ideal_object) (i: nat) (v: value) : ideal_object =
 /// result.  An ill-formed event (`wf_event`) changes what it may.
 let ideal_step (m: ideal_memory) (e: program_event) : ideal_memory =
   match e with
-  | Alloc tag size init ->
+  | Alloc tag size init _ ->
       if fields_length init = size
       then { objects = Seq.snoc m.objects ({ tag; size; fields = init });
              roots = Seq.snoc m.roots (Ptr { head = Seq.length m.objects; infix_offset = 0 }) }
@@ -197,7 +205,7 @@ let ideal_step (m: ideal_memory) (e: program_event) : ideal_memory =
       if valid_id m obj
       then { m with objects = Seq.upd m.objects obj (update_field (Seq.index m.objects obj) i v) }
       else m
-  | Read _ _ -> m
+  | Read _ _ _ -> m
   | SetRoots rs -> { m with roots = rs }
 
 /// The memory after a list of program events.
@@ -222,26 +230,30 @@ let init_usable (m: ideal_memory) (f: ideal_fields) : prop =
 /// **A well-formed event** in `m`.
 ///   * `Alloc`: at least one field, a block tag (not `Infix_tag`, which only
 ///     appears inside closures), scannable exactly by the tag, the fields
-///     matching the size, initial values the program can reach;
+///     matching the size, initial values the program can reach; the id is
+///     the next one (the number of objects so far);
 ///   * `Write`: a reachable object that is not a closure (whose body holds
 ///     the infix headers), a field index in range, and a usable value -- a
 ///     word, for a no-scan object;
-///   * `Read`: a reachable object, a field index in range;
+///   * `Read`: a reachable object, a field index in range; the result is
+///     what the field holds;
 ///   * `SetRoots`: values the program can reach.
 let wf_event (m: ideal_memory) (e: program_event) : prop =
   match e with
-  | Alloc tag size init ->
+  | Alloc tag size init id ->
       size >= 1 /\ size < pow2 54 /\ tag <> O.infix_tag /\
       fields_length init == size /\
       (Scannable? init <==> tag_scannable tag) /\
-      init_usable m init
+      init_usable m init /\
+      id == Seq.length m.objects
   | Write obj i v ->
       valid_id m obj /\ reachable m obj /\
       (let o = Seq.index m.objects obj in
        o.tag <> O.closure_tag /\ i < o.size /\ usable m v /\
        (NoScan? o.fields ==> Word? v))
-  | Read obj i ->
-      valid_id m obj /\ reachable m obj /\ i < (Seq.index m.objects obj).size
+  | Read obj i c ->
+      valid_id m obj /\ reachable m obj /\ i < (Seq.index m.objects obj).size /\
+      c == field_at (Seq.index m.objects obj) i
   | SetRoots rs ->
       forall (i: nat). i < Seq.length rs ==> usable m (Seq.index rs i)
 
@@ -282,11 +294,11 @@ let valid_value_mono (m m': ideal_memory) (v: value)
   = ()
 
 #push-options "--fuel 1 --ifuel 1 --z3rlimit 20"
-let ideal_alloc_wf (m: ideal_memory) (tag: tag_t) (size: nat) (init: ideal_fields)
-  : Lemma (requires wf_memory m /\ wf_objects m /\ wf_event m (Alloc tag size init))
-          (ensures wf_memory (ideal_step m (Alloc tag size init)) /\
-                   wf_objects (ideal_step m (Alloc tag size init)))
-  = let m' = ideal_step m (Alloc tag size init) in
+let ideal_alloc_wf (m: ideal_memory) (tag: tag_t) (size: nat) (init: ideal_fields) (id: obj_id)
+  : Lemma (requires wf_memory m /\ wf_objects m /\ wf_event m (Alloc tag size init id))
+          (ensures wf_memory (ideal_step m (Alloc tag size init id)) /\
+                   wf_objects (ideal_step m (Alloc tag size init id)))
+  = let m' = ideal_step m (Alloc tag size init id) in
     let n = Seq.length m.objects in
     let o = { tag; size; fields = init } in
     assert (m'.objects == Seq.snoc m.objects o);
@@ -366,9 +378,9 @@ let ideal_step_wf (m: ideal_memory) (e: program_event)
   : Lemma (requires wf_memory m /\ wf_objects m /\ wf_event m e)
           (ensures wf_memory (ideal_step m e) /\ wf_objects (ideal_step m e))
   = match e with
-    | Alloc tag size init -> ideal_alloc_wf m tag size init
+    | Alloc tag size init id -> ideal_alloc_wf m tag size init id
     | Write obj j v -> ideal_write_wf m obj j v
-    | Read _ _ -> ()
+    | Read _ _ _ -> ()
     | SetRoots rs -> ()
 
 #push-options "--fuel 2 --ifuel 1"

@@ -23,13 +23,15 @@
 ///     precondition: the precondition of the Pulse contract, or for the
 ///     program's events the obligation the runtime owes), and then relates the
 ///     state to the states the event may leave:
-///       - **major allocation** is relational (`major_alloc_step`): a block at
-///         *some* address that (1) was free memory, (2) is afterwards a block
-///         of the requested tag, size and initial fields, (3) leaves every
-///         other block unchanged, and (4) leaves the collector's state
-///         (`GI.phase_shape`, the colour the phase gives a new object).  The
-///         allocator's policy is not part of it; that `alloc_phase` meets it
-///         is `GC.Gen.Run.Invariant.alloc_phase_major_alloc_step`;
+///       - **major allocation** is relational (`major_alloc_at`): the event
+///         records the address the allocation returned, and the block there
+///         (1) was free memory, (2) is afterwards a block of the requested
+///         tag, size and initial fields, (3) leaves every other block
+///         unchanged, and (4) leaves the collector's state (`GI.phase_shape`,
+///         the colour the phase gives a new object).  The allocator's policy
+///         is not part of it: any address meeting (1)-(4) may be recorded;
+///         that `alloc_phase` meets it at the address it returns is
+///         `GC.Gen.Run.Invariant.alloc_phase_major_alloc_step`;
 ///       - **nursery allocation** and **nursery writes** are modelled steps
 ///         (the trusted boundary: compiled code bumps the nursery pointer and
 ///         stores into young objects without a barrier);
@@ -158,14 +160,19 @@ type alloc_site =
   | InNursery
   | InMajor
 
-/// **The real events.**  The program's: `Alloc site tag size init` (the
-/// allocation and every initialising write), `Write b i v`, `Read b i`,
-/// `SetRoots rs`; the collector's: `Minor rs` and `StartCycle rs` (with the
-/// program's roots `rs`), `Slice budget`.
+/// **The real events.**  The program's: `Alloc site tag size init a` (the
+/// allocation and every initialising write; it returned the block `a`, as a
+/// read records the word it returned), `Write b i v`, `Read b i w` (the read
+/// returns `w`), `SetRoots rs`; the collector's: `Minor rs` and
+/// `StartCycle rs` (with the program's roots `rs`), `Slice budget`.  The
+/// address agrees with the site: a nursery allocation returns `Nursery _`,
+/// a major one `Major _`.  For a major allocation the step is (1)-(4) of
+/// `major_alloc_at` at the recorded address; the allocator's policy stays
+/// open, since any address meeting them may be recorded.
 noeq type event =
-  | Alloc : site: alloc_site -> tag: I.tag_t -> size: nat -> init: seq U64.t -> event
+  | Alloc : site: alloc_site -> tag: I.tag_t -> size: nat -> init: seq U64.t -> a: block_addr -> event
   | Write : target: block_addr -> field: nat -> v: U64.t -> event
-  | Read : target: block_addr -> field: nat -> event
+  | Read : target: block_addr -> field: nat -> w: U64.t -> event
   | SetRoots : roots: seq U64.t -> event
   | Minor : roots: seq U64.t -> event
   | StartCycle : roots: seq U64.t -> event
@@ -232,7 +239,8 @@ let same_block (g g': heap) (x: obj_addr) : prop =
   (forall (i: nat). i < U64.v (wosize_of_object x g) ==>
      major_field g' x i == major_field g x i)
 
-/// **Direct major allocation, relational** (properties (1)-(4)): the new block is at some address `a` such that
+/// **Direct major allocation at `a`, relational** (properties (1)-(4)): the
+/// new block is at the address `a` (the one the allocation returned), and
 ///   (1) its words were free memory;
 ///   (2) afterwards it is an allocated block of the requested tag and size,
 ///       with the initial fields, and the colour the phase gives it;
@@ -244,10 +252,10 @@ let same_block (g g': heap) (x: obj_addr) : prop =
 /// (`caml_initialize`; a no-scan block's words are raw, and
 /// `caml_alloc_string` remembers nothing); the walk ends where it did.  The
 /// free list afterwards is any that (4) admits.
-let major_alloc_step (r: real_state) (tag: I.tag_t) (size: nat) (init: seq U64.t) (r': real_state) : prop =
+let major_alloc_at (r: real_state) (tag: I.tag_t) (size: nat) (init: seq U64.t) (a: obj_addr) (r': real_state) : prop =
   size >= 1 /\ Seq.length init == size /\ tag <> infix_tag /\ init_storable r tag init /\
   r'.memory.nursery == r.memory.nursery /\ r'.phase == r.phase /\ r'.scan_pos == r.scan_pos /\
-  (exists (a: obj_addr).
+  (
      // (1)
      was_free r.memory.major r'.memory.major a /\
      // (2)
@@ -265,6 +273,17 @@ let major_alloc_step (r: real_state) (tag: I.tag_t) (size: nat) (init: seq U64.t
   W.walk_end r'.memory.major zero_addr == W.walk_end r.memory.major zero_addr /\
   // (4)
   GI.phase_shape r'.memory.nursery r'.memory.major r'.free_list r'.phase r'.scan_pos
+
+/// **Direct major allocation at some address**: `major_alloc_at` for some
+/// `a`.
+let major_alloc_step (r: real_state) (tag: I.tag_t) (size: nat) (init: seq U64.t) (r': real_state) : prop =
+  exists (a: obj_addr). major_alloc_at r tag size init a r'
+
+let major_alloc_at_step (r: real_state) (tag: I.tag_t) (size: nat) (init: seq U64.t) (a: obj_addr) (r': real_state)
+  : Lemma (requires major_alloc_at r tag size init a r')
+          (ensures major_alloc_step r tag size init r')
+          [SMTPat (major_alloc_at r tag size init a r')]
+  = ()
 
 /// ---------------------------------------------------------------------------
 /// The nursery after a program store (trusted)
@@ -411,15 +430,27 @@ let slice_step (r: real_state) (budget: nat) (r': real_state) : prop =
 /// **One step**: from `r`, the event `e` can lead to `r'`.
 let step (r: real_state) (e: event) (r': real_state) : prop =
   match e with
-  | Alloc InNursery tag size init -> nursery_alloc_step r tag size init r'
-  | Alloc InMajor tag size init -> major_alloc_step r tag size init r'
+  | Alloc InNursery tag size init a ->
+      nursery_alloc_step r tag size init r' /\
+      a == Nursery (minor_alloc_spec r.memory.nursery size (U64.v tag)).obj_addr
+  | Alloc InMajor tag size init (Major x) -> major_alloc_at r tag size init x r'
+  | Alloc InMajor _ _ _ (Nursery _) -> False
   | Write (Major x) i v -> major_write_step r x i v r'
   | Write (Nursery o) i v -> nursery_write_step r o i v r'
-  | Read b i -> is_allocated r.memory b /\ i < block_size r.memory b /\ r' == r
+  | Read b i w -> is_allocated r.memory b /\ i < block_size r.memory b /\
+                 w == block_field r.memory b i /\ r' == r
   | SetRoots _ -> r' == r
   | Minor roots -> minor_step r roots r'
   | StartCycle roots -> start_step r roots r'
   | Slice budget -> slice_step r budget r'
+
+/// The read `e`, if it is one, returns the word its field holds in `r`:
+/// what a load does.  (`step` asks it of a `Read`; a statement that a step
+/// can be taken asks it of the event.)
+let read_returns (r: real_state) (e: event) : prop =
+  match e with
+  | Read b i w -> w == block_field r.memory b i
+  | _ -> True
 
 /// **A run**: from `r0`, over the events `es`, to `r1`, every consecutive
 /// pair related by `step`.
@@ -473,9 +504,9 @@ type kind =
 
 let kind_of (e: event) : kind =
   match e with
-  | Alloc site _ _ _ -> KAlloc site
+  | Alloc site _ _ _ _ -> KAlloc site
   | Write _ _ _ -> KWrite
-  | Read _ _ -> KRead
+  | Read _ _ _ -> KRead
   | SetRoots _ -> KSetRoots
   | Minor _ -> KMinor
   | StartCycle _ -> KStart

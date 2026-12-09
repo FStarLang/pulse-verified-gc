@@ -43,12 +43,12 @@ let alloc_frame (r r': real_state) (nb: block_addr) (tag: I.tag_t) (size: nat) (
 /// ---------------------------------------------------------------------------
 
 let alloc_mem (im: I.ideal_memory) (tag: I.tag_t) (size: nat) (f: I.ideal_fields) : I.ideal_memory =
-  I.ideal_step im (I.Alloc tag size f)
+  I.ideal_step im (I.Alloc tag size f (Seq.length im.I.objects))
 
 #push-options "--z3rlimit 40"
 /// What the allocation makes reachable: the new object, or what was.
 let alloc_reachable (im: I.ideal_memory) (tag: I.tag_t) (size: nat) (f: I.ideal_fields) (id: I.obj_id)
-  : Lemma (requires I.wf_event im (I.Alloc tag size f) /\ I.reachable (alloc_mem im tag size f) id)
+  : Lemma (requires I.wf_event im (I.Alloc tag size f (Seq.length im.I.objects)) /\ I.reachable (alloc_mem im tag size f) id)
           (ensures I.reachable im id \/ id == Seq.length im.I.objects)
   = let im' = alloc_mem im tag size f in
     let n = Seq.length im.I.objects in
@@ -126,7 +126,7 @@ let alloc_block (r r': real_state) (h h': cycle_history) (im: I.ideal_memory) (i
     (nb: block_addr) (tag: I.tag_t) (size: nat) (f: I.ideal_fields) (init: seq U64.t)
     (b: block_addr) (id: I.obj_id)
   : Lemma (requires ids_injective_on_allocated r.memory ids /\ copies_faithful r.memory h im ids /\
-                    I.wf_event im (I.Alloc tag size f) /\ fields_rep ids f init /\
+                    I.wf_event im (I.Alloc tag size f (Seq.length im.I.objects)) /\ fields_rep ids f init /\
                     alloc_frame r r' nb tag size init /\ history_grows h h' nb /\
                     new_ids r r' ids (Seq.length im.I.objects) b == Some id)
           (ensures (let im' = alloc_mem im tag size f in
@@ -170,7 +170,7 @@ let alloc_block (r r': real_state) (h h': cycle_history) (im: I.ideal_memory) (i
 let alloc_represents (r r': real_state) (h h': cycle_history) (im: I.ideal_memory) (ids: block_id_map)
     (nb: block_addr) (tag: I.tag_t) (size: nat) (f: I.ideal_fields) (init: seq U64.t)
   : Lemma (requires represents r h im ids /\ reachable_in_kept h im ids /\
-                    I.wf_event im (I.Alloc tag size f) /\ fields_rep ids f init /\
+                    I.wf_event im (I.Alloc tag size f (Seq.length im.I.objects)) /\ fields_rep ids f init /\
                     alloc_frame r r' nb tag size init /\ history_grows h h' nb)
           (ensures (let im' = alloc_mem im tag size f in
                     let ids' = new_ids r r' ids (Seq.length im.I.objects) in

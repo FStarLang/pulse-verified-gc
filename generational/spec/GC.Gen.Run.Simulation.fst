@@ -33,9 +33,9 @@ let slice_keeps_sim_inv r h im ids budget r' =
 
 let program_step_keeps_sim_inv r h im ids e pe r' =
   match e with
-  | Alloc _ _ _ _ -> alloc_keeps_sim_inv r h im ids e pe r'
+  | Alloc _ _ _ _ _ -> alloc_keeps_sim_inv r h im ids e pe r'
   | Write _ _ _ -> write_keeps_sim_inv r h im ids e pe r'
-  | Read _ _ | SetRoots _ -> read_roots_keep_sim_inv r h im ids e pe r'
+  | Read _ _ _ | SetRoots _ -> read_roots_keep_sim_inv r h im ids e pe r'
   | _ -> ()
 
 let collector_step_keeps_sim_inv r h im ids e r' =
@@ -88,11 +88,11 @@ let simulation_exists #es #r rn ps =
   simulation rn ps;
   assert (represents r (history_of_run rn) (I.ideal_run ps) (ids_of_run rn))
 
-let reads_agree_state r h im ids obj i = P.reads_agree_state r h im ids obj i
+let reads_agree_state r h im ids obj i c = P.reads_agree_state r h im ids obj i c
 
-let reads_agree #es #r rn ps obj i =
+let reads_agree #es #r rn ps obj i c =
   simulation rn ps;
-  reads_agree_state r (history_of_run rn) (I.ideal_run ps) (ids_of_run rn) obj i
+  reads_agree_state r (history_of_run rn) (I.ideal_run ps) (ids_of_run rn) obj i c
 
 let program_step_enabled r h im ids e pe =
   GC.Gen.Run.Simulation.Enabled.program_step_enabled_given r h im ids e pe

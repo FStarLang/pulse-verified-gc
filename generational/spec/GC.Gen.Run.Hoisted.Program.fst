@@ -83,29 +83,17 @@ let major_alloc_not_newly' (r r': real_state) (x0 x: obj_addr)
   = ()
 
 #push-options "--z3rlimit 20 --fuel 0 --ifuel 1"
-let major_alloc_facts (r: real_state) (tag: I.tag_t) (size: nat) (init: seq U64.t) (r': real_state)
-  : Lemma (requires major_alloc_step r tag size init r')
-          (ensures exists (x0: obj_addr). is_allocated r'.memory (Major x0) /\
-                     (forall (b: block_addr). newly r r' b ==> b == Major x0) /\
-                     r'.ref_table == (if I.tag_scannable tag then Seq.append r.ref_table (young_slots x0 init) else r.ref_table) /\
-                     r'.memory.nursery == r.memory.nursery)
-  = eliminate exists (x0: obj_addr).
-        was_free r.memory.major r'.memory.major x0 /\
-        is_allocated r'.memory (Major x0) /\
-        tag_of_object x0 r'.memory.major == tag /\ U64.v (wosize_of_object x0 r'.memory.major) == size /\
-        color_of_object x0 r'.memory.major == GC.Spec.Phase.allocation_color r.phase (hd_address x0) /\
-        (forall (i: nat). i < size ==> block_field r'.memory (Major x0) i == Seq.index init i) /\
-        (forall (x: obj_addr). x <> x0 ==>
-           (is_allocated r.memory (Major x) <==> is_allocated r'.memory (Major x)) /\
-           (is_allocated r.memory (Major x) ==> same_block r.memory.major r'.memory.major x)) /\
-        r'.ref_table == (if I.tag_scannable tag then Seq.append r.ref_table (young_slots x0 init) else r.ref_table)
-    with begin
-      introduce forall (b: block_addr). newly r r' b ==> b == Major x0
-      with introduce _ ==> _
-      with (match b with
-            | Major x -> if x = x0 then () else major_alloc_not_newly' r r' x0 x
-            | Nursery _ -> ())
-    end
+let major_alloc_facts (r: real_state) (tag: I.tag_t) (size: nat) (init: seq U64.t) (x0: obj_addr) (r': real_state)
+  : Lemma (requires major_alloc_at r tag size init x0 r')
+          (ensures is_allocated r'.memory (Major x0) /\
+                   (forall (b: block_addr). newly r r' b ==> b == Major x0) /\
+                   r'.ref_table == (if I.tag_scannable tag then Seq.append r.ref_table (young_slots x0 init) else r.ref_table) /\
+                   r'.memory.nursery == r.memory.nursery)
+  = introduce forall (b: block_addr). newly r r' b ==> b == Major x0
+    with introduce _ ==> _
+    with (match b with
+          | Major x -> if x = x0 then () else major_alloc_not_newly' r r' x0 x
+          | Nursery _ -> ())
 #pop-options
 
 #push-options "--z3rlimit 60 --fuel 0 --ifuel 1"
@@ -117,16 +105,12 @@ let alloc_major_acc (r: real_state) (h: cycle_history) (im: I.ideal_memory) (ids
     let ids' = update_block_ids ids n r e r' in
     let h' = update_history h r e r' in
     match e, pe with
-    | Alloc _ tag size init, I.Alloc _ _ f ->
+    | Alloc _ tag size init (Major x0), I.Alloc _ _ f _ ->
       let a' = program_step a InMajor pe in
       assert (kind_step a (kind_of e) (Some pe) == a');
-      assert (major_alloc_step r tag size init r');
-      major_alloc_facts r tag size init r';
-      eliminate exists (x0: obj_addr). is_allocated r'.memory (Major x0) /\
-          (forall (b: block_addr). newly r r' b ==> b == Major x0) /\
-          r'.ref_table == (if I.tag_scannable tag then Seq.append r.ref_table (young_slots x0 init) else r.ref_table) /\
-          r'.memory.nursery == r.memory.nursery
-      with begin
+      assert (major_alloc_at r tag size init x0 r');
+      major_alloc_facts r tag size init x0 r';
+      begin
         // the new block is the major block x0
         let nb (b: block_addr) : Lemma (newly r r' b <==> b == Major x0) =
           eliminate exists (b0: block_addr). newly r r' b0 /\ ids' b0 == Some n with () in
@@ -200,7 +184,7 @@ let alloc_nursery_acc (r: real_state) (h: cycle_history) (im: I.ideal_memory) (i
     let ids' = update_block_ids ids n r e r' in
     let h' = update_history h r e r' in
     match e, pe with
-    | Alloc _ tag size init, I.Alloc _ _ f ->
+    | Alloc _ tag size init _, I.Alloc _ _ f _ ->
       let a' = program_step a InNursery pe in
       assert (kind_step a (kind_of e) (Some pe) == a');
       assert (nursery_alloc_step r tag size init r');
@@ -444,7 +428,7 @@ let program_acc_core (r: real_state) (h: cycle_history) (im: I.ideal_memory) (id
                     is_program_event e)
           (ensures program_acc_post r h im ids a e pe r')
   = match e with
-    | Alloc site _ _ _ ->
+    | Alloc site _ _ _ _ ->
         (match site with
          | InMajor -> alloc_major_acc r h im ids a e pe r'
          | InNursery -> alloc_nursery_acc r h im ids a e pe r')
@@ -452,7 +436,7 @@ let program_acc_core (r: real_state) (h: cycle_history) (im: I.ideal_memory) (id
         (match b with
          | Major _ -> write_major_acc r h im ids a e pe r'
          | Nursery _ -> write_nursery_acc r h im ids a e pe r')
-    | Read _ _ -> read_roots_acc r h im ids a e pe r'
+    | Read _ _ _ -> read_roots_acc r h im ids a e pe r'
     | SetRoots _ -> read_roots_acc r h im ids a e pe r'
 
 /// **Every program step keeps the accounting invariant.**

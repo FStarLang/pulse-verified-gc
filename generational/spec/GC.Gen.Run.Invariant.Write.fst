@@ -1235,9 +1235,9 @@ let alloc_fields_valid (ms ms': minor_state) (a: U64.t) (tag: nat) (init: seq U6
 
 /// The new object's initial values, for the conditions above.
 #push-options "--z3rlimit 30"
-let init_values (r: real_state) (h: cycle_history) (tag: I.tag_t) (init: seq U64.t) (j: nat)
+let init_values (r: real_state) (h: cycle_history) (tag: I.tag_t) (init: seq U64.t) (b: block_addr) (j: nat)
   : Lemma (requires PD.run_invariant r h /\ init_storable r tag init /\
-                    PD.stores_in_kept r h (Alloc InNursery tag (Seq.length init) init) /\
+                    PD.stores_in_kept r h (Alloc InNursery tag (Seq.length init) init b) /\
                     U64.v tag < 251 /\ j < Seq.length init)
           (ensures (let w = Seq.index init j in
                     SPI.storable (GI.phase_free r.phase) r.memory.major w /\
@@ -1269,13 +1269,14 @@ let nursery_change (r r': real_state) (h: cycle_history)
 #pop-options
 
 #push-options "--z3rlimit 40"
-let nursery_alloc_keeps (r: real_state) (h: cycle_history) (tag: I.tag_t) (size: nat) (init: seq U64.t) (r': real_state)
-  : Lemma (requires PD.run_invariant r h /\ PD.stores_in_kept r h (Alloc InNursery tag size init) /\
-                    step r (Alloc InNursery tag size init) r' /\
+let nursery_alloc_keeps (r: real_state) (h: cycle_history) (tag: I.tag_t) (size: nat) (init: seq U64.t)
+    (b: block_addr) (r': real_state)
+  : Lemma (requires PD.run_invariant r h /\ PD.stores_in_kept r h (Alloc InNursery tag size init b) /\
+                    step r (Alloc InNursery tag size init b) r' /\
                     (size >= 1 /\ size <= GBase.max_young_wosize /\ U64.v tag <> 249 ==>
                      nursery_alloc_frame r.memory.nursery r'.memory.nursery
                        (minor_alloc_spec r.memory.nursery size (U64.v tag)).obj_addr (U64.v tag) init))
-          (ensures PD.run_invariant r' (update_history h r (Alloc InNursery tag size init) r'))
+          (ensures PD.run_invariant r' (update_history h r (Alloc InNursery tag size init b) r'))
   = let g = r.memory.major in
     let ms = r.memory.nursery in
     let ms' = r'.memory.nursery in
@@ -1288,7 +1289,7 @@ let nursery_alloc_keeps (r: real_state) (h: cycle_history) (tag: I.tag_t) (size:
                 SPI.storable (MPC.outside_snapshot (kept h)) g w /\
                 (Ph.Marking? r.phase ==> MM.target_ok g (fun _ -> False) r.scan_pos w)))
       = if U64.v tag < 251 && j < Seq.length init
-        then init_values r h tag init j
+        then init_values r h tag init b j
     in
     FStar.Classical.forall_intro ok;
     assert (r'.memory.major == g /\ r'.free_list == r.free_list /\ r'.phase == ph /\
@@ -1308,7 +1309,7 @@ let nursery_alloc_keeps (r: real_state) (h: cycle_history) (tag: I.tag_t) (size:
     FStar.Seq.Properties.mem_index a (minor_objects ms');
     inv_split r' h;
     assert (PD.run_invariant r' h);
-    let h' = update_history h r (Alloc InNursery tag size init) r' in
+    let h' = update_history h r (Alloc InNursery tag size init b) r' in
     assert (forall (x: obj_addr). ~(made r r' x));
     assert (forall (x: obj_addr). h'.allocated_during_cycle x <==> h.allocated_during_cycle x);
     history_ext r' h h'
