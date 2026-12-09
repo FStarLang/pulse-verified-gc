@@ -63,14 +63,14 @@ let usable_target (m: I.ideal_memory) (v: I.value) (x: I.obj_id)
   = ()
 
 #push-options "--fuel 1 --ifuel 1"
-let alloc_closed (m: I.ideal_memory) (tag: I.tag_t) (size: nat) (init: I.ideal_fields)
-  : Lemma (requires I.wf_event m (I.Alloc tag size init))
-          (ensures (let m' = I.ideal_step m (I.Alloc tag size init) in
+let alloc_closed (m: I.ideal_memory) (tag: I.tag_t) (size: nat) (init: I.ideal_fields) (id: I.obj_id)
+  : Lemma (requires I.wf_event m (I.Alloc tag size init id))
+          (ensures (let m' = I.ideal_step m (I.Alloc tag size init id) in
                     let n = Seq.length m.I.objects in
                     (forall (y: I.obj_id). I.root_names m' y ==> (I.reachable m y \/ y == n)) /\
                     (forall (src y: I.obj_id). (I.reachable m src \/ src == n) /\ I.points_to m' src y ==>
                                                (I.reachable m y \/ y == n))))
-  = let m' = I.ideal_step m (I.Alloc tag size init) in
+  = let m' = I.ideal_step m (I.Alloc tag size init id) in
     let n = Seq.length m.I.objects in
     let o : I.ideal_object = { I.tag = tag; I.size = size; I.fields = init } in
     assert (m'.I.objects == Seq.snoc m.I.objects o);
@@ -166,15 +166,15 @@ let set_roots_closed (m: I.ideal_memory) (rs: Seq.seq I.value)
 let garbage_stays_garbage_step m e id =
   let m' = I.ideal_step m e in
   match e with
-  | I.Alloc tag size init ->
+  | I.Alloc tag size init aid ->
       let n = Seq.length m.I.objects in
-      alloc_closed m tag size init;
+      alloc_closed m tag size init aid;
       let p (y: I.obj_id) : prop = I.reachable m y \/ y == n in
       Cl.move_requires (reach_closed m' p) id
   | I.Write obj j v ->
       write_closed m obj j v;
       Cl.move_requires (reach_closed m' (I.reachable m)) id
-  | I.Read _ _ -> ()
+  | I.Read _ _ _ -> ()
   | I.SetRoots rs ->
       set_roots_closed m rs;
       Cl.move_requires (reach_closed m' (I.reachable m)) id
@@ -438,7 +438,7 @@ let rec along (#es1: list event) (#r1: real_state) (rn1: run (initial_state ()) 
         else begin
           along rn1 rn2' ps1 ps2 id;
           executes_length rn' (ps1 @ ps2);
-          account_snoc empty_acc (kinds (es1 @ es2')) (ps1 @ ps2) (kind_of e) (I.Read 0 0);
+          account_snoc empty_acc (kinds (es1 @ es2')) (ps1 @ ps2) (kind_of e) (I.Read 0 0 (I.FRaw 0UL));
           (match e with
            | StartCycle roots -> start_nursery_empty rn' (ps1 @ ps2) roots r3 id
            | _ -> ());

@@ -118,7 +118,7 @@ let r3_ (_: unit) : GTot real_state =
   { (r2_ ()) with memory = { (r2_ ()).memory with nursery =
       { ms with data = minor_write_word_t ms.data (nursery_slot 24UL 0) w } } }
 
-let read_e : event = Read (Nursery 24UL) 0
+let read_e : event = Read (Nursery 24UL) 0 w
 
 /// ---------------------------------------------------------------------------
 /// The nursery after each step
@@ -586,7 +586,14 @@ let step3 (_: unit) : Lemma (step (r2_ ()) write_e (r3_ ())) =
   small_storable (r2_ ()) w;
   ms3_data ()
 
-let step4 () : Lemma (step (r3_ ()) read_e (r3_ ())) = ms3_facts ()
+/// The read returns what was written: field 0 of the object at 24 holds `w`.
+let step4 () : Lemma (step (r3_ ()) read_e (r3_ ())) =
+  room ();
+  ms3_facts ();
+  ms3_data ();
+  data3_word 24UL;
+  field0 (r3_ ()).memory.nursery 24UL;
+  assert (block_field (r3_ ()).memory (Nursery 24UL) 0 == w)
 
 /// ---------------------------------------------------------------------------
 /// The run
@@ -610,14 +617,16 @@ let rn4 (_: unit) : GTot (run (r0_ ()) (((([] @ [alloc_e]) @ [alloc_e]) @ [write
 
 let word1 : I.value = I.Word one
 
-let p_alloc : I.program_event = I.Alloc 0UL 1 (I.Scannable (Seq.create 1 word1))
+/// An allocation of one field holding the int 0, which gets the id `id`.
+let p_alloc (id: I.obj_id) : I.program_event = I.Alloc 0UL 1 (I.Scannable (Seq.create 1 word1)) id
 let p_write : I.program_event = I.Write 1 0 (I.Word w)
-let p_read : I.program_event = I.Read 1 0
+/// The read of what was written: it returns the int 1.
+let p_read : I.program_event = I.Read 1 0 (I.FValue (I.Word w))
 
-let ps1 = [p_alloc]
-let ps2 = [p_alloc; p_alloc]
-let ps3 = [p_alloc; p_alloc; p_write]
-let ps4 = [p_alloc; p_alloc; p_write; p_read]
+let ps1 = [p_alloc 0]
+let ps2 = [p_alloc 0; p_alloc 1]
+let ps3 = [p_alloc 0; p_alloc 1; p_write]
+let ps4 = [p_alloc 0; p_alloc 1; p_write; p_read]
 
 /// ---------------------------------------------------------------------------
 /// The maps from blocks to objects
@@ -665,7 +674,7 @@ let ids3_facts (_: unit) (b: block_addr)
 let w_outside () : Lemma (outside_heaps w) =
   assert (GBase.to_minor_offset w == w)
 
-let alloc_translates (m: real_memory) (ids: block_id_map) : Lemma (translates m ids alloc_e p_alloc) =
+let alloc_translates (m: real_memory) (ids: block_id_map) (id: I.obj_id) : Lemma (translates m ids alloc_e (p_alloc id)) =
   assert (GBase.to_minor_offset one == one)
 
 #push-options "--z3rlimit 40"
@@ -681,13 +690,13 @@ let read_translates (_: unit) : Lemma (translates (r3_ ()).memory (ids_of_run (r
 
 #push-options "--z3rlimit 40"
 let executes_1 () : Lemma (executes (rn1_ ()) ps1) =
-  alloc_translates (r0_ ()).memory (ids_of_run (Done (r0_ ())));
-  assert_norm (ps1 == [] @ [p_alloc])
+  alloc_translates (r0_ ()).memory (ids_of_run (Done (r0_ ()))) 0;
+  assert_norm (ps1 == [] @ [p_alloc 0])
 
 let executes_2 () : Lemma (executes (rn2_ ()) ps2) =
   executes_1 ();
-  alloc_translates (r1_ ()).memory (ids_of_run (rn1_ ()));
-  assert_norm (ps2 == ps1 @ [p_alloc])
+  alloc_translates (r1_ ()).memory (ids_of_run (rn1_ ())) 1;
+  assert_norm (ps2 == ps1 @ [p_alloc 1])
 
 let executes_3 (_: unit) : Lemma (executes (rn3 ()) ps3) =
   executes_2 ();
@@ -704,7 +713,7 @@ let executes_4 (_: unit) : Lemma (executes (rn4 ()) ps4) =
 /// The program is well formed
 /// ---------------------------------------------------------------------------
 
-let wf_alloc (m: I.ideal_memory) : Lemma (I.wf_event m p_alloc) =
+let wf_alloc (m: I.ideal_memory) : Lemma (I.wf_event m (p_alloc (Seq.length m.I.objects))) =
   infix_tag_val ();
   no_scan_tag_val ();
   assert_norm (1 < pow2 54);
@@ -714,9 +723,10 @@ let wf_alloc (m: I.ideal_memory) : Lemma (I.wf_event m p_alloc) =
 let wf_ps4 () : Lemma (I.wf_program ps4) =
   closure_tag_val ();
   wf_alloc I.empty_ideal;
-  let m1 = I.ideal_step I.empty_ideal p_alloc in
+  let m1 = I.ideal_step I.empty_ideal (p_alloc 0) in
+  assert (Seq.length m1.I.objects == 1);
   wf_alloc m1;
-  let m2 = I.ideal_step m1 p_alloc in
+  let m2 = I.ideal_step m1 (p_alloc 1) in
   let m3 = I.ideal_step m2 p_write in
   assert (Seq.length m2.I.objects == 2);
   assert (Seq.index m2.I.roots 0 == I.Ptr { head = 0; infix_offset = 0 });
@@ -731,6 +741,10 @@ let wf_ps4 () : Lemma (I.wf_program ps4) =
   assert (Seq.length m3.I.objects == 2);
   assert (I.root_names m3 1);
   P.reachable_root m3 1;
+  let o = Seq.index m2.I.objects 1 in
+  assert (o.I.size == 1 /\ I.Scannable? o.I.fields);
+  assert (Seq.index m3.I.objects 1 == I.update_field o 0 (I.Word w));
+  assert (I.field_at (Seq.index m3.I.objects 1) 0 == I.FValue (I.Word w));
   assert (I.wf_event m3 p_read)
 #pop-options
 

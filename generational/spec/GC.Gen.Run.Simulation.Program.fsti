@@ -104,11 +104,11 @@ val read_roots_keep_sim_inv (r: real_state) (h: cycle_history) (im: I.ideal_memo
 
 /// `GC.Gen.Run.Simulation.reads_agree_state`.
 val reads_agree_state (r: real_state) (h: cycle_history) (im: I.ideal_memory) (ids: block_id_map)
-                      (obj: I.obj_id) (i: nat)
-  : Lemma (requires represents r h im ids /\ reachable_in_kept h im ids /\ I.wf_event im (I.Read obj i))
+                      (obj: I.obj_id) (i: nat) (c: I.field_content)
+  : Lemma (requires represents r h im ids /\ reachable_in_kept h im ids /\ I.wf_event im (I.Read obj i c))
           (ensures exists (b: block_addr). ids b == Some obj /\ is_allocated r.memory b /\
                      i < block_size r.memory b /\
-                     content_rep ids (I.field_at (Seq.index im.I.objects obj) i) (block_field r.memory b i))
+                     content_rep ids c (block_field r.memory b i))
 
 /// One step of `GC.Gen.Run.Simulation.executes_alloc_count`: a real program
 /// step that carries out `pe` adds one object exactly when it allocates.

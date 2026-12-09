@@ -137,14 +137,14 @@ let write_keeps (r: real_state) (h: cycle_history) (im: I.ideal_memory) (ids: bl
 let alloc_keeps_at (r: real_state) (h: cycle_history) (im: I.ideal_memory) (ids: block_id_map)
     (site: alloc_site) (tag: I.tag_t) (size: nat) (init: seq U64.t) (f: I.ideal_fields) (r': real_state)
     (nb: block_addr)
-  : Lemma (requires sim_inv_parts r h im ids /\ I.wf_event im (I.Alloc tag size f) /\
-                    translates r.memory ids (Alloc site tag size init) (I.Alloc tag size f) /\
+  : Lemma (requires sim_inv_parts r h im ids /\ I.wf_event im (I.Alloc tag size f (Seq.length im.I.objects)) /\
+                    translates r.memory ids (Alloc site tag size init) (I.Alloc tag size f (Seq.length im.I.objects)) /\
                     step r (Alloc site tag size init) r' /\ alloc_frame r r' nb tag size init)
           (ensures (let e = Alloc site tag size init in
-                    sim_inv_parts r' (update_history h r e r') (I.ideal_step im (I.Alloc tag size f))
+                    sim_inv_parts r' (update_history h r e r') (I.ideal_step im (I.Alloc tag size f (Seq.length im.I.objects)))
                       (update_block_ids ids (Seq.length im.I.objects) r e r')))
   = let e = Alloc site tag size init in
-    let pe = I.Alloc tag size f in
+    let pe = I.Alloc tag size f (Seq.length im.I.objects) in
     stores_in_kept_given r h im ids e pe;
     alloc_keeps_run_invariant r h site tag size init r';
     I.ideal_step_wf im pe;
@@ -161,11 +161,11 @@ let alloc_keeps (r: real_state) (h: cycle_history) (im: I.ideal_memory) (ids: bl
           (ensures sim_inv_parts r' (update_history h r e r') (I.ideal_step im pe)
                      (update_block_ids ids (Seq.length im.I.objects) r e r'))
   = match e, pe with
-    | Alloc InMajor tag size init, I.Alloc _ _ f ->
+    | Alloc InMajor tag size init, I.Alloc _ _ f _ ->
         major_alloc_frame r tag size init r';
         eliminate exists (a: obj_addr). alloc_frame r r' (Major a) tag size init
         with alloc_keeps_at r h im ids InMajor tag size init f r' (Major a)
-    | Alloc InNursery tag size init, I.Alloc _ _ f ->
+    | Alloc InNursery tag size init, I.Alloc _ _ f _ ->
         nursery_alloc_frame_of r tag size init r';
         eliminate exists (a: U64.t). alloc_frame r r' (Nursery a) tag size init
         with alloc_keeps_at r h im ids InNursery tag size init f r' (Nursery a)

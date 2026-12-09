@@ -212,23 +212,23 @@ val simulation_exists (#es: list event) (#r: real_state) (rn: run (initial_state
           (ensures exists (ids: block_id_map). represents r (history_of_run rn) (I.ideal_run ps) ids)
 
 /// **Every read agrees.**  When the program reads field `i` of object `obj`
-/// (a well-formed read), the block holding `obj` holds that field,
-/// translated: the program cannot tell the collector is there.
+/// and gets `c` (a well-formed read: `c` is what the field holds), the block
+/// holding `obj` holds `c` in that field, translated: the program cannot
+/// tell the collector is there.
 val reads_agree_state (r: real_state) (h: cycle_history) (im: I.ideal_memory) (ids: block_id_map)
-                      (obj: I.obj_id) (i: nat)
-  : Lemma (requires sim_inv r h im ids /\ I.wf_event im (I.Read obj i))
+                      (obj: I.obj_id) (i: nat) (c: I.field_content)
+  : Lemma (requires sim_inv r h im ids /\ I.wf_event im (I.Read obj i c))
           (ensures exists (b: block_addr). ids b == Some obj /\ is_allocated r.memory b /\
                      i < block_size r.memory b /\
-                     content_rep ids (I.field_at (Seq.index im.I.objects obj) i) (block_field r.memory b i))
+                     content_rep ids c (block_field r.memory b i))
 
 /// The same at the end of any run that carries out a well-formed program.
 val reads_agree (#es: list event) (#r: real_state) (rn: run (initial_state ()) es r)
-                (ps: list I.program_event) (obj: I.obj_id) (i: nat)
-  : Lemma (requires I.wf_program ps /\ executes rn ps /\ I.wf_event (I.ideal_run ps) (I.Read obj i))
+                (ps: list I.program_event) (obj: I.obj_id) (i: nat) (c: I.field_content)
+  : Lemma (requires I.wf_program ps /\ executes rn ps /\ I.wf_event (I.ideal_run ps) (I.Read obj i c))
           (ensures exists (b: block_addr). ids_of_run rn b == Some obj /\ is_allocated r.memory b /\
                      i < block_size r.memory b /\
-                     content_rep (ids_of_run rn) (I.field_at (Seq.index (I.ideal_run ps).I.objects obj) i)
-                                 (block_field r.memory b i))
+                     content_rep (ids_of_run rn) c (block_field r.memory b i))
 
 /// What the runtime needs for an allocation: in the nursery, room for the
 /// object; in the major heap, a block the allocator finds.
@@ -257,7 +257,7 @@ let room_for (r: real_state) (e: event) : prop =
 val program_step_enabled (r: real_state) (h: cycle_history) (im: I.ideal_memory) (ids: block_id_map)
     (e: event) (pe: I.program_event)
   : Lemma (requires sim_inv r h im ids /\ I.wf_event im pe /\ translates r.memory ids e pe /\ room_for r e /\
-                    GC.Gen.Run.Simulation.Enabled.nursery_trusted r e)
+                    read_returns r e /\ GC.Gen.Run.Simulation.Enabled.nursery_trusted r e)
           (ensures exists (r': real_state). step r e r')
 
 /// ---------------------------------------------------------------------------

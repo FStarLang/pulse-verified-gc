@@ -125,7 +125,7 @@ val usable_storable (r: real_state) (h: cycle_history) (im: I.ideal_memory) (ids
 val program_step_enabled_given (r: real_state) (h: cycle_history) (im: I.ideal_memory) (ids: block_id_map)
     (e: event) (pe: I.program_event)
   : Lemma (requires sim_inv_parts r h im ids /\ I.wf_event im pe /\ translates r.memory ids e pe /\ room_for r e /\
-                    nursery_trusted r e)
+                    read_returns r e /\ nursery_trusted r e)
           (ensures exists (r': real_state). step r e r')
 
 /// **What a well-formed program's step stores points at kept blocks**

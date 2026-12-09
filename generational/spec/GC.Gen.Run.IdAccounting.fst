@@ -46,7 +46,7 @@ let field_value_stable (m: I.ideal_memory) (pe: I.program_event) (x: I.obj_id) (
   = let m' = I.ideal_step m pe in
     if Some? (field_value m x j) then
       match pe with
-      | I.Alloc tag size init ->
+      | I.Alloc tag size init _ ->
           if I.fields_length init = size then
             assert (Seq.index m'.I.objects x == Seq.index m.I.objects x)
       | I.Write obj i v ->
@@ -65,13 +65,13 @@ let field_value_stable (m: I.ideal_memory) (pe: I.program_event) (x: I.obj_id) (
 let kind_step_rt_ok a k pe =
   let a' = kind_step a k pe in
   let aux (x: I.obj_id) (j: nat) : Lemma (a'.rt x j ==> Some? (field_value a'.mem x j)) =
-    field_value_stable a.mem (match pe with Some pe -> pe | None -> I.Read 0 0) x j;
+    field_value_stable a.mem (match pe with Some pe -> pe | None -> I.Read 0 0 (I.FRaw 0UL)) x j;
     match pe with
-    | Some (I.Alloc tag size init) ->
+    | Some (I.Alloc tag size init aid) ->
         if I.fields_length init = size then begin
           let n = Seq.length a.mem.I.objects in
           let o : I.ideal_object = { I.tag = tag; I.size = size; I.fields = init } in
-          assert (Seq.index (I.ideal_step a.mem (I.Alloc tag size init)).I.objects n == o)
+          assert (Seq.index (I.ideal_step a.mem (I.Alloc tag size init aid)).I.objects n == o)
         end
     | _ -> ()
   in

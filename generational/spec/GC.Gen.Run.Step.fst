@@ -159,13 +159,13 @@ type alloc_site =
   | InMajor
 
 /// **The real events.**  The program's: `Alloc site tag size init` (the
-/// allocation and every initialising write), `Write b i v`, `Read b i`,
-/// `SetRoots rs`; the collector's: `Minor rs` and `StartCycle rs` (with the
+/// allocation and every initialising write), `Write b i v`, `Read b i w`
+/// (the read returns `w`), `SetRoots rs`; the collector's: `Minor rs` and `StartCycle rs` (with the
 /// program's roots `rs`), `Slice budget`.
 noeq type event =
   | Alloc : site: alloc_site -> tag: I.tag_t -> size: nat -> init: seq U64.t -> event
   | Write : target: block_addr -> field: nat -> v: U64.t -> event
-  | Read : target: block_addr -> field: nat -> event
+  | Read : target: block_addr -> field: nat -> w: U64.t -> event
   | SetRoots : roots: seq U64.t -> event
   | Minor : roots: seq U64.t -> event
   | StartCycle : roots: seq U64.t -> event
@@ -415,11 +415,20 @@ let step (r: real_state) (e: event) (r': real_state) : prop =
   | Alloc InMajor tag size init -> major_alloc_step r tag size init r'
   | Write (Major x) i v -> major_write_step r x i v r'
   | Write (Nursery o) i v -> nursery_write_step r o i v r'
-  | Read b i -> is_allocated r.memory b /\ i < block_size r.memory b /\ r' == r
+  | Read b i w -> is_allocated r.memory b /\ i < block_size r.memory b /\
+                 w == block_field r.memory b i /\ r' == r
   | SetRoots _ -> r' == r
   | Minor roots -> minor_step r roots r'
   | StartCycle roots -> start_step r roots r'
   | Slice budget -> slice_step r budget r'
+
+/// The read `e`, if it is one, returns the word its field holds in `r`:
+/// what a load does.  (`step` asks it of a `Read`; a statement that a step
+/// can be taken asks it of the event.)
+let read_returns (r: real_state) (e: event) : prop =
+  match e with
+  | Read b i w -> w == block_field r.memory b i
+  | _ -> True
 
 /// **A run**: from `r0`, over the events `es`, to `r1`, every consecutive
 /// pair related by `step`.
@@ -475,7 +484,7 @@ let kind_of (e: event) : kind =
   match e with
   | Alloc site _ _ _ -> KAlloc site
   | Write _ _ _ -> KWrite
-  | Read _ _ -> KRead
+  | Read _ _ _ -> KRead
   | SetRoots _ -> KSetRoots
   | Minor _ -> KMinor
   | StartCycle _ -> KStart

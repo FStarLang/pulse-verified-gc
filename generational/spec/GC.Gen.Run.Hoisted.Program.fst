@@ -117,7 +117,7 @@ let alloc_major_acc (r: real_state) (h: cycle_history) (im: I.ideal_memory) (ids
     let ids' = update_block_ids ids n r e r' in
     let h' = update_history h r e r' in
     match e, pe with
-    | Alloc _ tag size init, I.Alloc _ _ f ->
+    | Alloc _ tag size init, I.Alloc _ _ f _ ->
       let a' = program_step a InMajor pe in
       assert (kind_step a (kind_of e) (Some pe) == a');
       assert (major_alloc_step r tag size init r');
@@ -200,7 +200,7 @@ let alloc_nursery_acc (r: real_state) (h: cycle_history) (im: I.ideal_memory) (i
     let ids' = update_block_ids ids n r e r' in
     let h' = update_history h r e r' in
     match e, pe with
-    | Alloc _ tag size init, I.Alloc _ _ f ->
+    | Alloc _ tag size init, I.Alloc _ _ f _ ->
       let a' = program_step a InNursery pe in
       assert (kind_step a (kind_of e) (Some pe) == a');
       assert (nursery_alloc_step r tag size init r');
@@ -452,7 +452,7 @@ let program_acc_core (r: real_state) (h: cycle_history) (im: I.ideal_memory) (id
         (match b with
          | Major _ -> write_major_acc r h im ids a e pe r'
          | Nursery _ -> write_nursery_acc r h im ids a e pe r')
-    | Read _ _ -> read_roots_acc r h im ids a e pe r'
+    | Read _ _ _ -> read_roots_acc r h im ids a e pe r'
     | SetRoots _ -> read_roots_acc r h im ids a e pe r'
 
 /// **Every program step keeps the accounting invariant.**

@@ -38,7 +38,7 @@ let step_keeps_run_invariant r h e r' =
   match e with
   | Alloc site tag size init -> alloc_keeps_run_invariant r h site tag size init r'
   | Write b i v -> write_keeps_run_invariant r h b i v r'
-  | Read _ _ | SetRoots _ -> ()
+  | Read _ _ _ | SetRoots _ -> ()
   | Minor roots -> minor_keeps_run_invariant r h roots r'
   | StartCycle roots -> start_keeps_run_invariant r h roots r'
   | Slice budget -> slice_keeps_run_invariant r h budget r'

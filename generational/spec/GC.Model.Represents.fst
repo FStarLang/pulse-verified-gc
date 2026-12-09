@@ -182,7 +182,9 @@ let represents (r: real_state) (h: cycle_history) (im: I.ideal_memory) (ids: blo
 
 /// **`e` carries out `pe`** in the real memory `m`: the same event with the
 /// objects and values translated by `ids` (the allocation site is the
-/// runtime's choice).  A write into a no-scan block stores the word itself
+/// runtime's choice).  The results the events record -- the id of an
+/// allocation, the content a read returns -- are not part of this: that
+/// they agree is a theorem (`GC.Gen.Run.Observation`), not an assumption.  A write into a no-scan block stores the word itself
 /// (raw bytes, a float), as an allocation's no-scan fields do
 /// (`fields_rep`); into a scannable block, the value translated
 /// (`value_rep`).  Where the word of a pointer to a nursery block lies (an
@@ -191,13 +193,13 @@ let represents (r: real_state) (h: cycle_history) (im: I.ideal_memory) (ids: blo
 /// shape (`GC.Gen.Run.Simulation.Enabled.word_layout_holds`).
 let translates (m: real_memory) (ids: block_id_map) (e: event) (pe: I.program_event) : prop =
   match e, pe with
-  | Alloc _ tag size init, I.Alloc tag' size' f ->
+  | Alloc _ tag size init, I.Alloc tag' size' f _ ->
       tag == tag' /\ size == size' /\ fields_rep ids f init
   | Write b i v, I.Write obj i' v' ->
       ids b == Some obj /\ i == i' /\
       (if block_tag m b < 251 then value_rep ids v' v
        else (match v' with I.Word w -> v == w | I.Ptr _ -> False))
-  | Read b i, I.Read obj i' -> ids b == Some obj /\ i == i'
+  | Read b i _, I.Read obj i' _ -> ids b == Some obj /\ i == i'
   | SetRoots rs, I.SetRoots vs -> roots_represented ids vs rs
   | _, _ -> False
 

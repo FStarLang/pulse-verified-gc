@@ -263,8 +263,8 @@ let usable_storable r h im ids v w =
 
 /// The initial words of a well-formed allocation are storable.
 let alloc_init_storable (r: real_state) (h: cycle_history) (im: I.ideal_memory) (ids: block_id_map)
-    (tag: I.tag_t) (size: nat) (f: I.ideal_fields) (init: seq U64.t)
-  : Lemma (requires sim_inv_parts r h im ids /\ I.wf_event im (I.Alloc tag size f) /\
+    (tag: I.tag_t) (size: nat) (f: I.ideal_fields) (id: I.obj_id) (init: seq U64.t)
+  : Lemma (requires sim_inv_parts r h im ids /\ I.wf_event im (I.Alloc tag size f id) /\
                     fields_rep ids f init)
           (ensures init_storable r tag init /\ Seq.length init == size)
   = match f with
@@ -361,8 +361,8 @@ let nursery_alloc_enabled (r: real_state) (tag: I.tag_t) (size: nat) (init: seq 
 #push-options "--z3rlimit 40"
 let program_step_enabled_given r h im ids e pe =
   match e, pe with
-  | Alloc site tag size init, I.Alloc _ _ f ->
-      alloc_init_storable r h im ids tag size f init;
+  | Alloc site tag size init, I.Alloc _ _ f id ->
+      alloc_init_storable r h im ids tag size f id init;
       infix_tag_val ();
       (match site with
        | InNursery -> nursery_alloc_enabled r tag size init
@@ -370,7 +370,7 @@ let program_step_enabled_given r h im ids e pe =
            alloc_phase_major_alloc_step r tag size init)
   | Write (Major x) i v, I.Write obj _ v' -> major_write_enabled r h im ids x i v obj v'
   | Write (Nursery n) i v, I.Write obj _ v' -> nursery_write_enabled r h im ids n i v obj v'
-  | Read b i, I.Read obj _ ->
+  | Read b i _, I.Read obj _ _ ->
       target_block r h im ids b obj i;
       assert (step r e r)
   | SetRoots _, I.SetRoots _ -> assert (step r e r)
@@ -379,7 +379,7 @@ let program_step_enabled_given r h im ids e pe =
 #push-options "--z3rlimit 40"
 let stores_in_kept_given r h im ids e pe =
   match e, pe with
-  | Alloc _ tag _ init, I.Alloc _ _ f ->
+  | Alloc _ tag _ init, I.Alloc _ _ f _ ->
       (match f with
        | I.Scannable vs ->
            introduce forall (i: nat). i < Seq.length init ==> in_kept r h (Seq.index init i)
