@@ -4755,11 +4755,9 @@ uint64_t
 {
   GC_Impl_Pages_TopMinor_zero_fwd(fa);
   size_t nv = c.tn[0U];
-  size_t m = GC_Impl_Pages_TopMinor_count_young(c.heap, c.tb, nv);
-  size_t len = k0 + m;
-  KRML_CHECK_SIZE(sizeof (uint64_t), len);
-  uint64_t *rv = KRML_HOST_CALLOC(len, sizeof (uint64_t));
-  GC_Impl_Pages_TopMinor_fill_roots(c.heap, c.tb, nv, yr, k0, rv);
+  size_t lr = (size_t)0U;
+  uint64_t *rv = GC_Impl_Pages_TopMinor_gather_roots(c.heap, c.tb, nv, yr, k0, q, &lr);
+  size_t len = lr;
   uint8_t phc = c.pr[0U];
   bool
   ok = GC_Impl_Pages_Minor_minor_collect(c.mh, c.heap, c.t, phc == 1U, rv, len, fa, q, c.tb, nv);
@@ -4952,8 +4950,14 @@ GC_Impl_Pages_TopMark_push_if_rc(uint64_t *tb, size_t *tn, size_t cap, bool rc, 
 }
 
 bool
-GC_Impl_Pages_TopMark_write3(GC_Impl_Pages_TopMark_pcs c, uint64_t obj, uint64_t i, uint64_t w)
+GC_Impl_Pages_TopMark_write3r(
+  GC_Impl_Pages_TopMark_pcs *cp,
+  uint64_t obj,
+  uint64_t i,
+  uint64_t w
+)
 {
+  GC_Impl_Pages_TopMark_pcs c = cp[0U];
   size_t nv = c.tn[0U];
   if (nv < c.tcap)
   {
@@ -4971,6 +4975,13 @@ GC_Impl_Pages_TopMark_write3(GC_Impl_Pages_TopMark_pcs c, uint64_t obj, uint64_t
   }
   else
     return false;
+}
+
+bool
+GC_Impl_Pages_TopMark_write3(GC_Impl_Pages_TopMark_pcs c, uint64_t obj, uint64_t i, uint64_t w)
+{
+  GC_Impl_Pages_TopMark_pcs cp = c;
+  return GC_Impl_Pages_TopMark_write3r(&cp, obj, i, w);
 }
 
 bool
@@ -5390,27 +5401,6 @@ bool GC_Impl_Pages_TopMinor_ysel_tr(uint64_t w)
     x % 8ULL == 0ULL && x >= 8ULL && x < minor_heap_size_u64 && x <= minor_heap_size_u64 - 8ULL;
 }
 
-size_t GC_Impl_Pages_TopMinor_count_young(heap_t heap, uint64_t *tb, size_t n)
-{
-  size_t k = (size_t)0U;
-  size_t m = (size_t)0U;
-  size_t __anf0 = k;
-  bool cond = __anf0 < n;
-  while (cond)
-  {
-    size_t vk = k;
-    size_t vm = m;
-    uint64_t a = tb[vk];
-    uint64_t w = read_word(heap, a);
-    if (GC_Impl_Pages_TopMinor_ysel_tr(w))
-      m = vm + (size_t)1U;
-    k = vk + (size_t)1U;
-    size_t __anf0 = k;
-    cond = __anf0 < n;
-  }
-  return m;
-}
-
 size_t GC_Impl_Pages_TopMinor_push_if(uint64_t *ra, size_t vp, uint64_t w)
 {
   if (GC_Impl_Pages_TopMinor_ysel_tr(w))
@@ -5423,8 +5413,8 @@ size_t GC_Impl_Pages_TopMinor_push_if(uint64_t *ra, size_t vp, uint64_t w)
     return vp;
 }
 
-void
-GC_Impl_Pages_TopMinor_fill_roots(
+size_t
+GC_Impl_Pages_TopMinor_fill_roots_n(
   heap_t heap,
   uint64_t *tb,
   size_t n,
@@ -5460,6 +5450,66 @@ GC_Impl_Pages_TopMinor_fill_roots(
     k = vk + (size_t)1U;
     size_t __anf0 = k;
     cond0 = __anf0 < n;
+  }
+  return pos;
+}
+
+void GC_Impl_Pages_TopMinor_copy_prefix(uint64_t *src, uint64_t *dst, size_t len)
+{
+  size_t i = (size_t)0U;
+  size_t __anf0 = i;
+  bool cond = __anf0 < len;
+  while (cond)
+  {
+    size_t vi = i;
+    uint64_t w = src[vi];
+    dst[vi] = w;
+    i = vi + (size_t)1U;
+    size_t __anf0 = i;
+    cond = __anf0 < len;
+  }
+}
+
+uint64_t
+*GC_Impl_Pages_TopMinor_fill_copy(
+  heap_t heap,
+  uint64_t *tb,
+  size_t n,
+  uint64_t *yr,
+  size_t k0,
+  uint64_t *sa,
+  size_t *lr
+)
+{
+  size_t len = GC_Impl_Pages_TopMinor_fill_roots_n(heap, tb, n, yr, k0, sa);
+  KRML_CHECK_SIZE(sizeof (uint64_t), len);
+  uint64_t *rv = KRML_HOST_CALLOC(len, sizeof (uint64_t));
+  GC_Impl_Pages_TopMinor_copy_prefix(sa, rv, len);
+  lr[0U] = len;
+  return rv;
+}
+
+uint64_t
+*GC_Impl_Pages_TopMinor_gather_roots(
+  heap_t heap,
+  uint64_t *tb,
+  size_t n,
+  uint64_t *yr,
+  size_t k0,
+  uint64_t *q,
+  size_t *lr
+)
+{
+  size_t tot = k0 + n;
+  if (tot <= GC_Impl_Pages_TopMinor_fsz)
+    return GC_Impl_Pages_TopMinor_fill_copy(heap, tb, n, yr, k0, q, lr);
+  else
+  {
+    KRML_CHECK_SIZE(sizeof (uint64_t), tot);
+    uint64_t *sv = KRML_HOST_CALLOC(tot, sizeof (uint64_t));
+    uint64_t *rv = GC_Impl_Pages_TopMinor_fill_copy(heap, tb, n, yr, k0, sv, lr);
+    KRML_HOST_FREE(sv);
+    return rv;
   }
 }
 

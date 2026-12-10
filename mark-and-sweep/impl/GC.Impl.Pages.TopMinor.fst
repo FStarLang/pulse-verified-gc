@@ -209,6 +209,14 @@ let slot_at (o: U64.t) (m k wz: nat)
           (ensures U64.v o + 8 * k < pow2 64 /\ U64.v (CM.slot_word (m, k)) == U64.v o + 8 * k)
   = CM.slot_word_hp m k
 
+/// The address of field `vk` of the block whose first field is at `o`: its
+/// overflow checks proved here, in a small context (design doc §18.28).
+inline_for_extraction
+let field_addr (o vk wz: U64.t)
+  : Pure U64.t (requires U64.v vk < U64.v wz /\ U64.v o + 8 * U64.v wz <= SB.heap_size)
+               (ensures fun a -> U64.v a == U64.v o + 8 * U64.v vk)
+  = U64.add o (U64.mul 8UL vk)
+
 /// **`EAlloc`**: the allocation of the phase, the Fill, then the Fill's
 /// young fields of a scannable block appended to the table, in order.  The
 /// table must have room for the block's fields.
@@ -254,7 +262,7 @@ fn alloc2 (c: cstate) (wz: U64.t{U64.v wz >= 1}) (tag: U64.t{U64.v tag < 256}) (
       if (sc && young_u64 w) {
         let nv = !c.tn;
         slot_at o m (U64.v vk) (U64.v wz);
-        let a = U64.add o (U64.mul 8UL vk);
+        let a = field_addr o vk wz;
         U64.v_inj a (CM.slot_word (reveal m, U64.v vk));
         c.tb.(nv) <- a;
         CM.tbl_snoc tvk (SZ.v nk) (L.append (CP.xc es).w.crem (CM.ypre m sc ws (U64.v vk))) (reveal m, U64.v vk);
@@ -713,6 +721,66 @@ fn fill_roots (heap: heap_t) (tb: A.array U64.t) (n: SZ.t) (yr: A.array U64.t) (
 }
 #pop-options
 
+/// **The roots of the promotion, in one pass** (design doc §18.28): the
+/// program's young roots `yv`, then the table's young words, written into
+/// `ra`, which has room for the whole table; returns how many.  This is
+/// `count_young` and `fill_roots` in one pass over the table (first-fit's
+/// `GC.Impl.FFGen` still uses those two).
+#push-options "--z3rlimit 40"
+fn fill_roots_n (heap: heap_t) (tb: A.array U64.t) (n: SZ.t) (yr: A.array U64.t) (k0: SZ.t) (ra: A.array U64.t)
+  (#g: erased SB.heap) (#tv: erased (Seq.seq U64.t)) (#p: perm) (#yv: erased (Seq.seq U64.t))
+  requires is_heap heap g ** A.pts_to tb tv ** A.pts_to yr #p yv ** A.pts_to ra 'rv **
+           pure (tbl_addrs g tv (SZ.v n) /\ Seq.length yv == SZ.v k0 /\
+                 SZ.v k0 + SZ.v n <= Seq.length 'rv /\ SZ.fits (Seq.length 'rv))
+  returns len: SZ.t
+  ensures exists* rv. is_heap heap g ** A.pts_to tb tv ** A.pts_to yr #p yv ** A.pts_to ra rv **
+          pure (Seq.length rv == Seq.length 'rv /\ Seq.length yv == SZ.v k0 /\
+                SZ.v len == SZ.v k0 + Seq.length (CM.ypre_tbl g tv (SZ.v n)) /\ SZ.v len <= Seq.length rv /\
+                (forall (j: nat). j < SZ.v len ==>
+                   Seq.index rv j == Seq.index (Seq.append yv (CM.ypre_tbl g tv (SZ.v n))) j))
+{
+  let mut i = 0sz;
+  while (SZ.lt !i k0)
+    invariant exists* vi rv.
+      R.pts_to i vi ** A.pts_to ra rv ** A.pts_to yr #p yv **
+      pure (SZ.v vi <= SZ.v k0 /\ Seq.length rv == Seq.length 'rv /\
+            (forall (j: nat). j < SZ.v vi ==> Seq.index rv j == Seq.index yv j))
+    decreases (SZ.v k0 - SZ.v !i)
+  {
+    let vi = !i;
+    let w = yr.(vi);
+    ra.(vi) <- w;
+    i := SZ.add vi 1sz
+  };
+  ypre0 g tv;
+  Seq.append_empty_r (reveal yv);
+  let mut k = 0sz;
+  let mut pos = k0;
+  while (SZ.lt !k n)
+    invariant exists* vk vp rv.
+      R.pts_to k vk ** R.pts_to pos vp ** A.pts_to ra rv ** is_heap heap g ** A.pts_to tb tv **
+      pure (SZ.v vk <= SZ.v n /\ Seq.length rv == Seq.length 'rv /\
+            Seq.length (CM.ypre_tbl g tv (SZ.v vk)) <= SZ.v vk /\
+            SZ.v vp == SZ.v k0 + Seq.length (CM.ypre_tbl g tv (SZ.v vk)) /\
+            (forall (j: nat). j < SZ.v vp ==> Seq.index rv j == Seq.index (Seq.append yv (CM.ypre_tbl g tv (SZ.v vk))) j))
+    decreases (SZ.v n - SZ.v !k)
+  {
+    let vk = !k;
+    let vp = !pos;
+    with rv. assert (A.pts_to ra rv);
+    let a = tb.(vk);
+    let w = read_word heap a;
+    CM.ypre_tbl_step g tv (SZ.v vk);
+    ysel_len w;
+    inv_next yv (CM.ypre_tbl g tv (SZ.v vk)) w rv (SZ.v vp);
+    let vp' = push_if ra vp w;
+    pos := vp';
+    k := SZ.add vk 1sz
+  };
+  !pos
+}
+#pop-options
+
 /// ---------------------------------------------------------------------------
 /// The minor collection
 /// ---------------------------------------------------------------------------
@@ -720,6 +788,97 @@ fn fill_roots (heap: heap_t) (tb: A.array U64.t) (n: SZ.t) (yr: A.array U64.t) (
 module IM = GC.Impl.Pages.Minor
 module V = Pulse.Lib.Vec
 module LV = GC.Spec.Top.PagesLive
+
+/// The first `len` words of `src`, copied into `dst`, which is `len` long.
+fn copy_prefix (src dst: A.array U64.t) (len: SZ.t) (#sv: erased (Seq.seq U64.t)) (#dv0: erased (Seq.seq U64.t))
+  requires A.pts_to src sv ** A.pts_to dst dv0 **
+           pure (SZ.v len <= Seq.length sv /\ Seq.length dv0 == SZ.v len)
+  ensures exists* dv. A.pts_to src sv ** A.pts_to dst dv **
+          pure (Seq.length dv == SZ.v len /\ SZ.v len <= Seq.length sv /\
+                (forall (j: nat). j < SZ.v len ==> Seq.index dv j == Seq.index sv j))
+{
+  let mut i = 0sz;
+  while (SZ.lt !i len)
+    invariant exists* vi dv.
+      R.pts_to i vi ** A.pts_to src sv ** A.pts_to dst dv **
+      pure (SZ.v vi <= SZ.v len /\ SZ.v len <= Seq.length sv /\ Seq.length dv == SZ.v len /\
+            (forall (j: nat). j < SZ.v vi ==> Seq.index dv j == Seq.index sv j))
+    decreases (SZ.v len - SZ.v !i)
+  {
+    let vi = !i;
+    let w = src.(vi);
+    dst.(vi) <- w;
+    i := SZ.add vi 1sz
+  }
+}
+
+/// The roots, in one pass, into the scratch array `sa` (room for the whole
+/// table), then copied into a vector of their exact length, which the
+/// caller frees; their number in `lr`.
+#push-options "--z3rlimit 40"
+fn fill_copy (heap: heap_t) (tb: A.array U64.t) (n: SZ.t) (yr: A.array U64.t) (k0: SZ.t) (sa: A.array U64.t) (lr: R.ref SZ.t)
+  (#g: erased SB.heap) (#tv: erased (Seq.seq U64.t)) (#p: perm) (#yv: erased (Seq.seq U64.t))
+  requires is_heap heap g ** A.pts_to tb tv ** A.pts_to yr #p yv ** A.pts_to sa 'sv ** R.pts_to lr 'l0 **
+           pure (tbl_addrs g tv (SZ.v n) /\ Seq.length yv == SZ.v k0 /\
+                 SZ.v k0 + SZ.v n <= Seq.length 'sv /\ SZ.fits (Seq.length 'sv))
+  returns rv: V.vec U64.t
+  ensures exists* sv' len. is_heap heap g ** A.pts_to tb tv ** A.pts_to yr #p yv ** A.pts_to sa sv' ** R.pts_to lr len **
+          V.pts_to rv (Seq.append yv (CM.ypre_tbl g tv (SZ.v n))) **
+          pure (Seq.length sv' == Seq.length 'sv /\ V.is_full_vec rv /\
+                SZ.v len == SZ.v k0 + Seq.length (CM.ypre_tbl g tv (SZ.v n)))
+{
+  let len = fill_roots_n heap tb n yr k0 sa;
+  with sv. assert (A.pts_to sa sv);
+  let rv = V.alloc 0UL len;
+  V.to_array_pts_to rv;
+  let ra = V.vec_to_array rv;
+  rewrite (A.pts_to (V.vec_to_array rv) (Seq.create (SZ.v len) 0UL)) as (A.pts_to ra (Seq.create (SZ.v len) 0UL));
+  copy_prefix sa ra len;
+  with dv. assert (A.pts_to ra dv);
+  assert (pure (Seq.equal dv (Seq.append yv (CM.ypre_tbl g tv (SZ.v n)))));
+  rewrite (A.pts_to ra dv) as (A.pts_to (V.vec_to_array rv) (Seq.append yv (CM.ypre_tbl g tv (SZ.v n))));
+  V.to_vec_pts_to rv;
+  lr := len;
+  rv
+}
+#pop-options
+
+/// **The collection's roots, in one pass over the table** (design doc
+/// §18.28): the program's young roots `yv`, then the table's young words,
+/// in a vector of their exact length, which the caller frees; their number
+/// in `lr`.  The scratch space is the queue `q` when the roots and the
+/// whole table fit in it (the collection uses the queue only later), else a
+/// vector freed here.
+#push-options "--z3rlimit 40"
+fn gather_roots (heap: heap_t) (tb: A.array U64.t) (n: SZ.t) (yr: A.array U64.t) (k0: SZ.t) (q: A.array U64.t) (lr: R.ref SZ.t)
+  (#g: erased SB.heap) (#tv: erased (Seq.seq U64.t)) (#p: perm) (#yv: erased (Seq.seq U64.t))
+  requires is_heap heap g ** A.pts_to tb tv ** A.pts_to yr #p yv ** A.pts_to q 'qv ** R.pts_to lr 'l0 **
+           pure (tbl_addrs g tv (SZ.v n) /\ Seq.length yv == SZ.v k0 /\
+                 Seq.length 'qv == FA.queue_size /\ SZ.fits (SZ.v k0 + SZ.v n))
+  returns rv: V.vec U64.t
+  ensures exists* qv' len. is_heap heap g ** A.pts_to tb tv ** A.pts_to yr #p yv ** A.pts_to q qv' ** R.pts_to lr len **
+          V.pts_to rv (Seq.append yv (CM.ypre_tbl g tv (SZ.v n))) **
+          pure (Seq.length qv' == FA.queue_size /\ V.is_full_vec rv /\
+                SZ.v len == SZ.v k0 + Seq.length (CM.ypre_tbl g tv (SZ.v n)))
+{
+  let tot = SZ.add k0 n;
+  A.pts_to_len q;
+  if (SZ.lte tot fsz) {
+    fill_copy heap tb n yr k0 q lr
+  } else {
+    let sv = V.alloc 0UL tot;
+    V.to_array_pts_to sv;
+    let sa = V.vec_to_array sv;
+    rewrite (A.pts_to (V.vec_to_array sv) (Seq.create (SZ.v tot) 0UL)) as (A.pts_to sa (Seq.create (SZ.v tot) 0UL));
+    let rv = fill_copy heap tb n yr k0 sa lr;
+    with sv'. assert (A.pts_to sa sv');
+    rewrite (A.pts_to sa sv') as (A.pts_to (V.vec_to_array sv) sv');
+    V.to_vec_pts_to sv;
+    V.free sv;
+    rv
+  }
+}
+#pop-options
 
 /// **The run stopped**: a minor collection's allocation failed.  The state
 /// is the code's; the run is one of `pc` whose last configuration has

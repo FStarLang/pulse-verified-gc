@@ -6108,3 +6108,182 @@ Options:
 Unknown: why count_young's pass costs 15 ns an entry against 8.8 ns for
 akhil's single pass; the last ≈15% of stress's gap; whether option 1 of
 part 1 gives the estimated 3,080 µs.
+
+### 18.28 Fixes 1 and 2 of §18.27: one remembered-set pass, the state by reference (2026-12-10)
+
+Approved by the user for this branch only: changes to
+`GC.Impl.Pages.TopMinor` and `GC.Impl.Pages.TopMark`.  pgc-plug and
+PR #66 are unchanged.  Start-up memory (fix 3) is unchanged.
+
+**What changed.**
+
+- `TopMinor.fill_roots_n` (new): one pass over the table.  It writes the
+  program's young roots `yv`, then the table's young words, into an array
+  with room for the young roots and the whole table (`k0 + n` words), and
+  returns how many it wrote.  Contract: given `tbl_addrs g tv n`,
+  `|yv| = k0` and `k0 + n <= |ra|`, it returns `len = k0 + |ypre_tbl g tv n|`,
+  and the array's first `len` words are `yv ++ ypre_tbl g tv n`.
+- `TopMinor.copy_prefix`, `fill_copy`, `gather_roots` (new).
+  `gather_roots` fills into the queue `q` when `k0 + n` fits in it (the
+  collection uses the queue only later), else into a scratch vector it
+  frees.  It then copies the roots into a vector of exactly their length.
+  Contract: the vector holds `yv ++ ypre_tbl g tv n` and is full; the
+  count is in an out-cell; `q` keeps its length.  Livegraph's table
+  (≈40,500 entries) fits in the queue (262,144 words).
+- `TopMinor.count_young` and `fill_roots` are unchanged.  First-fit's
+  `GC.Impl.FFGen` still uses them, and it is not ours to change here.
+  They are no longer extracted: no extracted function calls them.
+- `TopMark.minor_run3`: contract unchanged.  The body calls
+  `gather_roots` instead of `count_young`, `calloc`, `fill_roots`.
+- `TopMark.write3r` (new): `write3` with the state record behind a
+  reference.  Contract: `write3`'s, plus `R.pts_to cp #q c` in and out;
+  the code reads `c` from `cp`.  Why: the record is 160 bytes, and C
+  passes a struct that large by copying it onto the stack on every call.
+- `TopMark.write3`: contract unchanged.  The body puts `c` in a local
+  cell and calls `write3r`.  The examples still call `write3`.
+- `TopMinor.field_addr` (new, `inline_for_extraction`, `Pure`): the
+  address `o + 8 * vk` with its overflow checks proved in a small
+  context.  `alloc2` and `alloc3` use it; their contracts are unchanged.
+  Why: those two checks in `alloc2` used 64–86% of their rlimit (seed
+  dependent), and in `alloc3` 76%, above the 75% rule.  Now 20% and 48%.
+  The extracted C of `alloc2` and `alloc3` is the same.
+- `crep2`, `crep3`, `end_ok`, `pages_end` and every other contract are
+  unchanged.
+- Bridge (`alloc_gen.c`, trusted glue): the barrier calls
+  `write3r(pages_pcp(), ...)`; `pages_pcp()` stores the nursery record
+  in `vergc_pc`, as `pages_pcs()` does, and returns its address.
+
+**Verification.** No admits or assumes; rlimits 20 and 40.  No-retry
+checks (`--z3refresh`, as the Makefile's impl flags) with query stats:
+TopMinor and TopMark at seeds 0, 1, 2; their dependents at seed 0
+(FFGen, CodeExample, TopRt, CodePagesExample, TopRtExample, CodeEnd,
+Gen.Impl.Extract).  All pass.  Largest share of a query's rlimit:
+TopMinor 24% (`yalloc2`/`alloc2`), TopMark 48% (`alloc3`); new
+functions below 20%.  Extracted and snapshot updated: only the functions
+above changed in `GC_Gen_Impl.{c,h}`.  The runtime rebuilt.  The local
+suites (`tests/`: pages stw and incremental, compare, ff; bytecode and
+native, `VERGC_CHECK_NURSERY=1`) pass.
+
+**Measurements.** Scratch builds outside the repository (session
+scratchpad `perf2/`, `ck7/`): "before" is the code of cc5cc3f7 (the
+§18.27 builds and the checkpoint-5 binaries), "after" this change.
+Before and after interleaved, 5 runs each, on AC power, under
+`caffeinate -i`, at a 1-minute load below 3.5, nothing else running.
+
+*livegraph, per part* (µs per minor collection, medians; timed builds
+as in §18.27):
+
+| part | pages-stw before | after | akhil-stw | pages-inc before | after | akhil-inc |
+|---|---|---|---|---|---|---|
+| whole collection (bridge) | 3877 | **3113** | 3210 | 4568 | **3831** | 3848 |
+| count_young | 635 | – | – | 646 | – | – |
+| calloc + fill_roots | 431 | – | – | 444 | – | – |
+| gather_roots (one pass + copy) | – | **476** | – | – | **514** | – |
+| akhil: bridge table → roots | – | – | 364 | – | – | 359 |
+| zero_fwd | 87 | 81 | – | 85 | 87 | – |
+| promotion | 1377 | 1268 | 1480 | 1596 | 1537 | 1740 |
+| update_promoted_objects | 349 | 333 | 336 | 601 | 572 | 562 |
+| rewrite_heap_slots | 471 | 472 | 477 | 499 | 507 | 502 |
+| minor_heap_reset | 79 | 76 | 75 | 76 | 77 | 74 |
+
+(akhil columns: the after build; akhil's code is unchanged.)  Counts
+per collection, the same before and after: 40,543 (stw) and 40,797 (inc)
+table entries, 779 roots (1 young), 155,268 / 156,587 promoted words.
+
+- The table passes went from 1066 to 476 µs (stw) and 1090 to 514 µs
+  (inc): 11.7 and 12.6 ns an entry, against akhil's 8.8–9.0 ns.
+- Promotion also dropped, by 109 and 59 µs.  Cause not measured; the queue
+  is warm after serving as scratch space, but that is a guess.
+- The whole collection is now 3% below akhil's (stw) and equal (inc) in
+  these timed builds.
+
+*Barrier* (stress 100000 100, stw, 25,021,414 writes; run-twice
+differences as in §18.27, from `/usr/bin/time -l` counts):
+
+| per write | instructions | cycles |
+|---|---|---|
+| pages barrier again, before | +107.0 | +55.9 |
+| pages barrier again, after | +110.0 | +27.7 |
+| ff modify_field again | +8.0 | +2.9 |
+| pages − ff, whole run, before | +83.7 | +62.7 |
+| pages − ff, whole run, after | +92.7 | +26.2 |
+
+- The change saves 36.5 cycles a write and adds 9 instructions a write
+  (`write3r` loads the fields through the pointer).
+- After: the barrier's difference to ff (24.8 cycles) is 95% of the
+  remaining gap (26.2).  It is the block lookup's divide (§18.27: ≈9)
+  and write3r's body; not split further.
+
+*Benchmarks* (6 programs; medians of 5; "before" = pagesB):
+
+| | ff-stw | pages-stw | akhil-stw | before | ff-inc | pages-inc | akhil-inc | before |
+|---|---|---|---|---|---|---|---|---|
+| **wall s** | | | | | | | | |
+| livegraph | 2.36 | 2.49 | 2.45 | 2.73 | 4.49 | 5.17 | 5.13 | 5.52 |
+| stress | 0.54 | 0.81 | 0.83 | 0.97 | 0.51 | 0.76 | 0.83 | 1.00 |
+| bdd | 5.02 | 5.06 | 5.75 | 5.27 | 4.86 | 4.94 | 5.85 | 5.52 |
+| minilight | 1.35 | 1.40 | 1.53 | 1.33 | 1.32 | 1.35 | 1.58 | 1.33 |
+| bt16 | 10.53 | 9.96 | 11.20 | 9.89 | 11.55 | 11.01 | 12.36 | 10.92 |
+| markbench | 14.87 | 15.56 | 15.43 | 16.01 | 15.62 | 18.86 | 19.08 | 19.02 |
+| **GC s** | | | | | | | | |
+| livegraph | 0.996 | 0.965 | 0.955 | 1.039 | 3.060 | 3.619 | 3.581 | 3.768 |
+| stress | 0.148 | 0.146 | 0.230 | 0.143 | 0.141 | 0.155 | 0.226 | 0.145 |
+| bdd | 1.411 | 1.402 | 2.062 | 1.374 | 1.353 | 1.388 | 2.105 | 1.464 |
+| minilight | 0.478 | 0.490 | 0.666 | 0.469 | 0.462 | 0.471 | 0.684 | 0.459 |
+| bt16 | 9.347 | 8.820 | 10.039 | 8.751 | 10.135 | 9.654 | 10.987 | 9.592 |
+| markbench | 14.678 | 14.810 | 14.955 | 14.944 | 15.767 | 19.195 | 19.404 | 19.234 |
+| **minor pause mean µs** | | | | | | | | |
+| livegraph | 2894 | 3050 | 3024 | 3614 | 2908 | 3546 | 3483 | 4256 |
+| stress | 300 | 295 | 471 | 290 | 284 | 314 | 463 | 293 |
+| bdd | 297 | 295 | 436 | 289 | 284 | 291 | 444 | 307 |
+| minilight | 293 | 300 | 410 | 287 | 282 | 286 | 418 | 278 |
+| bt16 | 894 | 869 | 1026 | 859 | 893 | 876 | 1048 | 867 |
+| markbench | 3231 | 3283 | 3558 | 3342 | 3326 | 3460 | 3677 | 3390 |
+| **worst minor pause µs** | | | | | | | | |
+| livegraph | 4985 | 4910 | 5553 | 5539 | 4350 | 5356 | 5602 | 9033 |
+| stress | 4358 | 4331 | 5608 | 4450 | 4333 | 4479 | 5390 | 4403 |
+| bdd | 4167 | 4384 | 4213 | 4323 | 4038 | 4056 | 3860 | 3930 |
+| minilight | 2411 | 2048 | 3173 | 1971 | 2099 | 1917 | 2933 | 1984 |
+| bt16 | 3894 | 6364 | 6522 | 5027 | 3770 | 4557 | 6616 | 5557 |
+| markbench | 5204 | 5704 | 6674 | 8074 | 5394 | 6131 | 7418 | 5440 |
+
+All 240 runs exited 0 with stock's output.  Load at start: median 2.28,
+max 3.50.
+
+- livegraph: the minor pause is now pages/akhil 1.01 (stw) and 1.02
+  (inc); before 1.19 and 1.22.  The one breach of the 5% rule in
+  §18.26 is gone.  GC time pages/akhil 1.01 in both modes.
+- stress: wall pages/ff 1.50 (stw) and 1.49 (inc); before 1.80 and
+  1.96.  GC time is equal.  The rest is the barrier (above).
+- Mean minor pause pages/akhil ≤ 1.02 on all six, both modes; GC time
+  pages/akhil ≤ 1.01.
+- Worst pause: pages above akhil's by more than 5% in one case, bdd
+  inc (4056 against 3860, 1.05).  Against ff: bt16 stw 1.63 and inc
+  1.21, bdd stw 1.05, markbench 1.10 and 1.14, livegraph inc 1.23.  akhil is above ff
+  there too.  §18.26 found such single-run maxima mostly not
+  reproducible; not rerun here.
+- markbench inc: pages 18.86 s against ff 15.62 s (GC 19.2 against
+  15.8).  Pages before (19.02) and akhil (19.08) are the same: not
+  caused by this change, and pages ≤ akhil.  Cause not investigated.
+- minilight wall, pages after against before, is 1.40 against 1.33 (stw)
+  with GC time 0.490 against 0.469.  Within the run-to-run spread of
+  §18.25 (±15% at this load); not investigated.
+
+*OCaml testsuite, pages mode* (VERGC_ALLOC=pages, after the change,
+ci/run-testsuite.sh):
+
+| mode | passed | failed | new failures | skipped | considered | time |
+|---|---|---|---|---|---|---|
+| stw | 2931 | 58 (all expected) | 0 | 41 | 3141 | 55 min |
+| incremental | 2931 | 58 (all expected) | 0 | 41 | 3141 | 64 min |
+
+- Both toolchain builds and both runs exited 0.
+- The 8 expected failures that pass are the same 8 as in §18.26.
+- The failure lists equal §18.26's line for line, in both modes.  That
+  includes ephetest.ml native in incremental mode, a signal 11.  It
+  is on ci/expected-failures.txt.
+
+Unknown: why the one pass costs 11.7–12.6 ns an entry against akhil's
+8.8–9.0; why promotion got faster after the change; the split of the
+remaining 25 cycles a write between the block lookup and write3r's
+body, after the change.

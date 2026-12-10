@@ -606,7 +606,7 @@ fn alloc3 (c: pcs) (wz: U64.t{U64.v wz >= 1}) (tag: U64.t{U64.v tag < 256}) (fs:
         if (sc && TM.young_u64 w) {
           let nk' = !c.tn;
           TM.slot_at o m (U64.v vk) (U64.v wz);
-          let a = U64.add o (U64.mul 8UL vk);
+          let a = TM.field_addr o vk wz;
           U64.v_inj a (CM.slot_word (reveal m, U64.v vk));
           Gl.fill_step (CP.xc es).w.crem tvk (SZ.v nk') m sc ws (U64.v vk);
           c.tb.(nk') <- a;
@@ -815,15 +815,18 @@ fn push_if_rc (tb: A.array U64.t) (tn: R.ref SZ.t) (cap: SZ.t) (rc: bool) (a: U6
 /// first-field address.  When the table is full nothing is done and the
 /// result is false (no event; a minor collection empties it).
 #push-options "--z3rlimit 40"
-fn write3 (c: pcs) (obj: obj_addr) (i: U64.t) (w: U64.t) (#sty: erased style) (#es: erased (list event))
+fn write3r (cp: R.ref pcs) (obj: obj_addr) (i: U64.t) (w: U64.t) (#q: perm) (#c: erased pcs)
+  (#sty: erased style) (#es: erased (list event))
   (o: erased nat) (v: erased M.value)
-  requires crep3 c sty es **
+  requires R.pts_to cp #q c ** crep3 c sty es **
            pure (CR.allowed CP.pc sty (CP.xc es) (EWrite (M.Major o) (U64.v i) v) /\
                  U64.v obj == Abs.pos o + 8 /\ w == W.concv v)
   returns ok: bool
-  ensures (if ok then crep3 c sty (L.append es [EWrite (M.Major o) (U64.v i) v]) else crep3 c sty es) **
-          pure ((CP.xc es).w.crem == [] /\ SZ.v c.tcap > 0 ==> ok)
+  ensures R.pts_to cp #q c **
+          (if ok then crep3 c sty (L.append es [EWrite (M.Major o) (U64.v i) v]) else crep3 c sty es) **
+          pure ((CP.xc es).w.crem == [] /\ SZ.v (reveal c).tcap > 0 ==> ok)
 {
+  let c = !cp;
   unfold crep3;
   with d b tv n. assert (is_minor c.mh d b ** A.pts_to c.tb tv ** R.pts_to c.tn n);
   let nv = !c.tn;
@@ -883,6 +886,23 @@ fn write3 (c: pcs) (obj: obj_addr) (i: U64.t) (w: U64.t) (#sty: erased style) (#
 }
 #pop-options
 
+/// **`write3` with the state by value**: `write3r` on a cell holding it.
+/// The runtime calls `write3r` with its state's address (a 160-byte record
+/// is copied on every call otherwise, design doc §18.28).
+fn write3 (c: pcs) (obj: obj_addr) (i: U64.t) (w: U64.t) (#sty: erased style) (#es: erased (list event))
+  (o: erased nat) (v: erased M.value)
+  requires crep3 c sty es **
+           pure (CR.allowed CP.pc sty (CP.xc es) (EWrite (M.Major o) (U64.v i) v) /\
+                 U64.v obj == Abs.pos o + 8 /\ w == W.concv v)
+  returns ok: bool
+  ensures (if ok then crep3 c sty (L.append es [EWrite (M.Major o) (U64.v i) v]) else crep3 c sty es) **
+          pure ((CP.xc es).w.crem == [] /\ SZ.v c.tcap > 0 ==> ok)
+{
+  let mut cp = c;
+  let ok = write3r cp obj i w o v;
+  ok
+}
+
 /// ---------------------------------------------------------------------------
 /// The minor collection
 /// ---------------------------------------------------------------------------
@@ -907,7 +927,9 @@ let stopped3 (c: pcs) (sty: style) (es: list event) : slprop =
 /// `OutOfRoom` and the run stops (`stopped3`).  Returns the rewritten roots
 /// (`roots_after`: with the caller's major roots `mr`, the members of the
 /// roots' major words after the collection), in a vector the caller frees;
-/// the success flag in `okr`.
+/// the success flag in `okr`.  The roots are gathered in one pass over the
+/// table, with the queue as scratch space (`TopMinor.gather_roots`, design
+/// doc §18.28).
 #push-options "--z3rlimit 40"
 fn minor_run3 (c: pcs) (fa q yr: A.array U64.t) (k0: SZ.t)
   (okr: R.ref bool) (#p: perm) (#yv: erased (Seq.seq U64.t)) (#sty: erased style) (#es: erased (list event))
@@ -942,14 +964,14 @@ fn minor_run3 (c: pcs) (fa q yr: A.array U64.t) (k0: SZ.t)
   with x cv. assert (is_heap c.heap (CP.hof x) ** R.pts_to c.cr cv);
   rewrite (is_heap c.heap (CP.hof x)) as (is_heap c.heap (CP.hof (CP.xc es)));
   rewrite (pages_st c.t (CP.sof x).ps) as (pages_st c.t (CP.sof (CP.xc es)).ps);
-  let m = TM.count_young c.heap c.tb nv;
-  SZ.fits_lte (SZ.v k0 + SZ.v m) (SZ.v k0 + SZ.v c.tcap);
-  let len = SZ.add k0 m;
-  let rv = V.alloc 0UL len;
+  SZ.fits_lte (SZ.v k0 + SZ.v nv) (SZ.v k0 + SZ.v c.tcap);
+  let mut lr = 0sz;
+  let rv = TM.gather_roots c.heap c.tb nv yr k0 q lr;
+  let len = !lr;
   V.to_array_pts_to rv;
   let ra = V.vec_to_array rv;
-  rewrite (A.pts_to (V.vec_to_array rv) (Seq.create (SZ.v len) 0UL)) as (A.pts_to ra (Seq.create (SZ.v len) 0UL));
-  TM.fill_roots c.heap c.tb nv yr k0 ra;
+  rewrite (A.pts_to (V.vec_to_array rv) (Seq.append yv (CM.ypre_tbl (CP.hof (CP.xc es)) tv (SZ.v nv))))
+       as (A.pts_to ra (Seq.append yv (CM.ypre_tbl (CP.hof (CP.xc es)) tv (SZ.v nv))));
   assert (pure (Seq.append yv (CM.ypre_tbl (CP.hof (CP.xc es)) tv (SZ.v nv)) == PD.rsd (CP.xc es) tv (SZ.v n)));
   let phc = !c.pr;
   CP.marking_code x.ph;

@@ -1789,6 +1789,13 @@ static inline GC_Impl_Pages_TopMark_pcs pages_pcs(void) {
     return vergc_pc;
 }
 
+/* The same state by address, for write3r (the barrier): no 160-byte copy
+ * per write (design doc §18.28). */
+static inline GC_Impl_Pages_TopMark_pcs *pages_pcp(void) {
+    vergc_pc.mh = gc_gen_heap.minor;
+    return &vergc_pc;
+}
+
 /* The first-field address of the block holding the major field at `a`
  * (TRUSTED glue: write3 asks it).  A pool page (code 1) holds slots of its
  * class's size from the page start, each a header and then the fields.  A
@@ -1943,7 +1950,7 @@ static void barrier_stats_init(void) {
     atexit(print_barrier_stats);
 }
 
-/* caml_modify / caml_initialize of a major field: write3 (the old value
+/* caml_modify / caml_initialize of a major field: write3r (the old value
  * darkened while marking, the value stored, the slot remembered in the
  * state's table when the block is scannable, the value young and the old
  * one not).  write3 does nothing and returns false only when it must
@@ -1955,7 +1962,7 @@ static int pages_write(value *fp, value val) {
         uint64_t t0 = now_ns();
         uint64_t obj = pages_block_of(a);
         uint64_t t1 = now_ns();
-        while (!GC_Impl_Pages_TopMark_write3(pages_pcs(), obj, (a - obj) / 8, (uint64_t)val)) {
+        while (!GC_Impl_Pages_TopMark_write3r(pages_pcp(), obj, (a - obj) / 8, (uint64_t)val)) {
             stat_pages_grows++;
             pages_grow_table();
         }
@@ -1967,7 +1974,7 @@ static int pages_write(value *fp, value val) {
     }
     uint64_t obj = pages_block_of(a);
     if (__builtin_expect(heap_check, 0)) pages_check_field(a, obj);
-    while (!GC_Impl_Pages_TopMark_write3(pages_pcs(), obj, (a - obj) / 8, (uint64_t)val)) {
+    while (!GC_Impl_Pages_TopMark_write3r(pages_pcp(), obj, (a - obj) / 8, (uint64_t)val)) {
         stat_pages_grows++;
         pages_grow_table();
     }
