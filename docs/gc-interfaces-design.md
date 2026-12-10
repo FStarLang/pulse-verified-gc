@@ -5931,3 +5931,180 @@ Median worst minor pause, µs:
 The scripts: `bench16.py` (campaign, `--resume`, `table`, `ratios`) and
 the testsuite driver are in the session scratchpad, not the repository;
 no source file changed in checkpoint 5.
+
+### 18.27 Three follow-ups of checkpoint 5 measured (2026-12-10)
+
+Measured only; no repository file changed except this section.  Scratch
+builds (session scratchpad `perf2/`): the generated C and the bridge
+copied, with rdtsc timers around each part (`diag2_patch.py`,
+`bridge2_patch.py`), with the barrier run twice (`var_patch.py`), or
+with memory probes (`mem_patch.py`).  Timers are subtracted for their
+own cost; cycles are TSC cycles at 1.9968 GHz.  Instruction and cycle
+counts come from `/usr/bin/time -l`.  Runs were interleaved, on AC power,
+under `caffeinate -i`, at a 1-minute load below 3.5.
+
+**1. livegraph: the verified minor collection against akhil's.**
+Medians of 5 runs; µs per minor collection (each part's total divided
+by the 145–147 minor collections, including those of full collections).
+
+| part | pages-stw | akhil-stw | pages-inc | akhil-inc | ff-stw |
+|---|---|---|---|---|---|
+| whole collection (bridge) | 3747 | 3211 | 4325 | 3759 | 3079 |
+| bridge: root gathering | 12.8 | 12.9 | 14.2 | 14.0 | 337 |
+| bridge: fwd-array memset | 0 | 77 | 0 | 79 | 76 |
+| bridge: remembered set → roots | – | 355 | – | 364 | – |
+| TopMinor.zero_fwd | 82 | – | 82 | – | – |
+| **TopMinor.count_young** | **608** | – | **630** | – | – |
+| **calloc + TopMinor.fill_roots** | **410** | – | **436** | – | – |
+| promotion (Cheney) | 1351 | 1474 | 1576 | 1710 | 1477 |
+| of which akhil's queue fill | – | 80 | – | 79 | – |
+| update_promoted_objects | 341 | 339 | 546 | 555 | 276 |
+| rewrite_heap_slots | 456 | 478 | 471 | 481 | 463 |
+| root rewrite loop | 102 | 106 | 109 | 110 | 108 |
+| minor_heap_reset | 73 | 75 | 73 | 76 | 63 |
+| minor_rt copy back + free | 10 | – | 10 | – | – |
+| bridge: write-back | 0.01 | 2.5 | 0.01 | 2.5 | – |
+| bridge: promoted_words | 253 | 258 | 383 | 385 | 204 |
+
+Counts per minor collection (one counting run per configuration):
+40,500–40,800 remembered-set entries; 779 roots, 1 of them young; 155,000
+promoted words in 40,500–40,800 blocks.  Each remembered slot holds a
+different young block.
+
+- The gap (stw +536 µs, inc +566 µs) is in the remembered-set passes.
+  Pages reads the table twice before the collection:
+  `TopMinor.count_young` (608 µs, 15 ns an entry), then
+  `TopMinor.fill_roots` into a calloc'd array (410 µs, 10 ns an entry).
+  akhil's bridge reads it once (355 µs, 8.8 ns an entry).  Difference
+  +663 µs.
+- Pages is faster elsewhere: promotion −123 µs (akhil fills its whole
+  queue first: 80 µs), the rest −26 µs.  Sum +524 µs, of the measured
+  +536.
+- Both passes are verified code: `GC.Impl.Pages.TopMinor` (count_young,
+  fill_roots), called by `GC.Impl.Pages.TopMark.minor_run3` (a PR #66
+  module).  The bridge and the adapter (minor_rt, its copy back, the
+  young-root selection, the write-back) cost about 11 µs.
+- Why the first pass costs 15 ns an entry and akhil's 8.8 ns: unknown.
+  Both read each slot in the major heap.
+- Against first-fit, the same passes: first-fit gathers the table as
+  roots in the bridge (337 µs).
+- Estimate, not measured: one pass, like akhil's, would bring pages to
+  about 3,080 µs (stw), below akhil's 3,211.
+
+Options (all need approval: verified code, TopMark is PR #66):
+1. One pass in `minor_run3`: allocate `k0 + tn` (tn bounds the young
+   entries) and let `fill_roots` return the count.  Removes
+   `count_young`.  Changes TopMinor and TopMark's minor_run3 and their
+   proofs.
+2. Leave the table's young values to the collection: promote straight
+   from the slots, as `rewrite_heap_slots` already reads them.  Larger
+   change to Pages.Minor and its spec link.
+
+**2. stress: 1.7–1.9× first-fit's wall time with the same GC time.**
+`stress 100000 100` makes 25,021,414 barrier writes (into the `retain_list`
+reference, a major block); `stress 100000 0` makes none.  Medians of 5
+runs (3 for inc):
+
+| | ff-stw | pages-stw | akhil-stw | ff-inc | pages-inc | akhil-inc |
+|---|---|---|---|---|---|---|
+| wall s, retain 100 | 0.68 | 1.19 | 1.26 | 0.62 | 1.17 | 1.21 |
+| user s | 0.64 | 1.14 | 1.20 | 0.60 | 1.13 | 1.18 |
+| sys s | 0.01 | 0.01 | 0.01 | 0.00 | 0.01 | 0.01 |
+| instructions, G | 6.41 | 8.51 | 8.53 | 6.45 | 8.90 | 8.93 |
+| cycles, G | 2.14 | 3.81 | 3.99 | 2.01 | 3.75 | 3.92 |
+| max RSS MB | 11.0 | 14.8 | 16.0 | 11.0 | 14.9 | 16.1 |
+| page reclaims | 3135 | 4101 | 4404 | 3133 | 4138 | 4433 |
+| page faults (I/O) | 0 | 0 | 0 | 0 | 0 | 0 |
+| wall s, retain 0 | 0.39 | 0.39 | 0.41 | | | |
+| instructions, G, retain 0 | 3.42 | 3.42 | 3.44 | | | |
+
+- Memory is not the gap: about 1,000 more page reclaims (4 MB) and no
+  page faults; sys time is the same.
+- The gap is user-mode work with the barrier: +2.10 G instructions and
+  +1.67 G cycles in stw, 84 instructions and 67 cycles a write (65 in the
+  barrier runs' own plain pair, below).  With no
+  barrier writes (retain 0) pages and ff are equal.
+- The barrier, measured by running it a second time per write (warm, so
+  a lower bound; 3 runs each):
+
+  | per write | instructions | cycles | ns |
+  |---|---|---|---|
+  | ff: modify_field again | +8 | +1.9 | +0.4 |
+  | pages: pages_block_of + write3 again | +107 | +57 | +19 |
+  | of which pages_block_of (a divide) | +23 | +8.6 | +3.0 |
+  | of which passing the 160-byte state by value (`rep movsq`, 20 words) to an empty function | +16 | +40 | +14 |
+
+  So write3's by-value state record costs about 40 cycles a write, the
+  block lookup about 9, write3's body about 8.  The barrier difference
+  (≈55 cycles a write) is 83–85% of the measured 65–67.  The other
+  10–12 cycles a write (15–17%) are not located; the warm second pass may
+  understate the first.
+- §18.26's "the barrier explains about 0.1 s" understated it: an rdtsc
+  pair around the whole call measured 16–17.5 against 10–14.6 ns a
+  write.  The difference counts above put it at ≈0.4 s of the ≈0.5 s.
+- Allocation is not the gap.  Timed per call (the per-allocation build,
+  3 runs): about 200,000 major allocations (promotions), pages alloc_ph
+  13–14 ns, ff 14 ns, about 3 ms in all; akhil's hook (alloc_rt) 30–35
+  ns.  No direct major allocation (alloc3) in either percent.
+- akhil-on-pages pays the same barrier, so this is the pages barrier
+  path, not the verified minor collection.
+
+Options:
+1. Pass the state record by reference to write3 (pointer to `pcs`), or
+   give write3 only the fields it uses (heap, pr, tb, tcap, tn, stk, ovr).
+   Removes the 40-cycle copy.  Changes TopMark.write3's signature and
+   its callers' proofs: **approval needed** (TopMark, PR #66).
+2. Bridge-only, no approval: keep `pages_pcs()` from rewriting the nursery
+   record on every write (it copies `gc_gen_heap.minor` into `vergc_pc`
+   each call).  Saves 3 stores, not the copy: small; not measured.
+3. The divide in pages_block_of (bridge, trusted glue): a reciprocal per
+   size class.  §18.25 tried it: no gain on bdd; on stress 1.18–1.54 s
+   against 1.16–1.23 s.  Not worth it.
+
+**3. Pages start-up memory.**  Memory probes (mach `task_info`,
+resident and footprint) after each start-up step; empty program;
+`MIN_EXPANSION_WORDSIZE` as in the benchmarks.
+
+| step | ff, bt18 heap (4 GiB) | pages, bt18 heap | pages, 32 MiB heap (stress) | pages, 256 MiB (livegraph) |
+|---|---|---|---|---|
+| before | 0.8 | 0.8 | 0.8 | 0.8 |
+| heap, mark stack, nursery, fwd array, queue calloc | +0 | +0 | +0 | +0 |
+| caml_page_table_add (OCaml's page table) | +64.0 | +64.0 | +0.5 | +4.0 |
+| page state calloc (tpm, tw, table, run heads) | – | +0 | +0 | +0 |
+| init3: layout step `init` (one header per page) | – | **+512.0** | **+4.0** | **+32.0** |
+| init3: minor_heap_reset (nursery) | – | +2.0 | +2.0 | +2.0 |
+| at exit (MB resident) | 64.9 | 578.9 | 7.4 | 38.9 |
+
+- `zero_heap` is already skipped (trusted start-up, §18.22): the heap is
+  calloc'd and stays untouched until used.
+- `GC.Impl.Pages.Init.init` writes a header word at the start of every
+  32 KB page.  Each write makes one 4 KB OS page resident: heap/8.  That
+  is the whole difference except the nursery's 2 MB.
+- The nursery's 2 MB: first-fit touches it at its first allocations, so
+  this is not extra over a run.
+- The forwarding array and queue are touched at the first minor
+  collection, in both modes.
+- OCaml's page table (64 MB at 4 GiB) is the same in both modes.
+
+Options:
+1. Lay pages out lazily: write a page's header when the allocator first
+   takes the page, not at start-up.  Start-up then touches nothing per
+   page.  Changes Pages.Init, the page invariant (every page has a
+   header), and the allocator's page-taking and sweep proofs: **approval
+   needed** (verified code).
+2. Keep page headers in the page records (`tpm`) instead of the heap.
+   Removes the per-page heap word for good.  A change of the page layout
+   in the spec: **approval needed**, the largest change.
+3. Larger pages (256 KB): headers touch heap/64 (64 MB at 4 GiB).  A
+   verified parameter (`page_wsize`); also changes size-class waste,
+   sweep units and pause sizes: **approval needed**.
+4. Lay out only the part of the heap in use, and extend the layout as
+   the heap grows.  Heap growth is not modelled: **approval needed**.
+5. No code change: reserve a heap closer to what the program uses.
+   Start-up is heap/8 of the reservation (bt18 reserves 4 GiB and peaks
+   at 2.1 GB in pages).  Pages mode cannot grow the heap, so the
+   reservation must still cover the peak.
+
+Unknown: why count_young's pass costs 15 ns an entry against 8.8 ns for
+akhil's single pass; the last ≈15% of stress's gap; whether option 1 of
+part 1 gives the estimated 3,080 µs.
