@@ -5716,3 +5716,218 @@ GC code (pages with and without the barrier reciprocal) differed by up to
 15% in GC time, so single ratios within about 15% are not significant;
 the per-part timings above are the firmer evidence.  An earlier campaign
 on battery (lid closed, a sleep mid-run) is not used.
+
+### 18.26 Pages: the OCaml testsuite and the full benchmarks (checkpoint 5, 2026-12-09)
+
+**OCaml testsuite.**  `VERGC_ALLOC=pages` (`VERGC_MINOR` unset, so pages),
+as testsuite.yml: world.opt and ocamltest built under the mode
+(`ci/build-verified-toolchain.sh`), then `ci/run-testsuite.sh` (`make
+all`, TIMEOUT=300), stw then incremental, one at a time, under
+`caffeinate -i`, on AC power.  Both modes: 2931 passed, 41 skipped of
+3141; stw 55 failed and 3 errors, incremental 54 failed and 4 errors;
+`testsuite_report.py`: 0 new failures in either mode, and 8 expected
+failures now pass in both:
+- the six that pass under first-fit too (§18.21's run of 2026-12-02:
+  eintr.ml bytecode and native, output-complete-obj test.ml 1.1.1 and
+  2.1.1, typing-modules merge_constraint.ml, unboxed-primitive-args
+  test.ml);
+- misc/weaklifetime2.ml, bytecode and native, which pass in pages mode
+  only: under first-fit (ff and akhil) the native program stops on the
+  bridge's check "internal error — unpromoted root" (after the check in
+  incremental, after the full collection in stw; 3 of 3 runs each),
+  while pages writes back the roots minor_rt returns and prints the
+  reference output.  A first-fit follow-up, not investigated here.
+First-fit's run had 2929 passed, 54 failed, 6 errors in both modes; pages
+has the same failures less weaklifetime2's two.  The errors are the
+three statmemprof timeouts (blocking_in_callback native,
+moved_while_blocking bytecode and native, expected failures, in both
+modes) and, in incremental, misc/ephetest.ml native ending with a
+segmentation fault instead of wrong output (an expected failure:
+ephemerons are not implemented); the test's binary segfaults the same
+way under first-fit (ff and akhil) in incremental, 3 of 3, and exits 0
+in stw under all three (in pages stw the suite fails it on its output).  The expected-failure lists are
+unchanged.
+
+**Benchmarks: method.**  The 16 programs of pgc-pages-rt's
+`tools/pages-bench.py` (its sources, heaps and arguments; livegraph at
+32 M words, as in §18.21), native, configurations stock, ff-stw, ff-inc,
+pages-stw, pages-inc and pages with `VERGC_MINOR=akhil` (akhil-stw,
+akhil-inc); 3 interleaved runs (order reversed on the middle run),
+medians; each run started on AC power at a 1-minute load below a limit:
+2.5 at first; the idle Mac's load then stayed above 2.5, so on
+2026-12-09 at 05:50, after 128 of the 336 program runs (all of run 0 and
+16 of run 1), the campaign was stopped and resumed with the limit at 3.5,
+skipping the runs already recorded.  Wall time measured by the driver,
+peak RSS the child's ru_maxrss, GC time and minor pauses from the
+runtime's timers (`VERGC_MAJOR_STATS=1`; not available for stock),
+start-up RSS from an empty program with the same heap and configuration.
+Every output (markbench's timing line masked) is compared with stock's;
+eight of the programs print nothing, so for them the check is an empty
+output and exit code 0.
+
+**Benchmarks: results (campaign c5, 3 runs).**  All 336 program runs
+exited 0 with stock's output.  Load at start: min 1.68, median 2.34, max
+3.45.  Medians:
+
+| Program | stock wall s | ff-stw | pages-stw | akhil-stw | ff-inc | pages-inc | akhil-inc |
+|---|---|---|---|---|---|---|---|
+| hamming | 0.12 | 0.19 | 0.18 | 0.19 | 0.20 | 0.22 | 0.23 |
+| bt16 | 8.80 | 11.51 | 10.23 | 11.61 | 12.21 | 11.40 | 12.78 |
+| bt18 | 44.25 | 55.13 | 48.94 | 56.32 | 60.30 | 57.68 | 61.07 |
+| livemap | 3.53 | 15.90 | 4.53 | 4.58 | 20.22 | 4.92 | 4.99 |
+| livegraph | 2.45 | 2.40 | 2.70 | 2.62 | 4.59 | 5.62 | 5.63 |
+| markbench | 4.18 | 15.86 | 17.00 | 17.05 | 17.23 | 20.95 | 21.58 |
+| minilight | 0.87 | 1.64 | 1.45 | 1.77 | 1.44 | 1.46 | 1.80 |
+| bdd | 3.32 | 6.28 | 5.77 | 6.51 | 5.80 | 5.75 | 6.55 |
+| fft | 2.47 | 4.18 | 4.35 | 4.58 | 4.58 | 4.96 | 5.09 |
+| kb | 2.33 | 3.62 | 3.32 | 3.64 | 3.19 | 3.28 | 3.56 |
+| kb_no_exc | 1.37 | 1.90 | 1.76 | 1.84 | 1.78 | 1.77 | 1.97 |
+| game_of_life | 1.89 | 1.98 | 1.86 | 1.94 | 1.90 | 1.93 | 1.93 |
+| sequence_cps | 1.00 | 3.13 | 3.39 | 4.46 | 2.85 | 3.40 | 4.20 |
+| alloc | 0.48 | 1.52 | 1.29 | 1.74 | 1.32 | 1.32 | 1.76 |
+| durand-kerner-aberth | 0.35 | 0.86 | 0.82 | 1.03 | 0.74 | 0.77 | 0.93 |
+| stress | 0.31 | 0.61 | 1.01 | 1.12 | 0.56 | 1.09 | 1.24 |
+
+| Program | GC s ff / pages / akhil, stw | GC s ff / pages / akhil, inc | minor mean µs ff / pages / akhil, stw | minor mean µs, inc | peak RSS MB stock / ff / pages | start-up RSS MB ff / pages |
+|---|---|---|---|---|---|---|
+| hamming | 0.136 / 0.131 / 0.147 | 0.166 / 0.176 / 0.187 | 2386 / 2512 / 2994 | 2478 / 2617 / 2975 | 32 / 46 / 55 | 2.9 / 20.9 |
+| bt16 | 10.18 / 9.06 / 10.43 | 10.72 / 10.01 / 11.35 | 977 / 890 / 1065 | 950 / 907 / 1084 | 523 / 525 / 483 | 8.9 / 74.9 |
+| bt18 | 49.30 / 43.71 / 50.74 | 52.99 / 50.77 / 54.06 | 1029 / 927 / 1123 | 1082 / 1074 / 1182 | 2253 / 4165 / 2123 | 64.9 / 578.9 |
+| livemap | 14.22 / 2.64 / 2.79 | 18.42 / 2.95 / 3.03 | 19990 / 1984 / 2207 | 25389 / 2050 / 2211 | 191 / 200 / 172 | 2.9 / 28.9 |
+| livegraph | 1.003 / 1.041 / 0.950 | 3.120 / 3.840 / 3.802 | 2863 / 3572 / 2920 | 2849 / 4164 / 3652 | 152 / 199 / 167 | 4.9 / 38.9 |
+| markbench | 15.67 / 16.34 / 16.44 | 17.42 / 21.21 / 21.83 | 3364 / 3759 / 3861 | 3736 / 3730 / 4253 | 799 / 835 / 1143 | 32.9 / 439.9 |
+| minilight | 0.516 / 0.516 / 0.787 | 0.520 / 0.522 / 0.795 | 316 / 316 / 485 | 318 / 317 / 487 | 9 / 13 / 15 | 1.4 / 7.4 |
+| bdd | 1.866 / 1.567 / 2.212 | 1.646 / 1.565 / 2.248 | 393 / 330 / 468 | 346 / 329 / 475 | 19 / 28 / 32 | 1.9 / 12.9 |
+| fft | 2.503 / 2.147 / 2.314 | 3.053 / 2.746 / 2.857 | 1830 / 1655 / 1789 | 1872 / 1619 / 1729 | 172 / 912 / 263 | 8.9 / 121.9 |
+| kb | 1.156 / 1.138 / 1.438 | 1.050 / 1.113 / 1.365 | 591 / 556 / 724 | 532 / 556 / 706 | 8 / 38 / 13 | 1.4 / 7.4 |
+| kb_no_exc | 0.653 / 0.699 / 0.808 | 0.680 / 0.694 / 0.844 | 809 / 839 / 996 | 842 / 830 / 1044 | 9 / 38 / 13 | 1.4 / 7.4 |
+| game_of_life | 0.003 / 0.003 / 0.003 | 0.000 / 0.000 / 0.000 | – | 58 / 158 / 195 | 17 / 18 / 32 | 1.9 / 12.9 |
+| sequence_cps | 1.575 / 1.777 / 2.714 | 1.586 / 1.694 / 2.456 | 274 / 278 / 430 | 276 / 293 / 426 | 3 / 7 / 10 | 1.4 / 7.4 |
+| alloc | 0.841 / 0.808 / 1.255 | 0.835 / 0.831 / 1.274 | 276 / 265 / 411 | 274 / 272 / 418 | 3 / 5 / 10 | 1.4 / 7.4 |
+| durand-kerner-aberth | 0.361 / 0.442 / 0.643 | 0.374 / 0.381 / 0.550 | 296 / 311 / 461 | 307 / 312 / 452 | 3 / 11 / 11 | 1.4 / 7.4 |
+| stress | 0.156 / 0.159 / 0.246 | 0.156 / 0.168 / 0.256 | 310 / 323 / 504 | 314 / 339 / 526 | 7 / 11 / 15 | 1.4 / 7.4 |
+
+(pages' peak RSS is 0.83–1.00 of akhil's, and their start-up RSS is the
+same; inc peak RSS is the stw one ±7%, except livegraph pages 149 MB
+against 167.)
+
+**Pages against akhil-on-pages (the 5% rule: same allocator, verified
+minor collection against akhil's unverified one).**  Pages' wall time is
+0.74–1.03 of akhil's in every program and mode, its GC time 0.64–1.05,
+except **livegraph**: GC time 1.10 (stw; inc 1.01) and minor mean 1.22
+(stw) and 1.14 (inc), confirmed in the 7-run rerun (GC 1.10 / 1.00,
+minor mean 1.20 / 1.17).  So the rule holds everywhere except
+livegraph's minor collection, where the verified minor is 14–22% slower
+per collection than akhil's; elsewhere the verified minor is 3–36%
+faster (minor mean 0.64–0.97).  Not investigated (follow-up).
+
+**Pages against first-fit.**  Wall time:
+- pages faster: bt16 0.89 / 0.93 (stw / inc), bt18 0.89 / 0.96, livemap
+  0.28 / 0.24 (first-fit's minor pauses there reach 437–614 ms; pages'
+  5 ms), minilight 0.88 / 1.02, bdd 0.92 / 0.99, kb 0.92 / 1.03, alloc
+  0.85 / 1.00, hamming stw 0.93, game_of_life 0.94 / 1.02;
+- pages slower: **stress 1.66 / 1.95**, livegraph 1.13 / 1.22, markbench
+  1.07 / 1.22 (GC time 1.04 / 1.22), sequence_cps 1.08 / 1.19, hamming
+  inc 1.11, fft 1.04 / 1.08.
+stress's difference is outside the GC timers (GC time 1.02 / 1.08, 0.16 s
+in all three): it comes with the retained writes (`stress 100000 100`
+does 25.0 M barrier writes; with 0% retained, ff and pages both take
+0.38–0.39 s).  A scratch build with the barrier timed (§18.25's)
+measured 16.4–17.5 ns a write in pages against 10.1–14.6 in ff (stw, 3
+runs): about 0.1 s of the 0.45 s difference; the per-size-class
+reciprocal (§18.25, not applied) did not help (1.18–1.54 s against
+1.16–1.23).  akhil-on-pages is as slow (1.12 / 1.24 s), so this is the
+pages allocator or barrier path, not verification.  The rest is not
+located (follow-up).
+
+Peak RSS: pages is much smaller where first-fit fragments (bt18 0.51,
+fft 0.29, kb 0.35, kb_no_exc 0.35, livegraph 0.75–0.84) and larger on
+small heaps and markbench (1.13–1.77; markbench 1.37).  Start-up RSS is
+5–14× first-fit's (7.4 MB against 1.4 MB at the smallest heap, 579 MB
+against 65 MB for bt18, 440 against 33 for markbench): pages touches its
+initial heap's pages and page table at start-up, first-fit does not.
+Follow-up.
+
+**Both against stock** (wall / peak RSS, ratio of medians; stock has no
+GC timers):
+
+| Program | ff-stw | pages-stw | akhil-stw | ff-inc | pages-inc | akhil-inc |
+|---|---|---|---|---|---|---|
+| hamming | 1.67 / 1.42 | 1.55 / 1.71 | 1.67 / 1.75 | 1.76 / 1.42 | 1.95 / 1.72 | 2.04 / 1.76 |
+| bt16 | 1.31 / 1.01 | 1.16 / 0.92 | 1.32 / 0.93 | 1.39 / 1.01 | 1.30 / 0.93 | 1.45 / 0.93 |
+| bt18 | 1.25 / 1.85 | 1.11 / 0.94 | 1.27 / 0.94 | 1.36 / 1.85 | 1.30 / 1.01 | 1.38 / 1.01 |
+| livemap | 4.50 / 1.04 | 1.28 / 0.90 | 1.30 / 0.91 | 5.73 / 1.04 | 1.39 / 0.95 | 1.41 / 0.96 |
+| livegraph | 0.98 / 1.32 | 1.10 / 1.10 | 1.07 / 1.11 | 1.87 / 1.31 | 2.29 / 0.98 | 2.30 / 1.00 |
+| markbench | 3.79 / 1.05 | 4.07 / 1.43 | 4.08 / 1.43 | 4.12 / 1.05 | 5.01 / 1.43 | 5.16 / 1.43 |
+| minilight | 1.88 / 1.36 | 1.66 / 1.63 | 2.03 / 1.82 | 1.65 / 1.35 | 1.68 / 1.71 | 2.06 / 1.90 |
+| bdd | 1.89 / 1.50 | 1.74 / 1.72 | 1.96 / 1.78 | 1.75 / 1.50 | 1.73 / 1.70 | 1.97 / 1.75 |
+| fft | 1.69 / 5.30 | 1.76 / 1.53 | 1.86 / 1.54 | 1.85 / 5.30 | 2.01 / 1.60 | 2.06 / 1.62 |
+| kb | 1.55 / 4.99 | 1.42 / 1.76 | 1.56 / 1.99 | 1.37 / 4.96 | 1.41 / 1.83 | 1.52 / 2.07 |
+| kb_no_exc | 1.39 / 4.46 | 1.29 / 1.57 | 1.35 / 1.80 | 1.30 / 4.43 | 1.30 / 1.73 | 1.44 / 1.95 |
+| game_of_life | 1.05 / 1.05 | 0.98 / 1.85 | 1.03 / 1.85 | 1.00 / 1.04 | 1.02 / 1.85 | 1.02 / 1.84 |
+| sequence_cps | 3.13 / 2.41 | 3.38 / 3.32 | 4.46 / 3.95 | 2.85 / 2.38 | 3.40 / 3.41 | 4.20 / 4.06 |
+| alloc | 3.18 / 1.92 | 2.69 / 3.38 | 3.63 / 4.07 | 2.75 / 1.92 | 2.75 / 3.38 | 3.68 / 4.08 |
+| durand-kerner-aberth | 2.46 / 3.54 | 2.35 / 3.26 | 2.94 / 3.82 | 2.12 / 3.50 | 2.19 / 3.32 | 2.67 / 3.90 |
+| stress | 1.99 / 1.60 | 3.32 / 2.14 | 3.67 / 2.31 | 1.83 / 1.60 | 3.57 / 2.16 | 4.05 / 2.34 |
+
+Both verified collectors take 0.98–5.7× stock's wall time (markbench,
+sequence_cps, alloc and stress the worst, as in earlier campaigns); pages
+removes first-fit's livemap (4.5–5.7× → 1.3–1.4×) and fft/kb RSS
+(4.5–5.3× → 1.5–1.8×) outliers.
+
+**Worst minor pause: the 7-run rerun (campaign c5w).**  The 3-run
+campaign flagged 18 (program, mode, other) cases where pages' median
+worst pause exceeded first-fit's or akhil's by more than 5%.  The 12
+programs concerned were rerun in all six verified configurations, 7
+interleaved runs (504 program runs, all exit 0 with stock's output;
+load median 2.51, max 3.50, so the absolute times run 5–20% above c5's).
+Median worst minor pause, µs:
+
+| Program | ff-stw | pages-stw | akhil-stw | ff-inc | pages-inc | akhil-inc |
+|---|---|---|---|---|---|---|
+| hamming | 3967 | 5087 | 5096 | 4496 | 4200 | 5752 |
+| bt18 | 7600 | 9204 | 10229 | 9767 | 10910 | 10634 |
+| livemap | 517804 | 5729 | 4766 | 681519 | 5370 | 7232 |
+| livegraph | 5941 | 7454 | 7701 | 5607 | 8462 | 7268 |
+| markbench | 6642 | 6735 | 7153 | 6548 | 7940 | 8904 |
+| bdd | 5044 | 4771 | 5421 | 4937 | 4231 | 4377 |
+| fft | 5006 | 5415 | 7713 | 6246 | 6098 | 7704 |
+| kb | 2268 | 2498 | 3551 | 2796 | 2015 | 3782 |
+| game_of_life | – | – | – | 54 | 169 | 195 |
+| sequence_cps | 1546 | 1795 | 2813 | 2194 | 1858 | 3671 |
+| durand-kerner-aberth | 1617 | 1968 | 3047 | 1665 | 1801 | 2898 |
+| stress | 4963 | 4588 | 5916 | 4663 | 4791 | 5737 |
+
+- Against akhil, 1 of 6 c5 flags holds: livemap stw (1.12 → 1.20); new
+  in c5w: livegraph inc (1.03 → 1.16, with its minor mean, above); bt18 inc
+  (2.60 → 1.03), markbench inc (2.03 → 0.89), livemap inc (1.42 → 0.74),
+  bdd stw and stress inc do not reproduce.
+- Against first-fit, held in both campaigns: hamming stw (1.23 / 1.28),
+  durand-kerner-aberth stw (1.10 / 1.22) and inc (1.19 / 1.08), fft stw
+  (1.71 / 1.08), bt18 inc (1.25 / 1.12), livegraph inc (1.83 / 1.51),
+  markbench inc (2.83 / 1.21), game_of_life inc (58 → 158 µs / 54 → 169:
+  a handful of minor collections; pages' fixed per-minor costs, §18.25);
+  not reproduced: kb, sequence_cps and stress inc; new in c5w: bt18,
+  livegraph, kb and sequence_cps stw (1.10–1.25).
+- In absolute terms pages' worst minor pause is at most 11 ms in every
+  program (c5w), against first-fit's 518–682 ms on livemap.  The flags
+  that hold are 1–4 ms, of the size of the fixed per-minor costs of
+  §18.25 (forwarding array, promoted-words scan, PR #66's
+  update_promoted_objects and minor_heap_reset) plus scheduling noise of
+  a single sample; the worst pause is one sample per run, and flags move
+  between campaigns (8 of 18 did not reproduce, 5 new appeared).
+
+**Follow-ups.**
+1. livegraph: the verified minor collection is 14–22% slower per
+   collection than akhil's on the same allocator (the one breach of the
+   5% rule), and 25–46% slower than first-fit's.
+2. stress: pages (and akhil-on-pages) 1.7–1.9× first-fit's wall time with
+   equal GC time; the barrier explains about a quarter.
+3. Pages' start-up RSS (5–14× first-fit's).
+4. weaklifetime2 under first-fit ("unpromoted root"), above.
+5. §18.25's: PR #66's update_promoted_objects and minor_heap_reset, 3b's
+   nonzero forwarding entries.
+
+The scripts: `bench16.py` (campaign, `--resume`, `table`, `ratios`) and
+the testsuite driver are in the session scratchpad, not the repository;
+no source file changed in checkpoint 5.
