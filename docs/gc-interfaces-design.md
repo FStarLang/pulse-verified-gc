@@ -3853,7 +3853,9 @@ wrappers), not silent assumptions:
   triggers, `ensure_room_for_promotion`).  The theorems hold for every
   order of events, so policy needs no proof, only that it calls wrappers.
 - **Missing runtime features:** finalisers, weak references and ephemerons
-  fail early (commit e56328ed); nothing about them is claimed.
+  fail early: `runtime_gen.patch` refuses them at creation, in
+  `caml_ephemeron_create` and `generic_final_register` (§18.22);
+  nothing about them is claimed.
 - **Gap: the first-fit nursery's shape at a minor collection** (the
   user's decision, 2026-11-28, option (a) of §18.11).  The first-fit
   minor wrapper calls akhil's `minor_collect_with`, whose precondition
@@ -5199,3 +5201,141 @@ the spread within one configuration (up to 11x in bt18 inc, one outlier
 run each) is far larger than any difference between them, so the
 checkpoint-4 flags were noise.  In the same runs ff's mean minor pause is
 0.88-1.002 of akhil's, and wall time 0.92-1.004.
+
+### 18.22 Weak references, ephemerons and finalisers: refused at creation (2026-12-10)
+
+**Symptom.**  `tests/misc/weaklifetime2.ml`, native, built with
+`ci/run-verified.sh`, stopped with "internal error — unpromoted root".
+On this branch: 3 runs of each of ff and akhil, stw and incremental, 12 of
+12 stopped.  In stw the check that fired was "after full collection"
+(`rewrite_root_from_forwarding`); in incremental it was "after check"
+(`write_back_rewritten_roots`).
+
+**The root** (measured with a temporary env-gated print, now removed; all
+four configurations alike).  Root 690 of 720, at collection 4 (stw, the
+full collection) or 3 (incremental, a minor collection):
+- its slot was a C local root (`CAMLparam`/`CAMLlocal`), found on
+  `Caml_state->local_roots`;
+- its value was a nursery address; the word before it was not a header
+  (it read as a pointer), so it named no block;
+- the same value was field 2 (the key) of three major ephemerons, the
+  test's three weak arrays at one index;
+- `ephe_ref_table` had 1497 entries: nothing empties it.
+
+**Cause.**  Read in the code:
+- `Weak.set` of a young value into a major weak array adds the field to
+  `ephe_ref_table` (weak.c `do_set`, 206-212).
+- Stock 4.14 fixes these fields at every minor collection (stock
+  minor_gc.c): a key whose block was promoted is rewritten to the copy, and
+  a dead key and its data become `caml_ephe_none` (379-398); young data of
+  a live ephemeron is promoted (`caml_oldify_mopup`, 326-352); the table is
+  emptied (425).
+- The patched runtime keeps that code under `#if 0`
+  (`runtime_gen.patch`), and `alloc_gen.c` has no ephemeron code.  So after
+  a minor collection a key kept its old nursery address.
+- `Weak.get` copies the key into the `CAMLlocal v` of `optionalize`
+  (weak.c 326) and then calls `caml_alloc_small`, which can start the next
+  minor collection.  That local root then held an address that was no
+  longer a block, so no collection promoted it, and the write-back stopped.
+  That the slot was this `v` is inferred: it was a local root holding a
+  weak key, and `Weak.get` is the only call in the test that copies a key
+  into a local root and allocates.
+- The major side has the same gap (read; one case measured).  Ephemerons
+  are `Abstract_tag` blocks (251, `no_scan_tag`; `GC.Impl.MarkBounded.fst`
+  82-88), so the verified mark does not scan them.  It does not clear keys
+  whose blocks it frees (stock's `Phase_clean`, major_gc.c 831, 856-870),
+  and it does not keep an ephemeron's data alive (stock's `mark_ephe_aux`,
+  498).  With the minor side patched in a trial (since removed), stw (ff
+  and akhil) showed one local root inside a free major block at collection
+  22: a weak key whose block had been swept.
+
+**Why "fail early" did not hold.**  The trusted list (above) says
+finalisers, weak references and ephemerons fail early, citing commit
+e56328ed.  That commit added `VERGC_UNSUPPORTED` to `caml_ephemeron_create`
+and `generic_final_register`.  It is only on the branch
+`sheera/unsupported-weak-finalise-roots` (one commit on 5623c7f6); neither
+this branch nor `origin/main` contains it.  On this branch the only
+fail-early checks were PR #38's `VERGC_STOCK_GC_UNREACHABLE` (stock
+collector entry points) and `Obj.truncate`.  So `Weak.create` and
+`Weak.set` ran.
+
+**Pages had the same hidden problem** (pgc-pinc `alloc_gen.c`, read
+only).  It has no ephemeron code either.  `pages_minor` writes every young
+root back with no check (`*py_locs[i] = py_vals[i]`), and the first-fit
+write-backs are skipped under `alloc_pages`.  `GC.Impl.Pages.TopRt.minor_rt`
+requires the young roots to be the model's young roots (`yv == LV.yroots
+...`); a stale address breaks that trusted condition.  What pages wrote
+into the slot is unknown (not built there).  The test ignores the result
+of `Weak.get`, which may be why its output was still right.
+
+**PR #66 has the same gap** (pgc-plug, branch `sheera/gc-plug` at
+7cf9e508, read only; `gh` is not installed, so not checked against
+GitHub).  Its `alloc_gen.c` has no ephemeron code; `scan_minor_root`,
+`collect_minor_roots_and_refs` and the write-backs do not differ from this
+branch's; its `runtime_gen.patch` was byte-identical to this branch's
+before the change below.
+
+**Decision (the user's, 2026-12-10).**  The verified collector does not
+support weak references, ephemerons or finalisers.  The bridge does not
+get partial support; their creation is refused.
+
+**Change (`runtime_gen.patch`, next to `VERGC_STOCK_GC_UNREACHABLE` in
+misc.h).**
+- `VERGC_NO_WEAK()`: "verified gen GC: weak references and ephemerons are
+  not supported", called first in `caml_ephemeron_create` (weak.c 112).
+  Every ephemeron and weak array is made there: `caml_ephe_create`
+  (`Obj.Ephemeron.create`, so `Ephemeron.K1`, `K2`, `Kn`) and
+  `caml_weak_create` (`Weak.create`) call it.
+- `VERGC_NO_FINALISERS()`: "verified gen GC: finalisers are not
+  supported", called first in `generic_final_register` (finalise.c 356),
+  which `caml_final_register` (`Gc.finalise`) and
+  `caml_final_register_called_without_value` (`Gc.finalise_last`) call.
+- Both come before argument checks, so even an invalid call stops.
+- The compiler, `ocamltest` and the tools use none of these (grep of their
+  sources), so the toolchain still runs on this runtime.
+
+Measured after a rebuild of every runtime variant: weaklifetime2 stops at
+once with the new message, bytecode and native, under ff and akhil, stw
+and incremental.  `Ephemeron.K1.make`, `K2.make`, `Kn.make`,
+`Obj.Ephemeron.create`, `Weak.create`, `Gc.finalise` and
+`Gc.finalise_last` each stop at once with their message; a program using
+none of them runs.
+
+Custom blocks' C finalisers (`custom_operations.finalize`) are a different
+mechanism and are not covered here.  Whether the verified collector runs
+them is not checked.
+
+**OCaml testsuite (2026-12-10, `VERGC_MINOR` unset so ff,
+`VERGC_CHECK_HEAP=1`, stw then incremental, under `caffeinate -i` on AC
+power).**  Both modes: 2912 passed, 77 failed (60 expected, 17 new), 41
+skipped, of 3141.  Against the 2026-12-02 first-fit run (2929 passed), the
+only changes are these 17 new failures, the same in both modes.  The 6
+tests that newly passed on 12-02 pass again.
+
+| Test | Modes | Uses | Message |
+|---|---|---|---|
+| backtrace/backtraces_and_finalizers.ml | native | `Gc.finalise` | finalisers |
+| basic/opt_variants.ml | native, bytecode | `Weak.Make` | weak |
+| lib-bigarray/weak_bigarray.ml | native, bytecode | `Weak.create` | weak |
+| lib-hashtbl/htbl.ml | native, bytecode | `Ephemeron.K1/K2/Kn.Make` | weak |
+| lib-marshal/intern_final.ml | native, bytecode | `Gc.create_alarm` (uses `Gc.finalise`) | finalisers |
+| misc/ephe_infix.ml | native, bytecode | `Weak.create`, `Ephemeron.K1` | weak |
+| misc/ephe_issue9391.ml | native, bytecode | `Ephemeron.K1.create` | weak |
+| misc/finaliser.ml | native, bytecode | `Gc.finalise`, `Gc.finalise_last` | finalisers |
+| misc/weaktest.ml | native, bytecode | `Weak.Make`, `Gc.create_alarm` | weak |
+
+Each is a signal 6 abort; its output holds the message in the last column
+(read from the `_ocamltest` outputs).  I read each source: all use weak
+arrays, ephemerons or finalisers.
+
+Expected failures that now stop on the new messages: alloc_async,
+callstack, opaque (`Gc.finalise`); ephe-c-api/test, ephe_infix_new,
+ephetest, ephetest2, ephetest2_new, ephetest3, ephetest_new, weaklifetime,
+weaklifetime2, pr5233, t340-weak, t350-heapcheck.  They failed before too.
+Why each failed on 12-02 is unknown: those logs are gone.
+
+The 17 are now in `ci/expected-failures.txt` (they fail in both modes, so
+not in `expected-failures-incremental.txt`), each test under the comment
+"uses weak references, ephemerons or finalisers: refused at creation
+(§18.22)".  `ci/testsuite_report.py` on both logs then reports 0 new
+failures (exit 0); the 6 newly passing tests are still listed.
