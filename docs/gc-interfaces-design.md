@@ -5031,21 +5031,66 @@ unchanged, and `alloc2`'s and `alloc3`'s Fill still use them.
 calls `GC.Impl.FFGen` today, so this is latent; it is to be fixed when
 FFGen is connected to a runtime.
 
-**Checks (2026-12-12).**  Full clean `gmake -k -j3 verify` in a scratch
-worktree with this change, nothing else running, under `caffeinate -i`: 654
-files checked, 499 `Verified module` lines (as at §18.19), 8877 s; one error,
-the known Darwin timeout in akhil's `GC.Gen.Run.NurseryFrame` line 185,
-unrelated.  `TopMinor`, `TopMark` and their dependents (`CodeEnd`,
-`CodeExample`, `CodePagesExample`, `FFGen`) verified.  No admits or assumes
-beyond the usual interfaces without implementations (`GC.Impl.ArrayWord`,
-`GC.Spec.ZeroAddr`).  `TopMinor` and `TopMark` at Z3 seeds 0, 1 and 2, one at
-a time, without `--retry`, with `--z3refresh` and `--query_stats` (s):
-TopMinor 290, 260, 266; TopMark 372, 359, 355; no query failed.  Largest
-share of the rlimit, over the three seeds, of the changed functions:
-`write3` 5.8/40 (14%), `fill_roots` 0.54/40, `count_young` 0.18/40,
-`push_if` 0.04/20, `tmo_id` 0.01/20, `young_tr` and `ysel_tr` 0.  Not
-changed, and above 75%: `TopMinor.alloc2` 34.2/40 (86%, seed 2; 64% at
-seeds 0 and 1) and `TopMark.alloc3` 30.5/40 (76%, seed 0), the same figures
-pgc-pinc measured before its fix (its `field_addr`, in 0e02a2f5).  The
-extracted pages C (`mark-and-sweep/pages-c`, which does not include
-`TopMinor` or `TopMark`) is unchanged.
+**Ported from pgc-pinc 0e02a2f5: `field_addr` only.**  `alloc2` and
+`alloc3` were at 86% and 76% of their rlimit (figures below).  pgc-pinc's
+0e02a2f5 moved their field-address overflow checks into a small helper,
+`TopMinor.field_addr o vk wz` (`o + 8 * vk`, under `vk < wz` and
+`o + 8 * wz <= heap_size`, proved in its own small context;
+`inline_for_extraction`).  Only that helper and its two uses (`alloc2`'s and
+`alloc3`'s `let a = field_addr o vk wz`) are taken.  Nothing else from that
+commit is taken: no `write3r`, `gather_roots`, `fill_copy`, `copy_prefix` or
+`minor_run3` change.  No contract, specification or proof statement changed,
+and no rlimit was raised.
+
+**Checks (2026-12-12, before `field_addr`).**  Full clean `gmake -k -j3
+verify` in a scratch worktree with the young-word change, nothing else
+running, under `caffeinate -i`: 654 files checked, 499 `Verified module`
+lines (as at §18.19), 8877 s; one error, the known Darwin timeout in akhil's
+`GC.Gen.Run.NurseryFrame` line 185, unrelated.  Largest share of the rlimit
+over Z3 seeds 0, 1 and 2: `write3` 5.8/40 (14%), `fill_roots` 0.54/40,
+`count_young` 0.18/40, `push_if` 0.04/20, `tmo_id` 0.01/20, `young_tr` and
+`ysel_tr` 0.  Not changed by it, and above 75%: `TopMinor.alloc2` 34.2/40
+(86%, seed 2) and `TopMark.alloc3` 30.5/40 (76%, seed 0), as pgc-pinc
+measured before its `field_addr`.
+
+**Checks (2026-12-13, with `field_addr`).**  The CI verify steps, run in a
+scratch worktree at c4622f32 plus `field_addr`, under `caffeinate -i`, from
+a clean cache:
+- `make -k -j4`: 499 `Verified module` lines, with `TopMinor`, `TopMark`,
+  `CodeEnd`, `CodeExample`, `CodePagesExample` and `FFGen` among them.  The
+  only error is `NurseryFrame` line 185 again, which timed out at seeds 1 to
+  6 on this machine.
+- `make -C spot`: one Darwin timeout in `GC.SPOT.MutatorRun` line 198,
+  which passed at seed 3.
+- Neither the `spot` nor the `generational` dependency graph contains
+  `TopMinor` or `TopMark`.
+- With `NurseryFrame` lax-checked in the throwaway cache, only so that
+  extraction could run, `make extract` and `make -C generational snapshot`
+  left `generational/snapshot` unchanged apart from each file's KaRaMeL
+  invocation line.
+- No admits or assumes beyond the usual interfaces without implementations.
+
+`TopMinor` and `TopMark` at seeds 0, 1 and 2, one at a time, without
+`--retry`, with `--z3refresh` and `--query_stats`, passed with no failed
+query (s): TopMinor 147, 153, 156; TopMark 249, 239, 246.  Share of the
+rlimit at seeds 0, 1, 2:
+
+| Function | Seed 0 | Seed 1 | Seed 2 |
+|---|---|---|---|
+| `alloc2` | 7.8/40 | 8.3/40 | 9.3/40 (23%) |
+| `alloc3` | 19.2/40 (48%) | 17.8/40 | 19.0/40 |
+| `field_addr` | 0.02/20 | 0.03/20 | 0.03/20 |
+
+The other changed functions are as before: `write3` 5.8/40 (14%),
+`fill_roots` 0.54/40.  No function in either module reaches 50%; after
+`alloc3`, the next largest is `yalloc2`, at 9.6/40 (24%).  Every rlimit is
+20 or 40.  The committed extracted C (`mark-and-sweep/pages-c`,
+`generational/snapshot`) includes neither `TopMinor` nor `TopMark`, and is
+unchanged.
+
+The testsuite workflow (setup, bytecode and native smoke tests, known gaps,
+`world.opt`, `ocamltest`, `testsuite make all`, `ci/testsuite_report.py`),
+run with `VERGC_MAJOR=stw` and with `VERGC_MAJOR=incremental`: each mode
+considered 3141 tests, with 2929 passed, 54 failed and 6 errors.  No failure
+was new; all 66 expected failures are listed, and 6 of them now pass.  The
+smoke tests passed, and no known gaps were reported.

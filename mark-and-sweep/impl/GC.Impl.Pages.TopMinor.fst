@@ -209,6 +209,14 @@ let slot_at (o: U64.t) (m k wz: nat)
           (ensures U64.v o + 8 * k < pow2 64 /\ U64.v (CM.slot_word (m, k)) == U64.v o + 8 * k)
   = CM.slot_word_hp m k
 
+/// The address of field `vk` of the block whose first field is at `o`: its
+/// overflow checks proved here, in a small context (design doc §18.20).
+inline_for_extraction
+let field_addr (o vk wz: U64.t)
+  : Pure U64.t (requires U64.v vk < U64.v wz /\ U64.v o + 8 * U64.v wz <= SB.heap_size)
+               (ensures fun a -> U64.v a == U64.v o + 8 * U64.v vk)
+  = U64.add o (U64.mul 8UL vk)
+
 /// **`EAlloc`**: the allocation of the phase, the Fill, then the Fill's
 /// young fields of a scannable block appended to the table, in order.  The
 /// table must have room for the block's fields.
@@ -254,7 +262,7 @@ fn alloc2 (c: cstate) (wz: U64.t{U64.v wz >= 1}) (tag: U64.t{U64.v tag < 256}) (
       if (sc && young_u64 w) {
         let nv = !c.tn;
         slot_at o m (U64.v vk) (U64.v wz);
-        let a = U64.add o (U64.mul 8UL vk);
+        let a = field_addr o vk wz;
         U64.v_inj a (CM.slot_word (reveal m, U64.v vk));
         c.tb.(nv) <- a;
         CM.tbl_snoc tvk (SZ.v nk) (L.append (CP.xc es).w.crem (CM.ypre m sc ws (U64.v vk))) (reveal m, U64.v vk);

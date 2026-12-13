@@ -606,7 +606,7 @@ fn alloc3 (c: pcs) (wz: U64.t{U64.v wz >= 1}) (tag: U64.t{U64.v tag < 256}) (fs:
         if (sc && TM.young_u64 w) {
           let nk' = !c.tn;
           TM.slot_at o m (U64.v vk) (U64.v wz);
-          let a = U64.add o (U64.mul 8UL vk);
+          let a = TM.field_addr o vk wz;
           U64.v_inj a (CM.slot_word (reveal m, U64.v vk));
           Gl.fill_step (CP.xc es).w.crem tvk (SZ.v nk') m sc ws (U64.v vk);
           c.tb.(nk') <- a;
