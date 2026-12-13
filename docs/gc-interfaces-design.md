@@ -5001,3 +5001,51 @@ module` lines (496 before plus `FFWCoalHeap`, `FFWCoal` and `T1Phys`),
 "admitted" lines are the usual interfaces without implementations
 (`GC.Impl.ArrayWord`, `GC.Spec.ZeroAddr`, Pulse/F* library), the same as
 at step 2.
+
+### 18.20 Young words as the runtime stores them (pages wrappers, 2026-12-12)
+
+**What changed.**  The model's young pointer is a nursery offset
+(`Word.is_young_w`: aligned, `8 <= w < minor_heap_size`), but OCaml stores
+a young value in a field as its absolute address (`minor_base_addr +
+offset`).  Three pages wrappers tested the stored word as an offset, so at
+run time `TopMark.write3` would never remember a store of a young value into
+a major block, and `TopMinor.count_young` and `fill_roots` would add no
+remembered slot's young target to the promotion's roots.  They now
+translate first, as akhil's barrier does (`GC.Gen.Barrier.is_young`):
+`TopMinor.young_tr` and `ysel_tr` are `young_u64` and `ysel_u64` of
+`to_minor_offset_u64 w`, with the same refinements, proved by `tmo_id`
+(`to_minor_offset w == w`, from `GC.Gen.Base.to_minor_offset_in_minor_range`
+and the trusted `to_minor_offset_stable_above_minor`, the lemma
+`CodeFFMinor.young_eq` already rests on).  `write3` remembers by `young_tr`,
+`count_young` counts by `ysel_tr`, and `fill_roots`' `push_if` pushes the
+translated word (in the model, the same word).  This ports pgc-pinc's
+f1401ecd and the `TopMinor` part of bfed293d (`young_tr` and `ysel_tr` not
+`inline_for_extraction`, for KaRaMeL).
+
+**No statement changed.**  No specification, proof statement or other
+module changed; nothing new is trusted.  `young_u64` and `ysel_u64` are
+unchanged, and `alloc2`'s and `alloc3`'s Fill still use them.
+
+**Latent in first-fit.**  `GC.Impl.FFGen.writeg` (its remember test) and
+`allocg`'s Fill still test the raw word with `TM.young_u64`.  No runtime
+calls `GC.Impl.FFGen` today, so this is latent; it is to be fixed when
+FFGen is connected to a runtime.
+
+**Checks (2026-12-12).**  Full clean `gmake -k -j3 verify` in a scratch
+worktree with this change, nothing else running, under `caffeinate -i`: 654
+files checked, 499 `Verified module` lines (as at §18.19), 8877 s; one error,
+the known Darwin timeout in akhil's `GC.Gen.Run.NurseryFrame` line 185,
+unrelated.  `TopMinor`, `TopMark` and their dependents (`CodeEnd`,
+`CodeExample`, `CodePagesExample`, `FFGen`) verified.  No admits or assumes
+beyond the usual interfaces without implementations (`GC.Impl.ArrayWord`,
+`GC.Spec.ZeroAddr`).  `TopMinor` and `TopMark` at Z3 seeds 0, 1 and 2, one at
+a time, without `--retry`, with `--z3refresh` and `--query_stats` (s):
+TopMinor 290, 260, 266; TopMark 372, 359, 355; no query failed.  Largest
+share of the rlimit, over the three seeds, of the changed functions:
+`write3` 5.8/40 (14%), `fill_roots` 0.54/40, `count_young` 0.18/40,
+`push_if` 0.04/20, `tmo_id` 0.01/20, `young_tr` and `ysel_tr` 0.  Not
+changed, and above 75%: `TopMinor.alloc2` 34.2/40 (86%, seed 2; 64% at
+seeds 0 and 1) and `TopMark.alloc3` 30.5/40 (76%, seed 0), the same figures
+pgc-pinc measured before its fix (its `field_addr`, in 0e02a2f5).  The
+extracted pages C (`mark-and-sweep/pages-c`, which does not include
+`TopMinor` or `TopMark`) is unchanged.
