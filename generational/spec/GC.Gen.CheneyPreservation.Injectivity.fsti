@@ -54,7 +54,6 @@ val cheney_promote_fwd_normal_injective (ph: gc_phase)
                     AllocLemmas.fl_valid major fp heap_words /\
                     AllocLemmas.fl_chain_terminates major fp heap_words /\
                     chain_objects_blue major fp /\
-                    minor_infix_wf minor /\
                     minor_wf minor)
            (ensures fwd_normal_injective (cheney_promote ph minor major fp roots).fwd_map
                                          (cheney_promote ph minor major fp roots).major_final)
@@ -65,7 +64,6 @@ val cheney_promote_fwd_targets_not_blue (ph: gc_phase)
                     AllocLemmas.fl_valid major fp heap_words /\
                     AllocLemmas.fl_chain_terminates major fp heap_words /\
                     chain_objects_blue major fp /\
-                    minor_infix_wf minor /\
                     minor_wf minor)
           (ensures fwd_targets_not_blue (cheney_promote ph minor major fp roots).fwd_map
                                         (cheney_promote ph minor major fp roots).major_final)
@@ -76,7 +74,6 @@ val cheney_promote_fwd_noninfix_sources_in_minor_objects (ph: gc_phase)
                     AllocLemmas.fl_valid major fp heap_words /\
                     AllocLemmas.fl_chain_terminates major fp heap_words /\
                     chain_objects_blue major fp /\
-                    minor_infix_wf minor /\
                     minor_wf minor)
           (ensures fwd_noninfix_sources_in_minor_objects
                      minor
@@ -89,7 +86,6 @@ val cheney_promote_fwd_normal_targets_disjoint_from_old_nonblue (ph: gc_phase)
                     AllocLemmas.fl_valid major fp heap_words /\
                     AllocLemmas.fl_chain_terminates major fp heap_words /\
                     chain_objects_blue major fp /\
-                    minor_infix_wf minor /\
                     minor_wf minor)
           (ensures fwd_normal_targets_disjoint_from_old_nonblue
                      (cheney_promote ph minor major fp roots).fwd_map

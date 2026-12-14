@@ -74,7 +74,7 @@ private let fwd_minor_source_in_minor_objects (ph: gc_phase)
 
 /// Generalisation of the above to interior nursery addresses.  A forwarded
 /// address either *is* a minor object (the non-interior case above) or is an
-/// infix inside one, and `minor_infix_wf` puts the enclosing closure in
+/// infix inside one, and `is_infix_in_minor` puts the enclosing closure in
 /// `minor_objects` outright --- no appeal to the forwarding map is needed for
 /// that half.  Either way the resolved address is an enumerated minor object,
 /// which is exactly the hypothesis the resolution-aware classifiers want.

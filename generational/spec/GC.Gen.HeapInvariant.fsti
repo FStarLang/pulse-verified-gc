@@ -110,8 +110,10 @@ val major_heap_shape (major: heap) (fp: U64.t) : prop
 [@@"opaque_to_smt"]
 val minor_major_fields_no_blue (minor: minor_state) (major: heap) : prop
 
-/// Minor-heap shape: bump/layout validity, runtime guard completeness, and
-/// infix validity.
+/// Minor-heap shape: bump/layout validity, and every scanned field of a
+/// nursery object followed safely (`GC.Gen.MinorHeap.minor_fields_follow`:
+/// the run-time guards and the infix branch agree with the object walk at
+/// every value the collection reads from the nursery).
 ///
 /// There is deliberately *no* no-scan clause here.  The nursery scan window is
 /// `GC.Gen.MinorHeap.minor_scan_wosize`, which is 0 on a tag >= No_scan_tag
@@ -166,14 +168,32 @@ val major_heap_shape_walk (major: heap) (fp: U64.t)
 val minor_heap_shape_elim (minor: minor_state)
   : Lemma (requires minor_heap_shape minor)
            (ensures minor_wf minor /\
-                    minor_guards_complete minor /\
-                    minor_infix_wf minor)
+                    minor_fields_follow minor)
 
 val minor_heap_shape_intro (minor: minor_state)
   : Lemma (requires minor_wf minor /\
+                    minor_fields_follow minor)
+          (ensures minor_heap_shape minor)
+
+/// The shape the mark-and-sweep pages instance states its minor collection
+/// with: the guards complete, and the infix headers well formed, at every
+/// address of the nursery (`GC.Gen.MinorHeap.minor_guards_complete`,
+/// `minor_infix_wf`).  It implies `minor_heap_shape`.
+[@@"opaque_to_smt"]
+val minor_heap_shape_complete (minor: minor_state) : prop
+
+val minor_heap_shape_complete_elim (minor: minor_state)
+  : Lemma (requires minor_heap_shape_complete minor)
+           (ensures minor_wf minor /\
+                    minor_guards_complete minor /\
+                    minor_infix_wf minor /\
+                    minor_heap_shape minor)
+
+val minor_heap_shape_complete_intro (minor: minor_state)
+  : Lemma (requires minor_wf minor /\
                     minor_guards_complete minor /\
                     minor_infix_wf minor)
-          (ensures minor_heap_shape minor)
+          (ensures minor_heap_shape_complete minor)
 
 val minor_major_fields_no_blue_no_pointer_fields
   : minor:minor_state -> major:heap ->
@@ -199,6 +219,9 @@ val collection_heap_shape_intro (minor: minor_state) (major: heap) (fp: U64.t)
 
 /// Resetting the nursery clears stale headers and makes all minor-side shape
 /// and cross-generation minor-pointer obligations vacuous.
+val minor_reset_heap_shape_complete (minor: minor_state)
+  : Lemma (ensures minor_heap_shape_complete (minor_reset minor))
+
 val minor_reset_heap_shape (minor: minor_state)
   : Lemma (ensures minor_heap_shape (minor_reset minor))
 

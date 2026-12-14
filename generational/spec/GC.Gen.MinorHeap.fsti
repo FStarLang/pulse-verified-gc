@@ -153,8 +153,9 @@ let minor_can_alloc (ms: minor_state) (wosize: nat) : bool =
 /// mutually recursive closure group is one `Alloc_small(blksize, Closure_tag)`
 /// followed by plain body stores of `Make_header(i * 3, Infix_tag, ...)`
 /// (`runtime/interp.c:575`), so `Alloc_small` is never called with `Infix_tag`.
-/// Nursery infix headers are supported and constrained by `minor_infix_wf`
-/// below; they arrive through body writes, not through this function.
+/// Nursery infix headers are supported (`is_infix_in_minor` below says what
+/// a real one is); they arrive through body writes, not through this
+/// function.
 val minor_alloc_spec (ms: minor_state) (wosize: nat{wosize > 0 /\ wosize <= max_young_wosize})
                      (tag: nat{tag < 256 /\ tag <> 249})
   : Tot minor_alloc_result
@@ -254,18 +255,21 @@ val minor_scan_wosize_cases (ms: minor_state) (obj: U64.t)
 /// Infix Object Detection
 /// ---------------------------------------------------------------------------
 
-/// An address in the minor heap points to an infix sub-object if its
-/// header tag is Infix_tag (249). Infix headers reside WITHIN the body of
-/// a parent closure (tag=247) and encode the byte offset back to the parent
-/// in the wosize field.
-let is_infix_in_minor (ms: minor_state) (addr: U64.t) : GTot bool =
+/// The run-time test for an infix address: an aligned nursery address whose
+/// header word reads as Infix_tag (249).  Infix headers reside WITHIN the body
+/// of a parent closure (tag=247) and encode the byte offset back to the parent
+/// in the wosize field.  The test reads one word and cannot tell a real infix
+/// header from an ordinary field that happens to hold the same bits (the int
+/// 124 is the word 249): `is_infix_in_minor` below adds what makes it real.
+let minor_infix_header (ms: minor_state) (addr: U64.t) : GTot bool =
   U64.v addr >= 8 && U64.v addr < minor_heap_size && U64.v addr % 8 = 0 &&
   minor_tag ms addr = 249
 
 /// Compute the parent closure's val-address from an infix val-address.
 /// The infix header's wosize field encodes the word offset from infix val
 /// to parent val: parent = infix_val - wosize * 8.
-/// Returns 0 if the offset would underflow (defensive; minor_infix_wf prevents this).
+/// Returns 0 if the offset would underflow (defensive; `minor_infix_conds`
+/// rules it out).
 ///
 /// `--fuel 0`: otherwise Z3 5.1 unrolls the bitvector definitions under
 /// `minor_wosize` instead of using its `nat` result type.
@@ -285,87 +289,178 @@ val infix_parent_le (ms: minor_state) (addr: U64.t)
   : Lemma (ensures U64.v (infix_parent ms addr) <= U64.v addr)
           [SMTPat (infix_parent ms addr)]
 
-/// ---------------------------------------------------------------------------
-/// Guard Completeness (trust assumption on the mutator)
-/// ---------------------------------------------------------------------------
-
-/// Guard completeness: runtime guards suffice to identify minor objects.
+/// The header word below `addr` is the infix header of a nursery closure.
+/// The conjuncts mirror `GC.Spec.Object.infix_addr_conds` one for one.  Two
+/// of them hold of stock OCaml by construction (citations to
+/// `ocaml-4.14-unchanged`):
 ///
-/// TRUST ASSUMPTION on the mutator:
-/// The allocator zeros newly allocated object bodies (so body positions have
-/// wosize = 0 and cannot masquerade as object starts). The mutator is trusted
-/// not to store values in body fields whose upper 54 bits happen to form a
-/// plausible wosize that, combined with alignment and bounds, would be
-/// mistaken for an object header. In practice OCaml tagged values (odd integers,
-/// aligned pointers) do not produce such confusion.
-///
-/// Note: addresses with tag = 249 (Infix_tag) are excluded — they are
-/// infix sub-objects within closures, not standalone objects.
-///
-/// This predicate is expected at GC entry and preserved by the collector
-/// (which only reads the minor heap) and by minor_reset (which clears the
-/// nursery and resets bump → 0).
-[@@"opaque_to_smt"]
-let minor_guards_complete (ms: minor_state) : prop =
-  forall (addr: U64.t).
-    U64.v addr >= 8 /\ U64.v addr < minor_heap_size /\ U64.v addr % 8 == 0 /\
-    minor_wosize ms addr > 0 /\
-    U64.v addr + minor_wosize ms addr * 8 <= minor_heap_size /\
-    minor_tag ms addr <> 249 ==>
-    Seq.mem addr (minor_objects ms)
-
-/// ---------------------------------------------------------------------------
-/// Infix Well-Formedness (trust assumption on the mutator)
-/// ---------------------------------------------------------------------------
-
-/// When an infix sub-object exists in the minor heap, its encoded parent
-/// must be a valid minor object carrying `Closure_tag`. This guarantees that
-/// the infix-aware BFS can safely forward the parent and derive infix
-/// forwarding, and — crucially — that the *promoted* infix target satisfies
-/// `GC.Spec.Object.infix_addr_conds` in the major heap.
-///
-/// The conjuncts mirror `infix_addr_conds` one for one.  Two of them are
-/// trust assumptions on the mutator that stock OCaml discharges by
-/// construction (citations to `ocaml-4.14-unchanged`):
-///
-///   * `wz >= 2` — `CLOSUREREC` emits `Make_header (i * 3, Infix_tag, _)`
+///   * `wz >= 2` -- `CLOSUREREC` emits `Make_header (i * 3, Infix_tag, _)`
 ///     for `i >= 1` (`runtime/interp.c:604`), so the smallest encoded offset
 ///     is three words.  Two words is all the proof needs; it is what makes it
 ///     impossible for field 0 of an object to be an infix header.
-///   * `minor_tag ms parent == 247` — *"infix headers can only occur in blocks
-///     with tag Closure_tag"* (`runtime/caml/mlvalues.h:225`).
+///   * `minor_tag ms parent == 247` -- *"infix headers can only occur in
+///     blocks with tag Closure_tag"* (`runtime/caml/mlvalues.h:225`).
+let minor_infix_conds (ms: minor_state) (addr: U64.t) : prop =
+  let wz = minor_wosize ms addr in
+  let parent = infix_parent ms addr in
+  wz >= 2 /\
+  wz * 8 <= U64.v addr - 8 /\
+  U64.v parent >= 8 /\
+  U64.v parent % 8 == 0 /\
+  Seq.mem parent (minor_objects ms) /\
+  // Infix headers occur only inside closures:
+  minor_tag ms parent == 247 /\
+  // The infix lies within the parent's body:
+  U64.v addr - U64.v parent < minor_wosize ms parent * 8
+
+/// `minor_infix_conds` as a (ghost) boolean, kept opaque so that the many
+/// proofs that case on `is_infix_in_minor` do not unfold the object walk.
+[@@"opaque_to_smt"]
+let minor_infix_at (ms: minor_state) (addr: U64.t) : GTot bool =
+  FStar.IndefiniteDescription.strong_excluded_middle (minor_infix_conds ms addr)
+
+val minor_infix_at_iff (ms: minor_state) (addr: U64.t)
+  : Lemma (minor_infix_at ms addr <==> minor_infix_conds ms addr)
+
+/// An infix address of the nursery: the run-time test passes, and the header
+/// it reads really is a closure's infix header.  An address where the test
+/// passes on an ordinary field is no infix address (nor an object): the
+/// collection does not follow it as one, and nothing is resolved through it.
+let is_infix_in_minor (ms: minor_state) (addr: U64.t) : GTot bool =
+  minor_infix_header ms addr && minor_infix_at ms addr
+
+/// What an infix address gives, at every address at once.
+val is_infix_in_minor_conds (ms: minor_state)
+  : Lemma (forall (addr: U64.t). is_infix_in_minor ms addr ==> minor_infix_conds ms addr)
+
+/// Introduce an infix address from its conditions.
+val is_infix_in_minor_intro (ms: minor_state) (addr: U64.t)
+  : Lemma (requires minor_infix_header ms addr /\ minor_infix_conds ms addr)
+          (ensures is_infix_in_minor ms addr)
+
+/// ---------------------------------------------------------------------------
+/// What following a value needs
+/// ---------------------------------------------------------------------------
+///
+/// The minor collection follows a word `v` (a root, the target of a
+/// remembered slot, or a scanned field of a nursery object it copies) by
+/// run-time guards on the header word below it: `v` is aligned and in the
+/// nursery, that header has a positive size whose body fits, and its tag is
+/// not `Infix_tag`; a tag of `Infix_tag` instead sends it to the enclosing
+/// closure.  The specification forwards `v` iff it is one of `minor_objects`
+/// (the walk of the headers from 0 to the bump pointer), or an infix address
+/// (`is_infix_in_minor`) of one.
+///
+/// The two agree at `v` when `v` is followed safely (`minor_follow_ok`): if
+/// the guards pass, `v` is an object (`minor_guard_ok`), and if the header
+/// word reads as `Infix_tag`, `v` is an infix address (`minor_infix_ok`).
+/// Nothing is asked of the addresses the collection never follows: an
+/// ordinary field can hold a word that reads as a plausible header
+/// (`ref 512` stores `Val_int 512 = 1025`, a header of size 1 and tag 1;
+/// `ref 124` stores `249`, which reads as `Infix_tag`), and the address just
+/// above such a field is no object, but the collection only reads that word
+/// as a header if something points there.
+///
+/// The collection asks it of its roots (`minor_roots_follow`) and of the
+/// scanned fields of nursery objects (`minor_fields_follow`, part of
+/// `GC.Gen.HeapInvariant.minor_heap_shape`).  A nursery pointer that resolves
+/// to an object -- it is one, or an infix address of one -- is followed safely
+/// (`minor_resolve_follow`; what the program's stores and the roots give); so
+/// is any word outside the nursery's aligned range
+/// (`minor_follow_ok_outside`).
+
+/// The guards pass at `addr` only for a nursery object.
+let minor_guard_ok (ms: minor_state) (addr: U64.t) : prop =
+  U64.v addr >= 8 /\ U64.v addr < minor_heap_size /\ U64.v addr % 8 == 0 /\
+  minor_wosize ms addr > 0 /\
+  U64.v addr + minor_wosize ms addr * 8 <= minor_heap_size /\
+  minor_tag ms addr <> 249 ==>
+  Seq.mem addr (minor_objects ms)
+
+/// A header word below `addr` that reads as `Infix_tag` is a closure's.
+let minor_infix_ok (ms: minor_state) (addr: U64.t) : prop =
+  minor_infix_header ms addr ==> is_infix_in_minor ms addr
+
+/// `addr` is followed safely.
+let minor_follow_ok (ms: minor_state) (addr: U64.t) : prop =
+  minor_guard_ok ms addr /\ minor_infix_ok ms addr
+
+/// Every scanned field of a nursery object is followed safely.
+[@@"opaque_to_smt"]
+let minor_fields_follow (ms: minor_state) : prop =
+  forall (obj: U64.t) (j: nat).
+    Seq.mem obj (minor_objects ms) /\ j < minor_scan_wosize ms obj ==>
+    minor_follow_ok ms (to_minor_offset (minor_read_field ms obj j))
+
+val minor_fields_follow_elim (ms: minor_state) (obj: U64.t) (j: nat)
+  : Lemma (requires minor_fields_follow ms /\ Seq.mem obj (minor_objects ms) /\
+                    j < minor_scan_wosize ms obj)
+          (ensures minor_follow_ok ms (to_minor_offset (minor_read_field ms obj j)))
+
+val minor_fields_follow_intro (ms: minor_state)
+  (h: (obj: U64.t) -> (j: nat) ->
+      Lemma (requires Seq.mem obj (minor_objects ms) /\ j < minor_scan_wosize ms obj)
+            (ensures minor_follow_ok ms (to_minor_offset (minor_read_field ms obj j))))
+  : Lemma (minor_fields_follow ms)
+
+/// Every root is followed safely.
+let minor_roots_follow (ms: minor_state) (roots: Seq.seq U64.t) : prop =
+  forall (r: U64.t). Seq.mem r roots ==> minor_follow_ok ms r
+
+/// A word outside the nursery's aligned range is followed safely: every guard
+/// asks for an aligned nursery address.
+val minor_follow_ok_outside (ms: minor_state) (addr: U64.t)
+  : Lemma (requires ~(U64.v addr >= 8 /\ U64.v addr < minor_heap_size /\ U64.v addr % 8 == 0))
+          (ensures minor_follow_ok ms addr)
+
+/// ---------------------------------------------------------------------------
+/// Whole-nursery conditions (used by the pages instance only)
+/// ---------------------------------------------------------------------------
+
+/// The guards identify objects at *every* address of the nursery, and every
+/// word that reads as an infix header is a closure's.  These are much
+/// stronger than what the collection needs, and false of ordinary nurseries:
+/// after `let r = ref 512`, the address just above `r`'s field passes every
+/// guard and is no object; after `let r = ref 124`, it reads as an infix
+/// header of size 0.  `GC.Gen` assumes neither (it asks for `minor_follow_ok`
+/// where it follows a value); the mark-and-sweep pages instance still states
+/// its minor collection with them.  They imply the per-value conditions
+/// (`minor_follow_ok_of_complete`).
+[@@"opaque_to_smt"]
+let minor_guards_complete (ms: minor_state) : prop =
+  forall (addr: U64.t). minor_guard_ok ms addr
+
 [@@"opaque_to_smt"]
 let minor_infix_wf (ms: minor_state) : prop =
-  forall (addr: U64.t).
-    is_infix_in_minor ms addr ==>
-    (let wz = minor_wosize ms addr in
-     let parent = infix_parent ms addr in
-     wz >= 2 /\
-     wz * 8 <= U64.v addr - 8 /\
-     U64.v parent >= 8 /\
-     U64.v parent % 8 == 0 /\
-     Seq.mem parent (minor_objects ms) /\
-     // Infix headers occur only inside closures:
-     minor_tag ms parent == 247 /\
-     // The infix lies within the parent's body:
-     U64.v addr - U64.v parent < minor_wosize ms parent * 8)
+  forall (addr: U64.t). minor_infix_ok ms addr
+
+val minor_follow_ok_of_complete (ms: minor_state) (addr: U64.t)
+  : Lemma (requires minor_guards_complete ms /\ minor_infix_wf ms)
+          (ensures minor_follow_ok ms addr)
+
+val minor_infix_ok_of_wf (ms: minor_state) (addr: U64.t)
+  : Lemma (requires minor_infix_wf ms)
+          (ensures minor_infix_ok ms addr)
+
+val minor_fields_follow_of_complete (ms: minor_state)
+  : Lemma (requires minor_guards_complete ms /\ minor_infix_wf ms)
+          (ensures minor_fields_follow ms)
 
 /// ---------------------------------------------------------------------------
 /// Properties
 /// ---------------------------------------------------------------------------
 
-/// Infix sub-objects (tag=249) are never in minor_objects
-/// When addr is an infix sub-object and minor_infix_wf holds,
-/// the parent's value is addr minus the encoded offset (wosize*8).
+/// When addr is an infix sub-object, the parent's value is addr
+/// minus the encoded offset (wosize*8).
 val infix_parent_value (ms: minor_state) (addr: U64.t)
-  : Lemma (requires is_infix_in_minor ms addr /\ minor_infix_wf ms)
+  : Lemma (requires is_infix_in_minor ms addr)
           (ensures U64.v (infix_parent ms addr) == U64.v addr - minor_wosize ms addr * 8 /\
                    U64.v (infix_parent ms addr) <= U64.v addr)
 
-/// When addr is an infix sub-object and minor_infix_wf holds,
-/// the parent is a valid minor object with expected bounds.
+/// When addr is an infix sub-object, the parent is a valid minor
+/// object with expected bounds.
 val infix_parent_in_minor_objects (ms: minor_state) (addr: U64.t)
-  : Lemma (requires is_infix_in_minor ms addr /\ minor_infix_wf ms)
+  : Lemma (requires is_infix_in_minor ms addr)
           (ensures (let parent = infix_parent ms addr in
                     Seq.mem parent (minor_objects ms) /\
                     U64.v parent >= 8 /\
@@ -394,7 +489,7 @@ val resolve_minor_non_infix (ms: minor_state) (v: U64.t)
 /// The resolution of a nursery address is a valid minor object whenever the
 /// address is a well-formed infix; for non-infix addresses it is the identity.
 val resolve_minor_in_objects (ms: minor_state) (v: U64.t)
-  : Lemma (requires is_infix_in_minor ms v /\ minor_infix_wf ms)
+  : Lemma (requires is_infix_in_minor ms v)
           (ensures Seq.mem (resolve_minor ms v) (minor_objects ms) /\
                    U64.v (resolve_minor ms v) >= 8 /\
                    U64.v (resolve_minor ms v) % 8 == 0)
@@ -402,6 +497,13 @@ val resolve_minor_in_objects (ms: minor_state) (v: U64.t)
 val minor_objects_not_infix (ms: minor_state) (addr: U64.t)
   : Lemma (requires minor_wf ms /\ Seq.mem addr (minor_objects ms))
           (ensures minor_tag ms addr <> 249)
+
+/// A nursery address that resolves to an object -- it is one, or an infix
+/// address of one -- is followed safely.
+val minor_resolve_follow (ms: minor_state) (v: U64.t)
+  : Lemma (requires minor_wf ms /\ Seq.mem (resolve_minor ms v) (minor_objects ms))
+          (ensures minor_follow_ok ms v)
+
 
 /// Every object in minor_objects has wosize that fits in the heap
 val minor_objects_wosize_bound (ms: minor_state) (obj: U64.t)
@@ -497,7 +599,8 @@ val minor_reset_objects_not_mem (ms: minor_state) (addr: U64.t)
   : Lemma (ensures ~(Seq.mem addr (minor_objects (minor_reset ms))))
 
 val minor_reset_no_infix (ms: minor_state) (addr: U64.t)
-  : Lemma (ensures ~(is_infix_in_minor (minor_reset ms) addr))
+  : Lemma (ensures ~(minor_infix_header (minor_reset ms) addr) /\
+                   ~(is_infix_in_minor (minor_reset ms) addr))
 
 /// The number of minor objects is bounded by minor_heap_size / 16.
 /// Each object uses at least 16 bytes (8 for header + 8 for body with wosize >= 1).
@@ -518,8 +621,8 @@ val minor_objects_count_bound (ms: minor_state)
 /// `minor_alloc_spec` only ever writes a *header*, leaving the body zero.
 ///
 /// In particular it cannot produce a nursery containing an infix header.  That
-/// is not because infix headers are unsupported --- `minor_infix_wf` above
-/// constrains them and `resolve_minor` interprets them --- but because an infix
+/// is not because infix headers are unsupported --- `is_infix_in_minor`
+/// above recognises them and `resolve_minor` interprets them --- but because an infix
 /// header is never a block header.  `minor_alloc_spec`'s `tag <> 249` mirrors
 /// OCaml exactly: `CLOSUREREC` (`runtime/interp.c:575`) makes a *single*
 /// `Alloc_small(blksize, Closure_tag)` for a whole mutually recursive group and

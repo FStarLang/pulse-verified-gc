@@ -52,7 +52,6 @@ let promote_pre (minor: minor_state) (major: heap) (fp: U64.t) : prop =
   AllocLemmas.fl_valid major fp heap_words /\
   AllocLemmas.fl_chain_terminates major fp heap_words /\
   chain_objects_blue major fp /\
-  minor_infix_wf minor /\
   minor_wf minor
 
 /// The stop-the-world collection is the `free_stw` instance.

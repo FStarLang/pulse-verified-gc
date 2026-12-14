@@ -104,7 +104,7 @@ let forward_one_fwd_monotone
 
 /// `x` stays forwarded.
 private let fwd_set_inv (minor: minor_state) (x: U64.t) (cs: CheneySpec.cheney_state) : prop =
-  cs.cs_fwd x <> 0UL /\ minor_infix_wf minor
+  cs.cs_fwd x <> 0UL
 
 private let fwd_set_one (minor: minor_state) (x: U64.t)
   : Induction.one_keeps_plain minor (fwd_set_inv minor x)
@@ -246,7 +246,7 @@ let addr_covered_infix_step
   (minor: minor_state) (cs: CheneySpec.cheney_state) (addr: U64.t)
   = let parent = infix_parent minor addr in
     let cs' = CheneySpec.cheney_forward_normal minor cs parent in
-    // `minor_infix_wf` places the interior address inside the parent's body,
+    // An infix address lies inside the parent's body,
     // and the room bound says the parent's copy has that much space, so the
     // arithmetic guard in `cheney_forward_one`'s interior branch passes.
     infix_parent_in_minor_objects minor addr;

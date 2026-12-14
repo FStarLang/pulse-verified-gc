@@ -462,14 +462,13 @@ private let cheney_forward_one_preserves_inj_inv
                     AllocLemmas.fl_valid cs.cs_major cs.cs_fp heap_words /\
                     AllocLemmas.fl_chain_terminates cs.cs_major cs.cs_fp heap_words /\
                     chain_objects_blue cs.cs_major cs.cs_fp /\
-                    minor_infix_wf minor /\
                     minor_wf minor)
           (ensures inj_inv (cheney_forward_one minor cs addr))
   =
   if cs.cs_fwd addr <> 0UL then
     cheney_forward_one_noop minor cs addr
   else if is_infix_in_minor minor addr then begin
-    reveal_opaque (`%minor_infix_wf) (minor_infix_wf minor);
+    is_infix_in_minor_conds minor;
     cheney_forward_one_infix minor cs addr;
     let parent = infix_parent minor addr in
     cheney_forward_normal_preserves_inj_inv minor cs parent;
@@ -550,7 +549,7 @@ private let cheney_forward_one_preserves_inj_inv
 
 #push-options "--z3rlimit 10 --fuel 0 --ifuel 0"
 private let infix_delta_value (minor: minor_state) (addr: U64.t)
-  : Lemma (requires is_infix_in_minor minor addr /\ minor_infix_wf minor)
+  : Lemma (requires is_infix_in_minor minor addr)
           (ensures U64.v addr - U64.v (infix_parent minor addr) ==
                    minor_wosize minor addr * 8)
   =
@@ -642,7 +641,6 @@ private let cheney_forward_one_preserves_source_inv
                     AllocLemmas.fl_valid cs.cs_major cs.cs_fp heap_words /\
                     AllocLemmas.fl_chain_terminates cs.cs_major cs.cs_fp heap_words /\
                     chain_objects_blue cs.cs_major cs.cs_fp /\
-                    minor_infix_wf minor /\
                     minor_wf minor)
           (ensures source_inv minor (cheney_forward_one minor cs addr))
   =
@@ -651,7 +649,7 @@ private let cheney_forward_one_preserves_source_inv
     cheney_forward_one_noop minor cs addr;
     assert (r == cs)
   end else if is_infix_in_minor minor addr then begin
-    reveal_opaque (`%minor_infix_wf) (minor_infix_wf minor);
+    is_infix_in_minor_conds minor;
     cheney_forward_one_infix minor cs addr;
     let parent = infix_parent minor addr in
     cheney_forward_normal_preserves_source_inv minor cs parent;
@@ -733,7 +731,6 @@ private let cheney_forward_one_preserves_disjoint_inv
                     AllocLemmas.fl_valid cs.cs_major cs.cs_fp heap_words /\
                     AllocLemmas.fl_chain_terminates cs.cs_major cs.cs_fp heap_words /\
                     chain_objects_blue cs.cs_major cs.cs_fp /\
-                    minor_infix_wf minor /\
                     minor_wf minor)
           (ensures disjoint_inv major0 (cheney_forward_one minor cs addr))
   =
@@ -742,7 +739,7 @@ private let cheney_forward_one_preserves_disjoint_inv
     cheney_forward_one_noop minor cs addr;
     assert (r == cs)
   end else if is_infix_in_minor minor addr then begin
-    reveal_opaque (`%minor_infix_wf) (minor_infix_wf minor);
+    is_infix_in_minor_conds minor;
     cheney_forward_one_infix minor cs addr;
     let parent = infix_parent minor addr in
     cheney_forward_normal_preserves_disjoint_inv minor major0 cs parent;
@@ -846,7 +843,6 @@ unfold let cheney_side (minor: minor_state) (cs: cheney_state) : prop =
   AllocLemmas.fl_valid cs.cs_major cs.cs_fp heap_words /\
   AllocLemmas.fl_chain_terminates cs.cs_major cs.cs_fp heap_words /\
   chain_objects_blue cs.cs_major cs.cs_fp /\
-  minor_infix_wf minor /\
   minor_wf minor
 
 private let invs_all (minor: minor_state) (major0: heap) (cs: cheney_state) : prop =
@@ -872,7 +868,6 @@ private let cheney_promote_invs (ph: gc_phase)
                     AllocLemmas.fl_valid major fp heap_words /\
                     AllocLemmas.fl_chain_terminates major fp heap_words /\
                     chain_objects_blue major fp /\
-                    minor_infix_wf minor /\
                     minor_wf minor)
           (ensures cheney_invs minor major
                      ({ cs_major = (cheney_promote ph minor major fp roots).major_final;

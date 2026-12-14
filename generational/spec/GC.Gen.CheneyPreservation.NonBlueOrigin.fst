@@ -211,14 +211,13 @@ private let cheney_forward_one_preserves_nonblue_origin_inv
       blocks_fit cs.cs_major /\
       AllocLemmas.fl_valid cs.cs_major cs.cs_fp heap_words /\
       AllocLemmas.fl_chain_terminates cs.cs_major cs.cs_fp heap_words /\
-      chain_objects_blue cs.cs_major cs.cs_fp /\
-      minor_infix_wf minor)
+      chain_objects_blue cs.cs_major cs.cs_fp)
     (ensures nonblue_origin_inv major0 (cheney_forward_one minor cs addr))
   =
   if cs.cs_fwd addr <> 0UL then
     cheney_forward_one_noop minor cs addr
   else if is_infix_in_minor minor addr then begin
-    reveal_opaque (`%minor_infix_wf) (minor_infix_wf minor);
+    is_infix_in_minor_conds minor;
     cheney_forward_one_infix minor cs addr;
     let parent = infix_parent minor addr in
     cheney_forward_normal_preserves_nonblue_origin_inv major0 minor cs parent;
@@ -286,7 +285,6 @@ private let cheney_forward_one_preserves_nonblue_origin_inv
 /// What the run keeps: the free chain is blue, and every new non-blue block
 /// is a forwarding target.
 private let origin_inv (major0: heap) (minor: minor_state) (cs: cheney_state) : prop =
-  minor_infix_wf minor /\
   chain_objects_blue cs.cs_major cs.cs_fp /\
   nonblue_origin_inv major0 cs
 

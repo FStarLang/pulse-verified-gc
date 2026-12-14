@@ -435,7 +435,6 @@ private let post_root_image_is_normal_image (ph: gc_phase)
     GenInv.major_shape_with_elim ph free major fp;
     GenInv.minor_heap_shape_elim minor;
     assert (minor_wf minor);
-    assert (minor_infix_wf minor);
     // The post-collection heap is well formed, so no enumerated object of it
     // is interior.  This is what rules out the wrong disjunct in each branch.
     MCFH.post_shape_with ph free minor major fp roots;
@@ -580,7 +579,6 @@ private let post_edge_from_major_image_reflects_mem_ce (ph: gc_phase)
     GenInv.major_shape_with_elim ph free major fp;
     GenInv.minor_heap_shape_elim minor;
     assert (minor_wf minor);
-    assert (minor_infix_wf minor);
     RBridge.reachable_not_free free minor major roots;
     assert (is_val_addr src);
     let src_obj : obj_addr = src in
@@ -777,7 +775,6 @@ private let post_edge_from_major_image_reflects_target (ph: gc_phase)
     GenInv.major_shape_with_elim ph free major fp;
     GenInv.minor_heap_shape_elim minor;
     assert (minor_wf minor);
-    assert (minor_infix_wf minor);
     RBridge.reachable_not_free free minor major roots;
     assert (is_val_addr src);
     let src_obj : obj_addr = src in
@@ -1348,7 +1345,6 @@ private let edge_source_normal_vertex_ready (ph: gc_phase)
       GenInv.major_shape_with_elim ph free major fp;
       GenInv.minor_heap_shape_elim minor;
       assert (minor_wf minor);
-      assert (minor_infix_wf minor);
       assert (AllocLemmas.fl_valid major fp heap_words);
       assert (AllocLemmas.fl_chain_terminates major fp heap_words);
       assert (chain_objects_blue major fp);

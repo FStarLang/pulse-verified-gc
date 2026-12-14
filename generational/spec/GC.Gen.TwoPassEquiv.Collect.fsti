@@ -57,7 +57,6 @@ val two_pass_implies_collect_with (ph: gc_phase)
        fwd_targets_stable prom.fwd_map /\
        blocks_fit prom.major_final /\
        blocks_fit major_pre /\ no_infix_block major_pre /\
-       minor_infix_wf minor /\
        minor_wf minor /\
        chain_objects_blue major_pre fp /\
        AllocLemmas.fl_valid major_pre fp TwoPass.heap_fuel /\

@@ -38,7 +38,7 @@ private let mk_u64_lt_heap (a: nat)
 /// (`parent == addr - wz * 8`), proved here so the enclosing preservation
 /// proofs, which carry the entire Cheney invariant, do not have to rediscover it.
 private let infix_addr_ge_parent (minor: minor_state) (addr: U64.t)
-  : Lemma (requires is_infix_in_minor minor addr /\ minor_infix_wf minor)
+  : Lemma (requires is_infix_in_minor minor addr)
           (ensures U64.v addr >= U64.v (infix_parent minor addr))
   = infix_parent_value minor addr
 
@@ -146,8 +146,7 @@ let cheney_forward_normal_preserves_fwd_target_fields_match_state
         AllocLemmas.fl_valid cs.cs_major cs.cs_fp heap_words /\
         AllocLemmas.fl_chain_terminates cs.cs_major cs.cs_fp heap_words /\
         chain_objects_blue cs.cs_major cs.cs_fp /\
-        minor_wf minor /\
-        minor_infix_wf minor)
+        minor_wf minor)
       (ensures fwd_target_fields_match_state minor
         (cheney_forward_normal minor cs addr))
   =
@@ -250,8 +249,7 @@ let cheney_forward_one_preserves_fwd_target_fields_match_state
         AllocLemmas.fl_valid cs.cs_major cs.cs_fp heap_words /\
         AllocLemmas.fl_chain_terminates cs.cs_major cs.cs_fp heap_words /\
         chain_objects_blue cs.cs_major cs.cs_fp /\
-        minor_wf minor /\
-        minor_infix_wf minor)
+        minor_wf minor)
       (ensures fwd_target_fields_match_state minor
         (cheney_forward_one minor cs addr))
   =
@@ -318,8 +316,7 @@ let cheney_forward_one_preserves_fwd_target_fields_match_state
 private let match_inv (minor: minor_state) (cs: cheney_state) : prop =
   fwd_target_fields_match_state minor cs /\
   chain_objects_blue cs.cs_major cs.cs_fp /\
-  minor_wf minor /\
-  minor_infix_wf minor
+  minor_wf minor
 
 #push-options "--z3rlimit 15 --fuel 0 --ifuel 0"
 private let match_one (minor: minor_state) : one_keeps minor (match_inv minor) =
@@ -466,8 +463,7 @@ let cheney_forward_normal_preserves_fwd_target_not_no_scan_state (ph: gc_phase)
         AllocLemmas.fl_valid cs.cs_major cs.cs_fp heap_words /\
         AllocLemmas.fl_chain_terminates cs.cs_major cs.cs_fp heap_words /\
         chain_objects_blue cs.cs_major cs.cs_fp /\
-        minor_wf minor /\
-        minor_infix_wf minor)
+        minor_wf minor)
       (ensures fwd_target_not_no_scan_state free minor
         (cheney_forward_normal minor cs addr))
   =
@@ -566,7 +562,6 @@ let cheney_forward_one_preserves_fwd_target_not_no_scan_state (ph: gc_phase)
         AllocLemmas.fl_chain_terminates cs.cs_major cs.cs_fp heap_words /\
         chain_objects_blue cs.cs_major cs.cs_fp /\
         minor_wf minor /\
-        minor_infix_wf minor /\
         Forwarding.fwd_classified cs /\
         Forwarding.infix_fwd_ready minor cs)
       (ensures fwd_target_not_no_scan_state free minor
@@ -578,7 +573,7 @@ let cheney_forward_one_preserves_fwd_target_not_no_scan_state (ph: gc_phase)
     assert (r == cs);
     assert (fwd_target_not_no_scan_state free minor r)
   end else if is_infix_in_minor minor addr then begin
-    reveal_opaque (`%minor_infix_wf) (minor_infix_wf minor);
+    is_infix_in_minor_conds minor;
     infix_addr_ge_parent minor addr;
     cheney_forward_one_infix minor cs addr;
     let parent = infix_parent minor addr in
@@ -617,7 +612,6 @@ private let image_inv (ph: gc_phase) (free: free_def) (minor: minor_state) (cs: 
   free_def_ok free /\ allocations_not_free ph free /\
   chain_objects_blue cs.cs_major cs.cs_fp /\
   minor_wf minor /\
-  minor_infix_wf minor /\
   Forwarding.fwd_classified cs /\
   Forwarding.infix_fwd_ready minor cs
 
@@ -641,7 +635,6 @@ private let cheney_promote_fwd_target_facts (ph: gc_phase)
               AllocLemmas.fl_chain_terminates major fp heap_words /\
               chain_objects_blue major fp /\
               minor_wf minor /\
-              minor_infix_wf minor /\
               free_def_ok free /\ allocations_not_free ph free /\
               (let prom = cheney_promote ph minor major fp roots in
                prom.fwd_map x <> 0UL /\

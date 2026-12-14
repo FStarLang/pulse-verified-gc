@@ -131,7 +131,8 @@ let arith_k (o a k: nat)
 let nursery_ptr_resolves (ms: minor_state) (o: U64.t) (k: nat) (a: U64.t) (hw: U64.t)
   : Lemma (requires minor_wf ms /\ Seq.mem o (minor_objects ms) /\ k < minor_wosize ms o /\
                     U64.v a == U64.v o + 8 * k /\
-                    (k > 0 ==> minor_read_field ms o (k - 1) == hw /\
+                    (k > 0 ==> minor_tag ms o == 247 /\ k >= 2 /\
+                               minor_read_field ms o (k - 1) == hw /\
                                getTag hw == infix_tag /\ U64.v (getWosize hw) == k))
           (ensures Seq.mem (resolve_minor ms a) (minor_objects ms))
   = minor_objects_valid ms o;
@@ -154,13 +155,16 @@ let nursery_ptr_resolves (ms: minor_state) (o: U64.t) (k: nat) (a: U64.t) (hw: U
       assert (minor_tag ms a == 249);
       assert (minor_wosize ms a == U64.v (U64.shift_right hw 10ul));
       assert (minor_wosize ms a == k);
-      assert (is_infix_in_minor ms a);
+      assert (minor_infix_header ms a);
       FStar.Math.Lemmas.swap_mul (minor_wosize ms a) 8;
       assert (minor_wosize ms a * 8 == 8 * k);
       assert (minor_wosize ms a * 8 <= U64.v a);
       assert (infix_parent ms a == U64.uint_to_t (U64.v a - minor_wosize ms a * 8));
       assert (U64.v (infix_parent ms a) == U64.v o);
-      assert (infix_parent ms a == o)
+      assert (infix_parent ms a == o);
+      // The header is a closure's infix header: `a` is an infix address.
+      assert (minor_infix_conds ms a);
+      is_infix_in_minor_intro ms a
     end
 #pop-options
 

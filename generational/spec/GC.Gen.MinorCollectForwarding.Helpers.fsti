@@ -135,6 +135,14 @@ let roots_valid_with
      is_block major (resolve_object (r <: obj_addr) major) /\
      not (free major (resolve_object (r <: obj_addr) major)))
 
+/// Valid roots are followed safely by the collection: a nursery root resolves
+/// to an object, and any other word is outside the nursery's aligned range.
+val roots_valid_follow
+  (minor: minor_state) (major: heap) (roots: seq U64.t)
+  : Lemma
+    (requires minor_wf minor /\ roots_valid_for_minor_collection minor major roots)
+    (ensures minor_roots_follow minor roots)
+
 val roots_valid_with_stw
   (minor: minor_state) (major: heap) (roots: seq U64.t)
   : Lemma

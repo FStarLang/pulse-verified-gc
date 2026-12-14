@@ -171,15 +171,14 @@ val cheney_bfs_inv_strict_room
           (ensures Seq.length cs.CheneySpec.cs_queue < queue_size)
 
 /// ---------------------------------------------------------------------------
-/// Guard completeness: trivial from minor_guards_complete precondition
+/// The run-time guards at a value the collection follows
 /// ---------------------------------------------------------------------------
 
-/// Under minor_guards_complete, the implementation's runtime guards (range,
-/// alignment, wosize > 0, body within bounds, tag ≠ Infix_tag) are sufficient
-/// to identify valid minor objects. This is the sole trust assumption on the
-/// mutator — see minor_guards_complete in GC.Gen.MinorHeap for documentation.
+/// At an address followed safely (`minor_guard_ok`, part of
+/// `minor_follow_ok`), the implementation's runtime guards (range, alignment,
+/// wosize > 0, body within bounds, tag <> Infix_tag) identify a minor object.
 val minor_guards_sufficient (ms: minor_state) (addr: U64.t)
-  : Lemma (requires minor_guards_complete ms /\
+  : Lemma (requires minor_guard_ok ms addr /\
                     U64.v addr >= 8 /\ U64.v addr < minor_heap_size /\ U64.v addr % 8 == 0 /\
                     minor_wosize ms addr > 0 /\
                     U64.v addr + minor_wosize ms addr * 8 <= minor_heap_size /\

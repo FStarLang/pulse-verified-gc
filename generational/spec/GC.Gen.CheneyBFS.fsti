@@ -96,34 +96,32 @@ val fwd_well_formed_covers_reachable
 
 val forward_one_fwd_monotone
   (minor: minor_state) (cs: CheneySpec.cheney_state) (addr: U64.t) (x: U64.t)
-  : Lemma (requires cs.cs_fwd x <> 0UL /\ minor_infix_wf minor)
+  : Lemma (requires cs.cs_fwd x <> 0UL)
           (ensures (CheneySpec.cheney_forward_one minor cs addr).cs_fwd x <> 0UL)
 
 val forward_fields_fwd_monotone
   (minor: minor_state) (cs: CheneySpec.cheney_state)
   (parent: U64.t) (idx: nat) (wosize: nat) (x: U64.t)
-  : Lemma (requires cs.cs_fwd x <> 0UL /\ minor_infix_wf minor)
+  : Lemma (requires cs.cs_fwd x <> 0UL)
           (ensures (CheneySpec.cheney_forward_fields minor cs parent idx wosize).cs_fwd x <> 0UL)
 
 val scan_fwd_monotone
   (minor: minor_state) (cs: CheneySpec.cheney_state)
   (scan: nat) (fuel: nat) (x: U64.t)
-  : Lemma (requires cs.cs_fwd x <> 0UL /\ minor_infix_wf minor)
+  : Lemma (requires cs.cs_fwd x <> 0UL)
           (ensures (CheneySpec.cheney_scan minor cs scan fuel).cs_fwd x <> 0UL)
 
 val scan_preserves_fwd_covers_roots
   (minor: minor_state) (cs: CheneySpec.cheney_state)
   (roots: seq U64.t) (scan fuel: nat)
-  : Lemma (requires minor_infix_wf minor /\
-                    fwd_covers_roots minor cs.cs_fwd roots)
+  : Lemma (requires fwd_covers_roots minor cs.cs_fwd roots)
           (ensures fwd_covers_roots minor
             (CheneySpec.cheney_scan minor cs scan fuel).cs_fwd roots)
 
 val scan_preserves_fwd_covers_infix_roots
   (minor: minor_state) (cs: CheneySpec.cheney_state)
   (roots: seq U64.t) (scan fuel: nat)
-  : Lemma (requires minor_infix_wf minor /\
-                    fwd_covers_infix_roots minor cs.cs_fwd roots)
+  : Lemma (requires fwd_covers_infix_roots minor cs.cs_fwd roots)
           (ensures fwd_covers_infix_roots minor
             (CheneySpec.cheney_scan minor cs scan fuel).cs_fwd roots)
 
@@ -185,7 +183,6 @@ val addr_covered_intro_infix
 val addr_covered_infix_step
   (minor: minor_state) (cs: CheneySpec.cheney_state) (addr: U64.t)
   : Lemma (requires minor_wf minor /\
-                    minor_infix_wf minor /\
                     is_infix_in_minor minor addr /\
                     cs.cs_fwd addr = 0UL /\
                     infix_parent minor addr <> addr /\
@@ -213,7 +210,7 @@ val addr_covered_elim_infix
 
 val forward_one_preserves_addr_covered
   (minor: minor_state) (cs: CheneySpec.cheney_state) (step_addr x: U64.t)
-  : Lemma (requires minor_infix_wf minor /\ addr_covered minor cs x)
+  : Lemma (requires addr_covered minor cs x)
           (ensures addr_covered minor (CheneySpec.cheney_forward_one minor cs step_addr) x)
 
 [@@"opaque_to_smt"]
@@ -226,7 +223,6 @@ val root_prefix_empty (minor: minor_state) (cs: CheneySpec.cheney_state) (roots:
 val root_prefix_step
   (minor: minor_state) (cs: CheneySpec.cheney_state) (roots: seq U64.t) (idx: nat)
   : Lemma (requires idx < Seq.length roots /\
-                    minor_infix_wf minor /\
                     root_prefix_covered minor cs roots idx /\
                     addr_covered minor (CheneySpec.cheney_forward_one minor cs (Seq.index roots idx))
                       (Seq.index roots idx))
@@ -238,7 +234,6 @@ val root_prefix_step_oom
   (minor: minor_state) (cs: CheneySpec.cheney_state) (roots: seq U64.t) (idx: nat)
   (oom_before oom_after: bool)
   : Lemma (requires idx < Seq.length roots /\
-                    minor_infix_wf minor /\
                     (oom_before == true ==> oom_after == true) /\
                     (not oom_before ==> root_prefix_covered minor cs roots idx) /\
                     (not oom_after ==> addr_covered minor
@@ -270,8 +265,7 @@ val field_prefix_empty
 
 val field_prefix_step
   (minor: minor_state) (cs: CheneySpec.cheney_state) (parent: U64.t) (idx: nat)
-  : Lemma (requires minor_infix_wf minor /\
-                    field_prefix_covered minor cs parent idx /\
+  : Lemma (requires field_prefix_covered minor cs parent idx /\
                     addr_covered minor
                       (CheneySpec.cheney_forward_one minor cs
                         (to_minor_offset (minor_read_field minor parent idx)))
@@ -284,8 +278,7 @@ val field_prefix_step
 val field_prefix_step_oom
   (minor: minor_state) (cs: CheneySpec.cheney_state) (parent: U64.t) (idx: nat)
   (oom_before oom_after: bool)
-  : Lemma (requires minor_infix_wf minor /\
-                    (oom_before == true ==> oom_after == true) /\
+  : Lemma (requires (oom_before == true ==> oom_after == true) /\
                     (not oom_before ==> field_prefix_covered minor cs parent idx) /\
                     (not oom_after ==> addr_covered minor
                       (CheneySpec.cheney_forward_one minor cs
@@ -325,7 +318,6 @@ val scanned_prefix_step
   (minor: minor_state) (cs cs': CheneySpec.cheney_state) (scan: nat)
   : Lemma
     (requires
-      minor_infix_wf minor /\
       scanned_prefix_closed minor cs scan /\
       scan < Seq.length cs.cs_queue /\
       cs' == CheneySpec.cheney_forward_fields minor cs
@@ -341,7 +333,6 @@ val scanned_prefix_step_oom
   (oom_before oom_after: bool)
   : Lemma
     (requires
-      minor_infix_wf minor /\
       (oom_before == true ==> oom_after == true) /\
       (not oom_before ==> scanned_prefix_closed minor cs scan) /\
       scan < Seq.length cs.cs_queue /\
@@ -392,8 +383,7 @@ let cheney_no_oom (ph: gc_phase) (minor: minor_state) (major: heap) (fp: U64.t) 
 val cheney_no_oom_from_loop_posts (ph: gc_phase)
   (minor: minor_state) (major: heap) (fp: U64.t) (roots: seq U64.t)
   (oom_roots oom_final: bool)
-  : Lemma (requires minor_infix_wf minor /\
-                    (let cs0 : CheneySpec.cheney_state =
+  : Lemma (requires (let cs0 : CheneySpec.cheney_state =
                        { CheneySpec.cs_major = major; CheneySpec.cs_fp = fp;
                          CheneySpec.cs_fwd = empty_forwarding; CheneySpec.cs_queue = Seq.empty; CheneySpec.cs_phase = ph } in
                      let cs1 = CheneySpec.cheney_forward_roots minor cs0 roots 0 in

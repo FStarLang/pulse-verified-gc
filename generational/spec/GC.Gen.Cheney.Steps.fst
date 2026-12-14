@@ -264,7 +264,6 @@ let cheney_promote_preserves_dense ph minor major fp roots =
 /// Every forwarding target is an aligned address of the major heap above
 /// `zero_addr`.
 private let fwd_targets_ok (minor: minor_state) (cs: cheney_state) : prop =
-  minor_infix_wf minor /\
   fwd_bounded cs.cs_fwd /\
   fwd_above_zero_addr cs.cs_fwd
 
@@ -321,8 +320,7 @@ private let fwd_targets_one (minor: minor_state) : one_keeps minor (fwd_targets_
 private let fwd_targets_run (ph: gc_phase) (minor: minor_state) (major: heap) (fp: U64.t) (roots: seq U64.t)
   : Lemma (requires blocks_fit major /\
                     AllocLemmas.fl_valid major fp heap_words /\
-                    AllocLemmas.fl_chain_terminates major fp heap_words /\
-                    minor_infix_wf minor)
+                    AllocLemmas.fl_chain_terminates major fp heap_words)
           (ensures (let fwd = (cheney_promote ph minor major fp roots).fwd_map in
                     fwd_bounded fwd /\ fwd_above_zero_addr fwd))
   = cheney_promote_induction minor (fwd_targets_ok minor) (fwd_targets_one minor) ph major fp roots

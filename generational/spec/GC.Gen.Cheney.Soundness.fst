@@ -79,7 +79,7 @@ let forward_normal_sound (minor: minor_state) (r: seq U64.t) (cs: cheney_state) 
 
 #push-options "--z3rlimit 20 --fuel 0 --ifuel 0"
 let forward_one_sound (minor: minor_state) (r: seq U64.t) (cs: cheney_state) (addr: U64.t)
-  : Lemma (requires minor_wf minor /\ minor_infix_wf minor /\ sound minor r cs /\ addr_ok minor r addr)
+  : Lemma (requires minor_wf minor /\ sound minor r cs /\ addr_ok minor r addr)
           (ensures sound minor r (cheney_forward_one minor cs addr))
   = if cs.cs_fwd addr <> 0UL then cheney_forward_one_noop minor cs addr
     else if is_infix_in_minor minor addr then begin
@@ -103,8 +103,7 @@ let forward_one_sound (minor: minor_state) (r: seq U64.t) (cs: cheney_state) (ad
 
 /// The roots: each resolves into the reachable set.
 let rec forward_roots_sound (minor: minor_state) (cs: cheney_state) (roots: seq U64.t) (idx: nat)
-  : Lemma (requires minor_wf minor /\ minor_infix_wf minor /\
-                    sound minor (minor_reachable minor roots) cs)
+  : Lemma (requires minor_wf minor /\ sound minor (minor_reachable minor roots) cs)
           (ensures sound minor (minor_reachable minor roots) (cheney_forward_roots minor cs roots idx))
           (decreases (Seq.length roots - idx))
   = let r = minor_reachable minor roots in
@@ -137,8 +136,7 @@ let field_addr_ok (minor: minor_state) (roots: seq U64.t) (parent: U64.t) (i: na
 
 let rec forward_fields_sound (minor: minor_state) (roots: seq U64.t) (cs: cheney_state)
   (parent: U64.t) (idx: nat) (wosize: nat)
-  : Lemma (requires minor_wf minor /\ minor_infix_wf minor /\
-                    sound minor (minor_reachable minor roots) cs /\
+  : Lemma (requires minor_wf minor /\ sound minor (minor_reachable minor roots) cs /\
                     Seq.mem parent (minor_reachable minor roots) /\
                     wosize <= minor_scan_wosize minor parent)
           (ensures sound minor (minor_reachable minor roots)
@@ -154,8 +152,7 @@ let rec forward_fields_sound (minor: minor_state) (roots: seq U64.t) (cs: cheney
     end
 
 let rec scan_sound (minor: minor_state) (roots: seq U64.t) (cs: cheney_state) (scan: nat) (fuel: nat)
-  : Lemma (requires minor_wf minor /\ minor_infix_wf minor /\
-                    sound minor (minor_reachable minor roots) cs)
+  : Lemma (requires minor_wf minor /\ sound minor (minor_reachable minor roots) cs)
           (ensures sound minor (minor_reachable minor roots) (cheney_scan minor cs scan fuel))
           (decreases fuel)
   = if fuel = 0 || scan >= Seq.length cs.cs_queue then cheney_scan_base minor cs scan fuel
