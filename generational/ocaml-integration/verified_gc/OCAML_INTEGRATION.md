@@ -17,7 +17,7 @@ This document describes how the verified generational garbage collector
 8. [Minor GC (Cheney Promotion)](#minor-gc-cheney-promotion)
 9. [Full GC and Major Mark-and-Sweep](#full-gc-and-major-mark-and-sweep)
    - [The Major Mode (`VERGC_MAJOR`)](#the-major-mode-vergc_major)
-   - [Weak Arrays](#weak-arrays)
+   - [Weak Arrays and Ephemerons](#weak-arrays-and-ephemerons)
 10. [Inter-Generational Pointers (ref\_table)](#inter-generational-pointers)
 11. [Root Scanning](#root-scanning)
 12. [OOM Handling](#oom-handling)
@@ -180,7 +180,7 @@ Other runtime writers of major fields, audited for the barrier:
 | `Obj.set_field`, `caml_obj_make_forward` (`Lazy`) | `caml_modify` (the tag change is outside the model: docs/known-issues.md) |
 | `caml_update_dummy` (`let rec` of values) | `caml_modify` (a closure body for a closure value: outside `modify_ok`, docs/known-issues.md) |
 | `caml_make_vect`, `caml_alloc`, `caml_obj_dup`, the interpreter's `MAKEBLOCK` / `CLOSURE` for a major block, intern | raw stores into a block just allocated, of values that are not young (stock requires it): no ref-table entry is needed |
-| `weak.c` (weak arrays, ephemerons) | raw stores into `Abstract_tag` (no-scan) blocks, young values recorded in `Caml_state->ephe_ref_table`; see [Weak Arrays](#weak-arrays) |
+| `weak.c` (weak arrays, ephemerons) | raw stores into `Abstract_tag` (no-scan) blocks, young values recorded in `Caml_state->ephe_ref_table`; see [Weak Arrays and Ephemerons](#weak-arrays-and-ephemerons) |
 
 ### Root Scanning (`caml_do_roots`)
 
@@ -1186,97 +1186,149 @@ against stop-the-world's 4 (the space_overhead trigger on its live set),
 which with the slices' bookkeeping costs 27-37% wall time.  Elsewhere the
 incremental mode costs 0-10% (bytecode livemap 16%).
 
-### Weak Arrays
+### Weak Arrays and Ephemerons
 
-OCaml 4.14's weak arrays are ephemerons without data: major blocks of
-`Abstract_tag` (251, no-scan) laid out as field 0 the link, field 1 the data
-(`caml_ephe_none`), fields 2.. the keys, threaded through field 0 from
-`caml_ephe_list_head` (the list ends at 0).  `runtime/weak.c` is stock's but
-for the guards of `runtime_gen.patch`; its stores are raw, and a young value
-stored into a key is recorded in `Caml_state->ephe_ref_table` as
-`{ephe, offset}` (stock's own table, kept in C).  The collector never follows
-a key (the tag is no-scan); the bridge (`alloc_gen.c`, "Weak arrays") runs
-two verified passes (`GC.Gen.Impl.Ephe`, specified in `GC.Gen.Ephe.Defs`):
+OCaml 4.14's weak arrays and ephemerons are major blocks of `Abstract_tag`
+(251, no-scan) laid out as field 0 the link, field 1 the data
+(`caml_ephe_none` when unset, always for a weak array), fields 2.. the keys,
+threaded through field 0 from `caml_ephe_list_head` (the list ends at 0).
+`runtime/weak.c` is stock's but for the guard of `runtime_gen.patch`; its
+stores are raw, and a young value stored into a key or the data is recorded
+in `Caml_state->ephe_ref_table` as `{ephe, offset}` (stock's own table, kept
+in C).  The collector never follows a key nor the data (the tag is no-scan);
+the bridge (`alloc_gen.c`, "Weak arrays and ephemerons") runs verified passes
+(`GC.Gen.Impl.Ephe`, specified in `GC.Gen.Ephe.Defs`):
 
 - **Around every minor collection**: before it, while the nursery is
   intact, `young_key_deltas` reads for each slot of `ephe_ref_table` that
   holds a nursery pointer the offset back to its block (non-zero only for
   an interior pointer into a closure, read in its `Infix_tag` header;
-  `GC.Gen.Ephe.Defs.slot_delta`).  After it, `fix_young_keys` rewrites each
-  such slot to the forwarded address of the block plus that offset if the
-  collection promoted the block (`minor_collect` now ensures
-  `represents_fwd` of the forwarding array), to `caml_ephe_none` otherwise
+  `GC.Gen.Ephe.Defs.slot_delta`), and the young data are appended to the
+  minor roots, after the program's and the remembered slots'.  After it,
+  `young_key_drops` flags each slot holding a nursery pointer whose block the
+  collection did not promote (`GC.Gen.Ephe.Defs.drop_flag`, read before the
+  slots are rewritten); `fix_young_keys` rewrites each such slot to the
+  forwarded address of the block plus that offset if the collection
+  promoted the block (`minor_collect` ensures `represents_fwd` of the
+  forwarding array), to `caml_ephe_none` otherwise
   (`GC.Gen.Ephe.Defs.fix_slots`) -- the arithmetic of the minor collector's
-  own `forward_if_minor_infix`.  The offset has to be read first: the
-  collection clears the nursery, and the forwarding array has entries for
-  interior pointers only if the collection itself met them.  The table is
-  emptied after.  This is what keeps a young key from going stale (issue
-  #43's hash-consing table, `tests/weak_arrays.ml` F1, F5).
+  own `forward_if_minor_infix`; and `release_young_data` sets to
+  `caml_ephe_none` the data of the ephemeron of every flagged slot
+  (`GC.Gen.Ephe.Defs.release_slots`, 4.14's `caml_empty_minor_heap`).  The
+  offset has to be read first: the collection clears the nursery, and the
+  forwarding array has entries for interior pointers only if the collection
+  itself met them.  The table is emptied after.  This is what keeps a young
+  key from going stale (issue #43's hash-consing table,
+  `tests/weak_arrays.ml` F1, F5).
+- **While marking** (stop-the-world), `ephe_mark_slice` replaces
+  `major_slice`: a mark slice, and once it leaves nothing grey a pass over
+  the list (`darken_pass`, `GC.Gen.Ephe.Defs.darken_go`) darkening the data
+  of every ephemeron that is not white and none of whose keys names a white
+  block (resolved: an interior pointer is judged by its closure; 4.14's
+  `mark_ephe_aux`).  If the pass darkened something, marking goes on (the
+  next slice drains it); otherwise the sweep starts, as `major_slice`
+  starts it.
 - **When marking ends**, `clean_ephemerons` walks the list from
-  `caml_ephe_list_head` (fuel `UINT64_MAX`): a white ephemeron is unlinked,
-  every other has each field from 1 on that names a white block (resolved)
-  set to `caml_ephe_none` (`GC.Gen.Ephe.Defs.clean`).
+  `caml_ephe_list_head` (fuel `UINT64_MAX`): a white ephemeron is unlinked;
+  in every other each key that names a white block is set to
+  `caml_ephe_none`, and the data too if a key was, or if it names a white
+  block itself (`GC.Gen.Ephe.Defs.clean`, `clean_one`).
 
-Stop-the-world, a major collection (`do_full_gc_stw`) is now the minor
-collection, `start_cycle`, unbounded mark slices, the clean, unbounded sweep
-slices -- `full_gc`'s own steps, with the clean between marking and
-sweeping (`full_gc` itself is no longer called by the bridge; its proof is
-unchanged).  The statistics are the same as before (`words_marked`, the
-pause counters).  Incrementally, `run_major_slice` also cleans when a slice
-ends marking, but weak arrays are refused up front: `caml_ephemeron_create`
-is a fatal error under `VERGC_MAJOR=incremental` (4.14's incremental
-protocol -- `Weak.get` darkening while marking, the clean of keys set during
-the sweep -- is not implemented).  Every primitive on an ephemeron's *data*
-(`Ephemeron.K1`/`K2`/`Kn`, the weak hashtables built on them) is a fatal
-error in both modes.
+One difference from 4.14 is observable.  4.14 promotes the young data of an
+ephemeron only when its young keys are promoted (`caml_oldify_mopup`); the
+bridge always promotes it (it is a minor root), so a young key reachable
+only from its own ephemeron's young data survives the minor collection, and
+is cleared, with the data, by the next major collection.  The data never
+outlives the next major collection that finds a key dead, as in 4.14.
 
-What is proved (`GC.Gen.Ephe`, `GC.Gen.Run.Weak*`): the invariant of weak
-arrays, `ephe_ok` -- the ghost list is the chain of links from the head,
-each an allocated `Abstract_tag` block, no repeats, every field from 1 on a
-storable value (not a pointer, or one naming an allocated block, or a
-nursery pointer naming a nursery object) at the phase's notion of free.
-`clean_ok`: from `ephe_ok` stop-the-world, the clean leaves `ephe_ok` at the
-start of the sweep for the list of the ephemerons that were not white, keeps
-every header, changes no word outside the bodies of those, and (erasure
-soundness) a field after the link either is unchanged or named a white
-block and is now `none`; `list_fits`: the list has fewer than `UINT64_MAX`
-elements, so the fuel suffices.  `mark_keeps_ephe_ok`,
-`sweep_keeps_ephe_ok` and `set_key_ok` (`Weak.set`) carry `ephe_ok` across
-marking, a sweep slice and a key store; `mark_then_clean` chains marking
-and the clean; `fix_one_ok` is the minor collection's erasure soundness per
-slot (a key becomes `none` only if its target's block -- the closure, for
-an interior pointer -- was not forwarded; otherwise it is that block's
-forwarded address plus the key's offset into it), and
-`fix_slots_frame` says the pass writes only the remembered slots.
-`GC.Gen.Run.WeakMinor.minor_fix_ok`: when every key in the nursery is
-remembered, the minor collection followed by the pass leaves `ephe_ok` (no
-key left in the nursery) and the per-key erasure soundness above;
-`fix_keeps_run_invariant`: the pass keeps the run invariant.
-`GC.Gen.Run.WeakClean.clean_keeps_run_invariant`: so does the clean.
+Stop-the-world, a major collection (`do_full_gc_stw`) is the minor
+collection, `start_cycle` on the program's roots and the remembered slots'
+targets (not the young data of ephemerons: they are reached through their
+keys), `ephe_mark_slice` with an unbounded budget until marking ends, the
+clean, unbounded sweep slices -- `full_gc`'s own steps, with the ephemeron
+passes (`full_gc` itself is not called by the bridge; its proof is
+unchanged).  Incrementally, `run_major_slice` also cleans when a slice ends
+marking, but weak arrays and ephemerons are refused up front:
+`caml_ephemeron_create` is a fatal error under `VERGC_MAJOR=incremental`
+(4.14's incremental protocol -- `Weak.get` darkening while marking, the
+clean of keys set during the sweep -- is not implemented).
+
+What is proved (`GC.Gen.Ephe`, `GC.Gen.Ephe.Mark`, `GC.Gen.Run.Weak*`): the
+invariant of weak arrays and ephemerons, `ephe_ok` -- the ghost list is the
+chain of links from the head, each an allocated `Abstract_tag` block, no
+repeats, every field from 1 on (the data and the keys) a storable value (not
+a pointer, or one naming an allocated block, or a nursery pointer naming a
+nursery object) at the phase's notion of free.
+
+- The Pulse passes compute exactly their specifications (`clean`,
+  `darken_go`, `fix_slots`, `drop_flag`, `release_slots`) on any heap.
+- **Marking** (`GC.Gen.Ephe.Mark`): `darken_pass` keeps the collector's
+  state (`GC.Gen.Barrier.darken_phase_shape`), the mark cache and `ephe_ok`
+  (`darken_go_ok`); `ephe_mark_slice` keeps `gc_state` and `ephe_ok`, its
+  heap is the mark slice's, or the pass's after it (`ephe_slice_post`).
+  **Termination**: a pass that darkens something takes the mark weight down
+  (two per white block, one per grey), the mark moves never take it up
+  (`mark_steps_weight`), so with an unbounded budget a slice that leaves
+  marking on takes it down.  **The fixpoint** (`darken_go_none`): when the
+  sweep starts nothing is grey and no listed ephemeron that is not white and
+  whose keys name no white block has data naming a white block.
+- **The clean** (`clean_ok`): from `ephe_ok` stop-the-world, the clean
+  leaves `ephe_ok` at the start of the sweep for the list of the ephemerons
+  that were not white, keeps every header, changes no word outside the
+  bodies of those, and (erasure soundness) a key either is unchanged or
+  named a white block and is now `none`, and the data either is unchanged or
+  is now `none` and a key or the data named a white block (`data_rel`);
+  `list_fits`: the list has fewer than `UINT64_MAX` elements, so the fuel
+  suffices.  `mark_keeps_ephe_ok`, `sweep_keeps_ephe_ok` and `set_key_ok`
+  (`Weak.set`, `Ephemeron.*.set_data`) carry `ephe_ok` across marking, a
+  sweep slice and a store; `mark_then_clean` chains marking and the clean.
+- **The minor side**: `fix_one_ok` is the minor collection's erasure
+  soundness per slot (a slot becomes `none` only if its target's block --
+  the closure, for an interior pointer -- was not forwarded; otherwise it is
+  that block's forwarded address plus the offset into it), and
+  `fix_slots_frame` says the pass writes only the remembered slots.
+  `GC.Gen.Run.WeakMinor.minor_fix_ok`: when every key in the nursery is
+  remembered, the minor collection followed by the pass leaves `ephe_ok` (no
+  key left in the nursery) and the per-key erasure soundness above;
+  `fix_keeps_run_invariant`: the pass keeps the run invariant.
+  `GC.Gen.Run.WeakData.release_ok`: the release keeps `ephe_ok`, and changes
+  only data fields of listed ephemerons, each to `none` and only when a
+  flagged slot names it.
+- `GC.Gen.Run.WeakClean.clean_keeps_run_invariant`: the clean keeps the run
+  invariant.
 
 Runs with weak arrays (`GC.Gen.Run.WeakRun`): a weak state is the real state
 with the list head, the ghost list, the remembered key slots and whether
 the clean is due; a weak event is a base event (a minor collection followed
-by the pass), `WeakCreate`, `WeakSet`, `WeakGet` or `Clean` (due when a
-slice ends marking, and the only event then).  While there is a weak array
-the program runs at `Idle` only (stop-the-world).  `winv_along`: along a
-weak run, the run invariant and `ephe_ok` (at `free_stw` while the clean is
-due, else at the phase's notion of free -- the sweep's cursor after the
-clean, `free_stw` again once the last slice reaches `Idle`) hold at every
-state, with every key in the nursery remembered; `weak_get_storable`: what
-`Weak.get` returns may be stored.  `run`, the run invariant and the
-end-to-end theorems over `GC.Gen.Run.Step` are unchanged: `project` turns a
-weak run with no weak array and no weak event into a base run over the same
-real states, so they apply to it as they stand.
+by the pass), `WeakCreate`, `WeakSet` (a key or the data), `WeakGet` or
+`Clean` (due when a slice ends marking, and the only event then).  While
+there is a weak array the program runs at `Idle` only (stop-the-world).
+`winv_along`: along a weak run, the run invariant and `ephe_ok` (at
+`free_stw` while the clean is due, else at the phase's notion of free -- the
+sweep's cursor after the clean, `free_stw` again once the last slice reaches
+`Idle`) hold at every state, with every key in the nursery remembered;
+`weak_get_storable`: what `Weak.get` returns may be stored.  These runs do
+not include the ephemeron marking passes nor the release after a minor
+collection: their darkening is outside the run invariant's snapshot
+accounting (the data of an ephemeron is not reachable from the roots at
+the start of the cycle), so the run-level invariant of ephemerons with data
+would be memory safety alone; it is not proved.  `run`, the run invariant
+and the end-to-end theorems over `GC.Gen.Run.Step` are unchanged: `project`
+turns a weak run with no weak array and no weak event into a base run over
+the same real states, so they apply to it as they stand.
 
-`tests/weak_arrays.ml` (differential against stock; under
-`VERGC_MAJOR=incremental` it checks that `Weak.create` is refused):
-a `Weak.Make` set of young keys across minor collections (F1), dead major
-keys cleared by a full collection (F2), dead young keys cleared by a minor
-collection (F3), dead weak arrays unlinked and `Weak.blit` / `fill` /
-`get_copy` / `check` (F4), and a key that is an interior pointer `g` of a
-young `let rec f .. and g ..` closure kept alive through `f` only (F5:
-`Weak.get` must give `g` back after a minor collection, and it must run).
+`tests/weak_arrays.ml` and `tests/ephemerons.ml` (differential against
+stock; under `VERGC_MAJOR=incremental` they check that the first
+`Weak.create` / `Ephemeron.*.create` is refused): a `Weak.Make` set of young
+keys across minor collections (F1), dead major keys cleared by a full
+collection (F2), dead young keys cleared by a minor collection (F3), dead
+weak arrays unlinked and `Weak.blit` / `fill` / `get_copy` / `check` (F4), a
+key that is an interior pointer `g` of a young `let rec f .. and g ..`
+closure kept alive through `f` only (F5); data kept by a live key across
+minor and full collections (E1), emptied with a dead young or major key
+(E2), a `K2` with one young key (E3), data referring to its own key (E4),
+chains of ephemerons, each one's data the next one's key (E5), and an
+`Ephemeron.K1.Make` table (E6).
 
 ### The trusted bridge obligations
 
@@ -1297,8 +1349,8 @@ keep true in between. How this runtime meets each:
 | **`phase_ref` is written only by the collector** | `alloc_gen.c` only reads it (`vergc_idle`, `vergc_marking`, `vergc_sweeping`, `vergc_allocation_color`). |
 
 Known holes, shared with stop-the-world (docs/known-issues.md): weak arrays
-are not supported incrementally (`Weak.create` is fatal, see [Weak
-Arrays](#weak-arrays)), and header changes the runtime
+and ephemerons are not supported incrementally (creating one is fatal, see
+[Weak Arrays and Ephemerons](#weak-arrays-and-ephemerons)), and header changes the runtime
 makes on live blocks (`Obj.set_tag`, `Lazy`'s forwarding,
 `caml_update_dummy`) are outside the model of program events (they keep the
 colour bits; `tests/incremental_mark.ml` forces lazy values mid-mark).

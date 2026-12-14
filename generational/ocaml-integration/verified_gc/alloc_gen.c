@@ -20,19 +20,27 @@
  *                     a sweep slice while sweeping; returns whether the
  *                     collector is idle again
  *                     (4.14's caml_major_collection_slice)
- *   clean_ephemerons() — weak arrays, between marking and the sweep: unlink
- *                     the unmarked ones from caml_ephe_list_head and erase
- *                     the keys naming unmarked blocks (4.14's Phase_clean;
- *                     GC.Gen.Impl.Ephe)
- *   fix_young_keys() — weak arrays, after every minor collection: each key
- *                     slot in Caml_state->ephe_ref_table gets its target's
- *                     promoted copy, or caml_ephe_none if it was not promoted
+ *   ephe_mark_slice() — stw marking with ephemerons: a mark slice and, once
+ *                     nothing is grey, a pass darkening the data of every
+ *                     live ephemeron whose keys are all marked; the sweep
+ *                     starts once a pass darkens nothing (4.14's
+ *                     mark_ephe_aux; GC.Gen.Impl.Ephe)
+ *   clean_ephemerons() — weak arrays and ephemerons, between marking and the
+ *                     sweep: unlink the unmarked ones from caml_ephe_list_head,
+ *                     erase the keys naming unmarked blocks, and the data of
+ *                     one a key of which was erased (4.14's Phase_clean)
+ *   fix_young_keys() — after every minor collection: each key or data slot
+ *                     in Caml_state->ephe_ref_table gets its target's
+ *                     promoted copy, or caml_ephe_none if it was not promoted;
+ *                     young_key_drops() and release_young_data() then erase
+ *                     the data of an ephemeron whose young key was not
+ *                     promoted (4.14's caml_empty_minor_heap)
  *
  * Major mode (VERGC_MAJOR, read once at start-up; VERGC_SWEEP is an alias,
  * VERGC_MAJOR wins when both are set):
  *   stw (default) — every major collection is a whole cycle at once
- *     (do_full_gc_stw): minor_collect, start_cycle, a slice that marks,
- *     clean_ephemerons, a slice that sweeps.  It runs where 4.14's incremental cycle would have ended:
+ *     (do_full_gc_stw): minor_collect, start_cycle, ephe_mark_slice until
+ *     marking ends, clean_ephemerons, a slice that sweeps.  It runs where 4.14's incremental cycle would have ended:
  *     the bridge keeps 4.14's pacing sum (P, from the words promoted or
  *     allocated directly, on a model of 4.14's heap size: see "4.14's heap,
  *     modelled" below) and collects once P reaches a whole cycle's work; and,
@@ -1141,65 +1149,106 @@ static void write_back_rewritten_roots(const uint64_t *rewritten_roots) {
 
 /* --- Weak arrays --- */
 
-/* 4.14's weak arrays (runtime/weak.c, unchanged but for the guards of
- * runtime_gen.patch): ephemerons with no data, major blocks of Abstract_tag
- * threaded through field 0 from caml_ephe_list_head.  Their tag is no-scan,
- * so the collector never follows a key; the bridge runs the two verified
- * passes over them (GC.Gen.Impl.Ephe):
- *   - after every minor collection, the key slots weak.c's do_set recorded in
- *     Caml_state->ephe_ref_table (a nursery value stored into a key) get the
- *     promoted copy of their target's block (plus the offset of an interior
- *     pointer, read before the collection), or caml_ephe_none if the minor
- *     collection did not promote it, through the forwarding array it left;
- *     the table is then emptied (prepare_young_weak_keys,
- *     fix_young_weak_keys);
+/* 4.14's weak arrays and ephemerons (runtime/weak.c, unchanged but for the
+ * guard of runtime_gen.patch): major blocks of Abstract_tag threaded through
+ * field 0 from caml_ephe_list_head, field 1 the data, the keys after it.
+ * Their tag is no-scan, so marking never follows a key nor the data; the
+ * bridge runs the verified passes over them (GC.Gen.Impl.Ephe):
+ *   - before every minor collection, the young data recorded in
+ *     Caml_state->ephe_ref_table (weak.c's do_set: a nursery value stored
+ *     into a key or the data) are added to the minor roots, after the
+ *     program's and the remembered slots' (prepare_young_weak_keys).  4.14
+ *     promotes the young data of an ephemeron only when its young keys were
+ *     promoted (caml_oldify_mopup); this bridge always does, so a young key
+ *     reachable only from its own young data survives the minor collection
+ *     and is cleared at the next major one;
+ *   - after it, the slots of ephe_ref_table get the promoted copy of their
+ *     target's block (plus the offset of an interior pointer, read before the
+ *     collection), or caml_ephe_none if the minor collection did not promote
+ *     it, through the forwarding array it left; the data of an ephemeron one
+ *     of whose young keys was not promoted is set to caml_ephe_none (the
+ *     flags read before the keys are rewritten); the table is then emptied
+ *     (fix_young_weak_keys);
+ *   - stop-the-world marking darkens the data of every live ephemeron none of
+ *     whose keys names an unmarked block, once nothing is grey, until a pass
+ *     darkens nothing (ephe_mark_slice);
  *   - when marking ends, before any sweeping, the unmarked ephemerons are
- *     unlinked and every key naming an unmarked block is set to
- *     caml_ephe_none (ephe_clean_now).
- * Weak arrays are stop-the-world only: weak.c refuses to create one under
+ *     unlinked, every key naming an unmarked block is set to caml_ephe_none,
+ *     and the data of one a key of which was (ephe_clean_now).
+ * They are stop-the-world only: weak.c refuses to create one under
  * VERGC_MAJOR=incremental (vergc_weak_allowed), where Weak.get would need
  * 4.14's darkening while marking. */
-static uint64_t *ephe_slots = NULL;   /* the key slots of ephe_ref_table */
+static uint64_t *ephe_slots = NULL;   /* the key and data slots of ephe_ref_table */
 static uint64_t *ephe_deltas = NULL;  /* their offsets to their blocks */
+static uint64_t *ephe_datas = NULL;   /* the data slot of each one's ephemeron */
+static uint64_t *ephe_drops = NULL;   /* 1: its young key was not promoted */
 static size_t    ephe_slots_cap = 0;
 static size_t    ephe_slots_n = 0;
+static size_t    ephe_data_roots = 0; /* the minor roots that are young data, last */
 
-/* Before the minor collection (which clears the nursery): the key slots of
+static uint64_t *ephe_grow(uint64_t *p, size_t cap) {
+    uint64_t *q = (uint64_t *)realloc(p, cap * sizeof(uint64_t));
+    if (q == NULL)
+        caml_fatal_error("verified gen GC: cannot allocate the weak key slots");
+    return q;
+}
+
+/* Before the minor collection (which clears the nursery): the slots of
  * ephe_ref_table, and for each the offset from its nursery value to the
  * start of its block -- for an interior (infix) pointer into a closure, the
  * offset back to the closure, read in the infix header (young_key_deltas,
- * GC.Gen.Ephe.Defs.slot_delta).  Values not young get 0. */
+ * GC.Gen.Ephe.Defs.slot_delta).  Values not young get 0.  The young data
+ * become minor roots, appended last (ephe_data_roots of them). */
 static void prepare_young_weak_keys(void) {
     struct caml_ephe_ref_table *t = Caml_state->_ephe_ref_table;
     size_t n = (size_t)(t->ptr - t->base);
     ephe_slots_n = n;
+    ephe_data_roots = 0;
     if (n == 0) return;
     if (n > ephe_slots_cap) {
         size_t cap = ephe_slots_cap == 0 ? 256 : ephe_slots_cap;
         while (cap < n) cap *= 2;
-        uint64_t *p = (uint64_t *)realloc(ephe_slots, cap * sizeof(uint64_t));
-        uint64_t *q = p == NULL ? NULL
-                    : (uint64_t *)realloc(ephe_deltas, cap * sizeof(uint64_t));
-        if (p == NULL || q == NULL)
-            caml_fatal_error("verified gen GC: cannot allocate the weak key slots");
-        ephe_slots = p;
-        ephe_deltas = q;
+        ephe_slots = ephe_grow(ephe_slots, cap);
+        ephe_deltas = ephe_grow(ephe_deltas, cap);
+        ephe_datas = ephe_grow(ephe_datas, cap);
+        ephe_drops = ephe_grow(ephe_drops, cap);
         ephe_slots_cap = cap;
     }
-    for (size_t i = 0; i < n; i++)
-        ephe_slots[i] =
-            (uint64_t)(uintptr_t)&Field(t->base[i].ephe, t->base[i].offset);
+    for (size_t i = 0; i < n; i++) {
+        value e = t->base[i].ephe;
+        mlsize_t off = t->base[i].offset;
+        ephe_slots[i] = (uint64_t)(uintptr_t)&Field(e, off);
+        ephe_datas[i] = (uint64_t)(uintptr_t)&Field(e, CAML_EPHE_DATA_OFFSET);
+        if (off == CAML_EPHE_DATA_OFFSET) {
+            value v = Field(e, off);
+            if (Is_block(v) && is_minor_absolute(v)) {
+                root_reserve();
+                root_values[root_count] = abs_to_minor_offset(v);
+                root_locs[root_count] = NULL;
+                root_count++;
+                ephe_data_roots++;
+            }
+        }
+    }
     young_key_deltas(gc_gen_heap.minor, gc_gen_heap.major, ephe_slots,
                      ephe_deltas, n);
 }
 
-/* After it: each slot gets the promoted copy of its block plus the delta,
- * or caml_ephe_none if the block was not promoted (fix_young_keys); the
- * table is emptied. */
+/* After it: the drop flags, read before the slots are rewritten
+ * (young_key_drops); each slot gets the promoted copy of its block plus the
+ * delta, or caml_ephe_none if the block was not promoted (fix_young_keys);
+ * the data of an ephemeron whose young key was dropped gets caml_ephe_none
+ * (release_young_data); the table is emptied. */
 static void fix_young_weak_keys(void) {
-    if (ephe_slots_n > 0)
+    size_t n = ephe_slots_n;
+    if (n > 0) {
+        young_key_drops(gc_gen_heap.major, gc_fwd_arr, ephe_slots, ephe_deltas,
+                        ephe_drops, n);
         fix_young_keys(gc_gen_heap.major, gc_fwd_arr, ephe_slots, ephe_deltas,
-                       ephe_slots_n, (uint64_t)caml_ephe_none);
+                       n, (uint64_t)caml_ephe_none);
+        release_young_data(gc_gen_heap.major, ephe_datas, ephe_drops, n,
+                           (uint64_t)caml_ephe_none);
+    }
     ephe_slots_n = 0;
     Caml_state->_ephe_ref_table->ptr = Caml_state->_ephe_ref_table->base;
 }
@@ -1713,15 +1762,20 @@ static void do_full_gc_stw(void) {
     }
 
     /* The cycle, in its pieces: a minor collection (which also rewrites the
-     * young keys of weak arrays, counts the promoted words and writes the
-     * roots back), start_cycle on the roots it rewrote (the program's and
-     * the remembered slots' targets), a slice that marks, the clean of the
-     * weak arrays, a slice that sweeps.  (The verified full_gc is the same
-     * collection without the clean: it promises that every field of a
-     * reachable object is kept, which erasing a weak key is not.) */
+     * young keys and data of ephemerons, counts the promoted words and writes
+     * the roots back), start_cycle on the roots it rewrote (the program's and
+     * the remembered slots' targets; not the young data of ephemerons, which
+     * it appended last: they are reached through their ephemerons' keys),
+     * slices that mark and darken the data of the live ephemerons whose keys
+     * are marked until nothing more is, the clean of the ephemerons, a slice
+     * that sweeps.  (The verified full_gc is the same collection without the
+     * ephemerons: it promises that every field of a reachable object is kept,
+     * which erasing a weak key is not.) */
     uint64_t promoted_full = do_minor_gc_core();
-    start_cycle(gc_gen_heap, root_values, (size_t)root_count);
-    while (vergc_marking()) (void)major_slice(gc_gen_heap, UINT64_MAX);
+    start_cycle(gc_gen_heap, root_values, (size_t)(root_count - ephe_data_roots));
+    while (vergc_marking())
+        (void)ephe_mark_slice(gc_gen_heap, (uint64_t)caml_ephe_list_head,
+                              UINT64_MAX, UINT64_MAX);
     ephe_clean_now();
     while (!vergc_idle()) (void)major_slice(gc_gen_heap, UINT64_MAX);
 

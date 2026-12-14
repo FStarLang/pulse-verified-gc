@@ -59,7 +59,7 @@ BT18_MAJOR_WORDS      ?= 536870912
 CORRECTNESS_TESTS = infix_closures no_scan make_vect_barrier nursery_no_scan_interior \
                     alloc_exact_promotion tiny_globals gc_explicit large_alloc_garbage \
                     gray_overflow explicit_major incremental_sweep obj_truncate \
-                    write_barrier incremental_mark mark_scanned_writes weak_arrays
+                    write_barrier incremental_mark mark_scanned_writes weak_arrays ephemerons
 
 # infix_closures needs a small major heap so that real major collections
 # (mark & sweep) happen; it checks Gc.quick_stat to confirm they did.
@@ -151,10 +151,17 @@ GRAY_OVERFLOW_MAJOR_WORDS ?= 2000000
 WEAK_MAJOR_WORDS ?= 2000000
 WEAK = ./run_weak.sh
 
+# ephemerons: ephemerons with data (Ephemeron.K1, K2, K1.Make), stop-the-world:
+# data kept by live keys across minor and full collections, emptied with a
+# dead key (young or major), two keys one young, data referring to its key,
+# chains of ephemerons (the marking passes to a fixpoint).  Like weak_arrays:
+# differential; refused under VERGC_MAJOR=incremental.
+EPHE_MAJOR_WORDS ?= 2000000
+
 BYTE_FILES = $(addsuffix .byte, $(BENCHMARKS)) $(addsuffix .byte, $(CORRECTNESS_TESTS)) \
              $(addsuffix .byte, $(KNOWN_GAP_TESTS)) $(addsuffix .byte, $(MARK_BENCHMARKS))
 NATIVE_DIFF_TESTS = explicit_major incremental_sweep write_barrier incremental_mark mark_scanned_writes \
-                    weak_arrays
+                    weak_arrays ephemerons
 NATIVE_FILES = $(addsuffix .native, $(BENCHMARKS)) gc_explicit.native large_alloc_garbage.native \
                gray_overflow.native obj_truncate.native $(addsuffix .native, $(NATIVE_DIFF_TESTS))
 BENCH_TARGETS = $(addsuffix .bench, $(BENCHMARKS))
@@ -286,6 +293,8 @@ correctness: $(addsuffix .byte, $(CORRECTNESS_TESTS))
 	  'MIN_EXPANSION_WORDSIZE=$(MARK_SCANNED_WRITES_MAJOR_WORDS) $(VERIFIED_GEN_OCAMLRUN) mark_scanned_writes.byte'
 	$(WEAK) weak_arrays '$(UNCHANGED_OCAMLRUN) weak_arrays.byte' \
 	  'MIN_EXPANSION_WORDSIZE=$(WEAK_MAJOR_WORDS) $(VERIFIED_GEN_OCAMLRUN) weak_arrays.byte'
+	$(WEAK) ephemerons '$(UNCHANGED_OCAMLRUN) ephemerons.byte' \
+	  'MIN_EXPANSION_WORDSIZE=$(EPHE_MAJOR_WORDS) $(VERIFIED_GEN_OCAMLRUN) ephemerons.byte'
 	@echo "=== Correctness tests passed ==="
 
 # ---- Known-gap reproducers (expected to FAIL under the verified GC) ----
@@ -353,6 +362,8 @@ test-native: $(NATIVE_FILES) $(addsuffix .byte, $(NATIVE_DIFF_TESTS))
 	  'MIN_EXPANSION_WORDSIZE=$(MARK_SCANNED_WRITES_MAJOR_WORDS) ./mark_scanned_writes.native'
 	$(WEAK) weak_arrays.native '$(UNCHANGED_OCAMLRUN) weak_arrays.byte' \
 	  'MIN_EXPANSION_WORDSIZE=$(WEAK_MAJOR_WORDS) ./weak_arrays.native'
+	$(WEAK) ephemerons.native '$(UNCHANGED_OCAMLRUN) ephemerons.byte' \
+	  'MIN_EXPANSION_WORDSIZE=$(EPHE_MAJOR_WORDS) ./ephemerons.native'
 	@echo "=== All native smoke tests passed ==="
 
 # ---- Benchmarks with hyperfine (3-way comparison) ----

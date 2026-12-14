@@ -85,12 +85,15 @@ the reason given, but none is covered by a proof:
   chunk outside the verified heap.
 - **Infix headers** (`CLOSUREREC`, `caml_alloc_dummy_infix`) are written inside
   a closure block; their colour is irrelevant.
-- **Weak arrays** are cleaned stop-the-world (the verified clean and young-key
-  passes, `GC.Gen.Impl.Ephe`; OCAML_INTEGRATION.md, "Weak Arrays"). Under
-  `VERGC_MAJOR=incremental` `Weak.create` is a fatal error (4.14's
+- **Weak arrays and ephemerons** are handled stop-the-world (the verified
+  ephemeron marking, clean and young-key passes, `GC.Gen.Impl.Ephe`;
+  OCAML_INTEGRATION.md, "Weak Arrays and Ephemerons"). Under
+  `VERGC_MAJOR=incremental` creating one is a fatal error (4.14's
   incremental protocol, darkening on `Weak.get` while marking, is not
-  implemented), and in both modes so is every operation on an ephemeron's
-  *data* (`Ephemeron.K1` & co.): the data's liveness depends on the keys'.
+  implemented). Young data of an ephemeron are always promoted by the minor
+  collection (4.14 promotes them only with their young keys), so a young key
+  reachable only from its own ephemeron's young data lasts until the next
+  major collection instead of being cleared by the minor one.
 - **Stock's major collector, compaction, and heap finalisation** never run:
   `Gc.major`, `Gc.full_major` and `Gc.compact` call the verified collector
   directly, `caml_major_collection_slice` and `caml_finish_major_cycle` forward
