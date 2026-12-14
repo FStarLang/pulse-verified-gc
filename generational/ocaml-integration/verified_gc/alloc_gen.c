@@ -1148,9 +1148,11 @@ static void write_back_rewritten_roots(const uint64_t *rewritten_roots) {
  * passes over them (GC.Gen.Impl.Ephe):
  *   - after every minor collection, the key slots weak.c's do_set recorded in
  *     Caml_state->ephe_ref_table (a nursery value stored into a key) get the
- *     promoted copy of their target, or caml_ephe_none if the minor
+ *     promoted copy of their target's block (plus the offset of an interior
+ *     pointer, read before the collection), or caml_ephe_none if the minor
  *     collection did not promote it, through the forwarding array it left;
- *     the table is then emptied (fix_young_weak_keys);
+ *     the table is then emptied (prepare_young_weak_keys,
+ *     fix_young_weak_keys);
  *   - when marking ends, before any sweeping, the unmarked ephemerons are
  *     unlinked and every key naming an unmarked block is set to
  *     caml_ephe_none (ephe_clean_now).
@@ -1158,29 +1160,48 @@ static void write_back_rewritten_roots(const uint64_t *rewritten_roots) {
  * VERGC_MAJOR=incremental (vergc_weak_allowed), where Weak.get would need
  * 4.14's darkening while marking. */
 static uint64_t *ephe_slots = NULL;   /* the key slots of ephe_ref_table */
+static uint64_t *ephe_deltas = NULL;  /* their offsets to their blocks */
 static size_t    ephe_slots_cap = 0;
+static size_t    ephe_slots_n = 0;
 
-static void fix_young_weak_keys(void) {
+/* Before the minor collection (which clears the nursery): the key slots of
+ * ephe_ref_table, and for each the offset from its nursery value to the
+ * start of its block -- for an interior (infix) pointer into a closure, the
+ * offset back to the closure, read in the infix header (young_key_deltas,
+ * GC.Gen.Ephe.Defs.slot_delta).  Values not young get 0. */
+static void prepare_young_weak_keys(void) {
     struct caml_ephe_ref_table *t = Caml_state->_ephe_ref_table;
     size_t n = (size_t)(t->ptr - t->base);
-    if (n > 0) {
-        size_t i;
-        if (n > ephe_slots_cap) {
-            size_t cap = ephe_slots_cap == 0 ? 256 : ephe_slots_cap;
-            while (cap < n) cap *= 2;
-            uint64_t *p = (uint64_t *)realloc(ephe_slots, cap * sizeof(uint64_t));
-            if (p == NULL)
-                caml_fatal_error("verified gen GC: cannot allocate the weak key slots");
-            ephe_slots = p;
-            ephe_slots_cap = cap;
-        }
-        for (i = 0; i < n; i++)
-            ephe_slots[i] =
-                (uint64_t)(uintptr_t)&Field(t->base[i].ephe, t->base[i].offset);
-        fix_young_keys(gc_gen_heap.major, gc_fwd_arr, ephe_slots, n,
-                       (uint64_t)caml_ephe_none);
+    ephe_slots_n = n;
+    if (n == 0) return;
+    if (n > ephe_slots_cap) {
+        size_t cap = ephe_slots_cap == 0 ? 256 : ephe_slots_cap;
+        while (cap < n) cap *= 2;
+        uint64_t *p = (uint64_t *)realloc(ephe_slots, cap * sizeof(uint64_t));
+        uint64_t *q = p == NULL ? NULL
+                    : (uint64_t *)realloc(ephe_deltas, cap * sizeof(uint64_t));
+        if (p == NULL || q == NULL)
+            caml_fatal_error("verified gen GC: cannot allocate the weak key slots");
+        ephe_slots = p;
+        ephe_deltas = q;
+        ephe_slots_cap = cap;
     }
-    t->ptr = t->base;
+    for (size_t i = 0; i < n; i++)
+        ephe_slots[i] =
+            (uint64_t)(uintptr_t)&Field(t->base[i].ephe, t->base[i].offset);
+    young_key_deltas(gc_gen_heap.minor, gc_gen_heap.major, ephe_slots,
+                     ephe_deltas, n);
+}
+
+/* After it: each slot gets the promoted copy of its block plus the delta,
+ * or caml_ephe_none if the block was not promoted (fix_young_keys); the
+ * table is emptied. */
+static void fix_young_weak_keys(void) {
+    if (ephe_slots_n > 0)
+        fix_young_keys(gc_gen_heap.major, gc_fwd_arr, ephe_slots, ephe_deltas,
+                       ephe_slots_n, (uint64_t)caml_ephe_none);
+    ephe_slots_n = 0;
+    Caml_state->_ephe_ref_table->ptr = Caml_state->_ephe_ref_table->base;
 }
 
 static void ephe_clean_now(void) {
@@ -1383,6 +1404,8 @@ static uint64_t do_minor_gc_core(void) {
      * encounters an infix address, it promotes the parent closure and
      * derives the infix forwarding inline. */
     bool promote_ok;
+    /* The weak key slots and their deltas, while the nursery is intact. */
+    prepare_young_weak_keys();
     PROF_START(cheney);
     {
         struct caml_ref_table *tbl = Caml_state->_ref_table;

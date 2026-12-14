@@ -38,6 +38,8 @@ module SpecHeap = GC.Spec.Heap
 module SpecObject = GC.Spec.Object
 module SpecFields = GC.Spec.Fields
 module GBase = GC.Gen.Base
+module MH = GC.Gen.Impl.MinorHeap
+module Promote = GC.Gen.Impl.Promote
 module GB = GC.Gen.Barrier
 module PromoteSpec = GC.Gen.Promote
 module E = GC.Gen.Ephe.Defs
@@ -329,28 +331,100 @@ let fwd_at (farr: Seq.seq U64.t) (fwd: PromoteSpec.forwarding_map) (off: U64.t)
                    Seq.index farr (U64.v off / 8) == fwd off)
   = assert (U64.uint_to_t ((U64.v off / 8) * 8) == off)
 
-/// One remembered key slot (`E.fix_one`).
+noextract
+let ms_of (d: GBase.minor_heap) (b: U64.t) : GTot GC.Gen.MinorHeap.minor_state =
+  let open GC.Gen.MinorHeap in ({ data = d; bump = b } <: minor_state)
+
+/// The delta of one slot (`E.slot_delta`), read in the nursery before the
+/// minor collection.
 #push-options "--z3rlimit 40 --fuel 0 --ifuel 0"
 inline_for_extraction
-fn fix_one (major: heap_t) (fwd_arr: array U64.t) (none: U64.t) (s: U64.t)
-           (#fwd: erased PromoteSpec.forwarding_map)
-  requires is_heap major 'ms ** pts_to fwd_arr 'farr **
-           pure (Seq.length 'farr == fwd_array_size /\ represents_fwd 'farr fwd)
-  ensures exists* ms2. is_heap major ms2 ** pts_to fwd_arr 'farr **
-          pure (ms2 == E.fix_one none fwd 'ms s)
+fn slot_delta (minor: MH.minor_heap_t) (major: heap_t) (s: U64.t)
+  requires MH.is_minor minor 'md 'mb ** is_heap major 'ms
+  returns d: U64.t
+  ensures MH.is_minor minor 'md 'mb ** is_heap major 'ms **
+          pure (d == E.slot_delta (ms_of 'md 'mb) 'ms s)
 {
   if (U64.lt s heap_size_u64 && U64.eq (U64.rem s 8UL) 0UL) {
     let a : hp_addr = s;
     let v = read_word major a;
     let off = GBase.to_minor_offset_u64 v;
     if (U64.gte off 8UL && U64.lt off GBase.minor_heap_size_u64 && U64.eq (U64.rem off 8UL) 0UL) {
-      fwd_at 'farr fwd off;
-      let idx = SZ.uint64_to_sizet (U64.div off 8UL);
-      let f = fwd_arr.(idx);
+      let tag = Promote.read_minor_tag minor off;
+      if (U64.eq tag 249UL) {
+        let wz = Promote.read_minor_wosize minor off;
+        if (U64.lte wz (U64.div off 8UL)) {
+          let d = U64.mul wz 8UL;
+          d
+        } else { 0UL }
+      } else { 0UL }
+    } else { 0UL }
+  } else { 0UL }
+}
+#pop-options
+
+/// **The deltas of the remembered key slots**, before the minor collection
+/// clears the nursery: `deltas[i]` is `E.slot_delta` of `slots[i]`.
+#push-options "--z3rlimit 40 --fuel 0 --ifuel 0"
+fn young_key_deltas (minor: MH.minor_heap_t) (major: heap_t) (slots: array U64.t) (deltas: array U64.t)
+                    (n: SZ.t)
+  requires MH.is_minor minor 'md 'mb ** is_heap major 'ms ** pts_to slots 'sl ** pts_to deltas 'dl **
+           pure (SZ.v n <= Seq.length 'sl /\ SZ.v n <= Seq.length 'dl)
+  ensures exists* dl2. MH.is_minor minor 'md 'mb ** is_heap major 'ms ** pts_to slots 'sl **
+          pts_to deltas dl2 **
+          pure (Seq.length dl2 == Seq.length 'dl /\
+                (forall (j: nat). j < SZ.v n /\ j < Seq.length dl2 /\ j < Seq.length 'sl ==>
+                   Seq.index dl2 j == E.slot_delta (ms_of 'md 'mb) 'ms (Seq.index 'sl j)))
+{
+  let mut i = 0sz;
+  while (SZ.lt !i n)
+    invariant exists* iv dv.
+      MH.is_minor minor 'md 'mb ** is_heap major 'ms ** pts_to slots 'sl ** pts_to deltas dv **
+      R.pts_to i iv **
+      pure (SZ.v iv <= SZ.v n /\ Seq.length dv == Seq.length 'dl /\
+            (forall (j: nat). j < SZ.v iv /\ j < Seq.length dv /\ j < Seq.length 'sl ==>
+               Seq.index dv j == E.slot_delta (ms_of 'md 'mb) 'ms (Seq.index 'sl j)))
+    decreases (SZ.v n - SZ.v !i)
+  {
+    let iv = !i;
+    let s = slots.(iv);
+    let d = slot_delta minor major s;
+    deltas.(iv) <- d;
+    i := SZ.add iv 1sz
+  };
+  ()
+}
+#pop-options
+
+/// One remembered key slot (`E.fix_one`).
+#push-options "--z3rlimit 40 --fuel 0 --ifuel 0"
+inline_for_extraction
+fn fix_one (major: heap_t) (fwd_arr: array U64.t) (none: U64.t) (s: U64.t) (d: U64.t)
+           (#fwd: erased PromoteSpec.forwarding_map)
+  requires is_heap major 'ms ** pts_to fwd_arr 'farr **
+           pure (Seq.length 'farr == fwd_array_size /\ represents_fwd 'farr fwd)
+  ensures exists* ms2. is_heap major ms2 ** pts_to fwd_arr 'farr **
+          pure (ms2 == E.fix_one none fwd 'ms s d)
+{
+  if (U64.lt s heap_size_u64 && U64.eq (U64.rem s 8UL) 0UL) {
+    let a : hp_addr = s;
+    let v = read_word major a;
+    let off = GBase.to_minor_offset_u64 v;
+    if (U64.gte off 8UL && U64.lt off GBase.minor_heap_size_u64 && U64.eq (U64.rem off 8UL) 0UL) {
+      let f =
+        if (U64.lte d off) {
+          let p = U64.sub off d;
+          if (U64.gte p 8UL && U64.eq (U64.rem p 8UL) 0UL) {
+            fwd_at 'farr fwd p;
+            let idx = SZ.uint64_to_sizet (U64.div p 8UL);
+            let f = fwd_arr.(idx);
+            f
+          } else { 0UL }
+        } else { 0UL };
       if (U64.eq f 0UL) {
         write_word major a none
       } else {
-        write_word major a f
+        write_word major a (U64.add_mod f d)
       }
     } else {
       ()
@@ -362,37 +436,40 @@ fn fix_one (major: heap_t) (fwd_arr: array U64.t) (none: U64.t) (s: U64.t)
 #pop-options
 
 let fix_slots_step (none: U64.t) (fwd: PromoteSpec.forwarding_map) (g: heap_state)
-    (sl: Seq.seq U64.t) (i n: nat)
-  : Lemma (requires i < n /\ n <= Seq.length sl)
-          (ensures E.fix_slots none fwd g sl i n ==
-                   E.fix_slots none fwd (E.fix_one none fwd g (Seq.index sl i)) sl (i + 1) n)
+    (sl dl: Seq.seq U64.t) (i n: nat)
+  : Lemma (requires i < n /\ n <= Seq.length sl /\ n <= Seq.length dl)
+          (ensures E.fix_slots none fwd g sl dl i n ==
+                   E.fix_slots none fwd (E.fix_one none fwd g (Seq.index sl i) (Seq.index dl i)) sl dl (i + 1) n)
   = ()
 
 /// **The young keys** after a minor collection: every remembered key slot
-/// `slots[0..n)` (`E.fix_slots`), through the forwarding array the
-/// collection left.
+/// `slots[0..n)` (`E.fix_slots`), with the deltas `young_key_deltas` read
+/// before it, through the forwarding array the collection left.
 #push-options "--z3rlimit 40 --fuel 1 --ifuel 0"
-fn fix_young_keys (major: heap_t) (fwd_arr: array U64.t) (slots: array U64.t) (n: SZ.t)
-                  (none: U64.t) (#fwd: erased PromoteSpec.forwarding_map)
-  requires is_heap major 'ms ** pts_to fwd_arr 'farr ** pts_to slots 'sl **
-           pure (SZ.v n <= Seq.length 'sl /\
+fn fix_young_keys (major: heap_t) (fwd_arr: array U64.t) (slots: array U64.t) (deltas: array U64.t)
+                  (n: SZ.t) (none: U64.t) (#fwd: erased PromoteSpec.forwarding_map)
+  requires is_heap major 'ms ** pts_to fwd_arr 'farr ** pts_to slots 'sl ** pts_to deltas 'dl **
+           pure (SZ.v n <= Seq.length 'sl /\ SZ.v n <= Seq.length 'dl /\
                  Seq.length 'farr == fwd_array_size /\ represents_fwd 'farr fwd)
   ensures exists* ms2. is_heap major ms2 ** pts_to fwd_arr 'farr ** pts_to slots 'sl **
-          pure (ms2 == E.fix_slots none fwd 'ms 'sl 0 (SZ.v n))
+          pts_to deltas 'dl **
+          pure (ms2 == E.fix_slots none fwd 'ms 'sl 'dl 0 (SZ.v n))
 {
   let mut i = 0sz;
   while (SZ.lt !i n)
     invariant exists* g iv.
-      is_heap major g ** pts_to fwd_arr 'farr ** pts_to slots 'sl ** R.pts_to i iv **
+      is_heap major g ** pts_to fwd_arr 'farr ** pts_to slots 'sl ** pts_to deltas 'dl **
+      R.pts_to i iv **
       pure (SZ.v iv <= SZ.v n /\
-            E.fix_slots none fwd g 'sl (SZ.v iv) (SZ.v n) == E.fix_slots none fwd 'ms 'sl 0 (SZ.v n))
+            E.fix_slots none fwd g 'sl 'dl (SZ.v iv) (SZ.v n) == E.fix_slots none fwd 'ms 'sl 'dl 0 (SZ.v n))
     decreases (SZ.v n - SZ.v !i)
   {
     let iv = !i;
     with g. assert (is_heap major g);
-    fix_slots_step none fwd g 'sl (SZ.v iv) (SZ.v n);
+    fix_slots_step none fwd g 'sl 'dl (SZ.v iv) (SZ.v n);
     let s = slots.(iv);
-    fix_one major fwd_arr none s #fwd;
+    let d = deltas.(iv);
+    fix_one major fwd_arr none s d #fwd;
     i := SZ.add iv 1sz
   };
   ()

@@ -123,9 +123,22 @@ void set_link(heap_t heap, uint64_t *head, uint64_t prev, uint64_t v);
 
 void clean_ephemerons(heap_t heap, uint64_t *head, uint64_t none, uint64_t fuel);
 
-void fix_one(heap_t major, uint64_t *fwd_arr, uint64_t none, uint64_t s);
+uint64_t slot_delta(minor_heap_t minor, heap_t major, uint64_t s);
 
-void fix_young_keys(heap_t major, uint64_t *fwd_arr, uint64_t *slots, size_t n, uint64_t none);
+void
+young_key_deltas(minor_heap_t minor, heap_t major, uint64_t *slots, uint64_t *deltas, size_t n);
+
+void fix_one(heap_t major, uint64_t *fwd_arr, uint64_t none, uint64_t s, uint64_t d);
+
+void
+fix_young_keys(
+  heap_t major,
+  uint64_t *fwd_arr,
+  uint64_t *slots,
+  uint64_t *deltas,
+  size_t n,
+  uint64_t none
+);
 
 uint64_t minor_read(minor_heap_t mh, uint64_t addr);
 

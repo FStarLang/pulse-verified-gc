@@ -78,6 +78,26 @@ static bool is_white(uint64_t hdr)
   return is_white_object(hdr);
 }
 
+static void fill__uint8_t(size_t l, uint8_t *a, uint8_t v)
+{
+  size_t i = (size_t)0U;
+  size_t __anf0 = i;
+  bool cond = __anf0 < l;
+  while (cond)
+  {
+    size_t vi = i;
+    a[vi] = v;
+    i = vi + (size_t)1U;
+    size_t __anf0 = i;
+    cond = __anf0 < l;
+  }
+}
+
+static void zeroize(size_t l, uint8_t *a)
+{
+  fill__uint8_t(l, a, 0U);
+}
+
 extern uint64_t read_u64_le(uint8_t *x0, size_t x1);
 
 extern void write_u64_le(uint8_t *x0, size_t x1, uint64_t x2);
@@ -166,26 +186,6 @@ static bool quarter_full(gray_stack_rec st)
   size_t top_val = st.top[0U];
   size_t q = st.cap / (size_t)4U;
   return top_val <= st.cap - q;
-}
-
-static void fill__uint8_t(size_t l, uint8_t *a, uint8_t v)
-{
-  size_t i = (size_t)0U;
-  size_t __anf0 = i;
-  bool cond = __anf0 < l;
-  while (cond)
-  {
-    size_t vi = i;
-    a[vi] = v;
-    i = vi + (size_t)1U;
-    size_t __anf0 = i;
-    cond = __anf0 < l;
-  }
-}
-
-static void zeroize(size_t l, uint8_t *a)
-{
-  fill__uint8_t(l, a, 0U);
 }
 
 static void
@@ -1029,7 +1029,7 @@ void clean_ephemerons(heap_t heap, uint64_t *head, uint64_t none, uint64_t fuel)
   }
 }
 
-void fix_one(heap_t major, uint64_t *fwd_arr, uint64_t none, uint64_t s)
+uint64_t slot_delta(minor_heap_t minor, heap_t major, uint64_t s)
 {
   if (s < heap_size_u640 && s % 8ULL == 0ULL)
   {
@@ -1038,17 +1038,28 @@ void fix_one(heap_t major, uint64_t *fwd_arr, uint64_t none, uint64_t s)
     uint64_t off1 = off < minor_heap_size_u64 && v % 8ULL == 0ULL ? off : v;
     if (off1 >= 8ULL && off1 < minor_heap_size_u64 && off1 % 8ULL == 0ULL)
     {
-      size_t idx = (size_t)(off1 / 8ULL);
-      uint64_t f = fwd_arr[idx];
-      if (f == 0ULL)
-        write_word(major, s, none);
+      uint64_t hdr_addr = off1 - 8ULL;
+      uint64_t hdr = minor_read(minor, hdr_addr);
+      uint64_t tag = hdr & 0xffULL;
+      if (tag == 249ULL)
+      {
+        uint64_t hdr_addr1 = off1 - 8ULL;
+        uint64_t hdr1 = minor_read(minor, hdr_addr1);
+        uint64_t wz = hdr1 >> 10U;
+        return wz <= off1 / 8ULL ? wz * 8ULL : 0ULL;
+      }
       else
-        write_word(major, s, f);
+        return 0ULL;
     }
+    else
+      return 0ULL;
   }
+  else
+    return 0ULL;
 }
 
-void fix_young_keys(heap_t major, uint64_t *fwd_arr, uint64_t *slots, size_t n, uint64_t none)
+void
+young_key_deltas(minor_heap_t minor, heap_t major, uint64_t *slots, uint64_t *deltas, size_t n)
 {
   size_t i = (size_t)0U;
   size_t __anf0 = i;
@@ -1057,6 +1068,7 @@ void fix_young_keys(heap_t major, uint64_t *fwd_arr, uint64_t *slots, size_t n, 
   {
     size_t iv = i;
     uint64_t s = slots[iv];
+    uint64_t d;
     if (s < heap_size_u640 && s % 8ULL == 0ULL)
     {
       uint64_t v = read_word(major, s);
@@ -1064,12 +1076,105 @@ void fix_young_keys(heap_t major, uint64_t *fwd_arr, uint64_t *slots, size_t n, 
       uint64_t off1 = off < minor_heap_size_u64 && v % 8ULL == 0ULL ? off : v;
       if (off1 >= 8ULL && off1 < minor_heap_size_u64 && off1 % 8ULL == 0ULL)
       {
-        size_t idx = (size_t)(off1 / 8ULL);
-        uint64_t f = fwd_arr[idx];
+        uint64_t hdr_addr = off1 - 8ULL;
+        uint64_t hdr = minor_read(minor, hdr_addr);
+        uint64_t tag = hdr & 0xffULL;
+        if (tag == 249ULL)
+        {
+          uint64_t hdr_addr1 = off1 - 8ULL;
+          uint64_t hdr1 = minor_read(minor, hdr_addr1);
+          uint64_t wz = hdr1 >> 10U;
+          d = wz <= off1 / 8ULL ? wz * 8ULL : 0ULL;
+        }
+        else
+          d = 0ULL;
+      }
+      else
+        d = 0ULL;
+    }
+    else
+      d = 0ULL;
+    deltas[iv] = d;
+    i = iv + (size_t)1U;
+    size_t __anf0 = i;
+    cond = __anf0 < n;
+  }
+}
+
+void fix_one(heap_t major, uint64_t *fwd_arr, uint64_t none, uint64_t s, uint64_t d)
+{
+  if (s < heap_size_u640 && s % 8ULL == 0ULL)
+  {
+    uint64_t v = read_word(major, s);
+    uint64_t off = v - minor_base_addr;
+    uint64_t off1 = off < minor_heap_size_u64 && v % 8ULL == 0ULL ? off : v;
+    if (off1 >= 8ULL && off1 < minor_heap_size_u64 && off1 % 8ULL == 0ULL)
+    {
+      uint64_t f;
+      if (d <= off1)
+      {
+        uint64_t p = off1 - d;
+        if (p >= 8ULL && p % 8ULL == 0ULL)
+        {
+          size_t idx = (size_t)(p / 8ULL);
+          f = fwd_arr[idx];
+        }
+        else
+          f = 0ULL;
+      }
+      else
+        f = 0ULL;
+      if (f == 0ULL)
+        write_word(major, s, none);
+      else
+        write_word(major, s, f + d);
+    }
+  }
+}
+
+void
+fix_young_keys(
+  heap_t major,
+  uint64_t *fwd_arr,
+  uint64_t *slots,
+  uint64_t *deltas,
+  size_t n,
+  uint64_t none
+)
+{
+  size_t i = (size_t)0U;
+  size_t __anf0 = i;
+  bool cond = __anf0 < n;
+  while (cond)
+  {
+    size_t iv = i;
+    uint64_t s = slots[iv];
+    uint64_t d = deltas[iv];
+    if (s < heap_size_u640 && s % 8ULL == 0ULL)
+    {
+      uint64_t v = read_word(major, s);
+      uint64_t off = v - minor_base_addr;
+      uint64_t off1 = off < minor_heap_size_u64 && v % 8ULL == 0ULL ? off : v;
+      if (off1 >= 8ULL && off1 < minor_heap_size_u64 && off1 % 8ULL == 0ULL)
+      {
+        uint64_t f;
+        if (d <= off1)
+        {
+          uint64_t p = off1 - d;
+          if (p >= 8ULL && p % 8ULL == 0ULL)
+          {
+            size_t idx = (size_t)(p / 8ULL);
+            f = fwd_arr[idx];
+          }
+          else
+            f = 0ULL;
+        }
+        else
+          f = 0ULL;
         if (f == 0ULL)
           write_word(major, s, none);
         else
-          write_word(major, s, f);
+          write_word(major, s, f + d);
       }
     }
     i = iv + (size_t)1U;

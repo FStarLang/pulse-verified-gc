@@ -1198,13 +1198,20 @@ stored into a key is recorded in `Caml_state->ephe_ref_table` as
 a key (the tag is no-scan); the bridge (`alloc_gen.c`, "Weak arrays") runs
 two verified passes (`GC.Gen.Impl.Ephe`, specified in `GC.Gen.Ephe.Defs`):
 
-- **After every minor collection**, `fix_young_keys` rewrites each slot of
-  `ephe_ref_table` that holds a nursery pointer: to the forwarded address
-  if the collection promoted its target (`minor_collect` now ensures
+- **Around every minor collection**: before it, while the nursery is
+  intact, `young_key_deltas` reads for each slot of `ephe_ref_table` that
+  holds a nursery pointer the offset back to its block (non-zero only for
+  an interior pointer into a closure, read in its `Infix_tag` header;
+  `GC.Gen.Ephe.Defs.slot_delta`).  After it, `fix_young_keys` rewrites each
+  such slot to the forwarded address of the block plus that offset if the
+  collection promoted the block (`minor_collect` now ensures
   `represents_fwd` of the forwarding array), to `caml_ephe_none` otherwise
-  (`GC.Gen.Ephe.Defs.fix_slots`).  The table is emptied after.  This is
-  what keeps a young key from going stale (issue #43's hash-consing table,
-  `tests/weak_arrays.ml` F1).
+  (`GC.Gen.Ephe.Defs.fix_slots`) -- the arithmetic of the minor collector's
+  own `forward_if_minor_infix`.  The offset has to be read first: the
+  collection clears the nursery, and the forwarding array has entries for
+  interior pointers only if the collection itself met them.  The table is
+  emptied after.  This is what keeps a young key from going stale (issue
+  #43's hash-consing table, `tests/weak_arrays.ml` F1, F5).
 - **When marking ends**, `clean_ephemerons` walks the list from
   `caml_ephe_list_head` (fuel `UINT64_MAX`): a white ephemeron is unlinked,
   every other has each field from 1 on that names a white block (resolved)
@@ -1237,7 +1244,9 @@ elements, so the fuel suffices.  `mark_keeps_ephe_ok`,
 `sweep_keeps_ephe_ok` and `set_key_ok` (`Weak.set`) carry `ephe_ok` across
 marking, a sweep slice and a key store; `mark_then_clean` chains marking
 and the clean; `fix_one_ok` is the minor collection's erasure soundness per
-slot (a key becomes `none` only if its target was not forwarded), and
+slot (a key becomes `none` only if its target's block -- the closure, for
+an interior pointer -- was not forwarded; otherwise it is that block's
+forwarded address plus the key's offset into it), and
 `fix_slots_frame` says the pass writes only the remembered slots.  The weak
 events are kept out of `GC.Gen.Run.Step`: `run`, the run invariant and the
 end-to-end theorems do not mention weak arrays.
@@ -1247,7 +1256,9 @@ end-to-end theorems do not mention weak arrays.
 a `Weak.Make` set of young keys across minor collections (F1), dead major
 keys cleared by a full collection (F2), dead young keys cleared by a minor
 collection (F3), dead weak arrays unlinked and `Weak.blit` / `fill` /
-`get_copy` / `check` (F4).
+`get_copy` / `check` (F4), and a key that is an interior pointer `g` of a
+young `let rec f .. and g ..` closure kept alive through `f` only (F5:
+`Weak.get` must give `g` back after a minor collection, and it must run).
 
 ### The trusted bridge obligations
 

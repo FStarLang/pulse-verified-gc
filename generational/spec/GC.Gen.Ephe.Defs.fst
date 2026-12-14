@@ -124,21 +124,51 @@ let clean (none: U64.t) (g: heap) (hd: U64.t) (fuel: nat) : GTot (heap & U64.t) 
 /// The young keys after a minor collection
 /// ---------------------------------------------------------------------------
 
-/// One remembered key slot: a nursery pointer becomes its forwarded address
-/// if the minor collection promoted its target, `none` otherwise; any other
-/// word stays.
-let fix_one (none: U64.t) (fwd: Promote.forwarding_map) (g: heap) (s: U64.t) : GTot heap =
+/// The offset from a nursery value to the start of its block, read in the
+/// nursery before the collection: for an interior (infix) pointer, the offset
+/// back to its closure (`GC.Gen.MinorHeap.infix_parent`), else 0.
+let delta_fits (wz: nat) (off: nat)
+  : Lemma (requires wz <= off / 8 /\ off < pow2 64) (ensures wz * 8 <= off /\ wz * 8 < pow2 64)
+  = FStar.Math.Lemmas.lemma_mult_le_right 8 wz (off / 8);
+    FStar.Math.Lemmas.lemma_div_mod off 8
+
+let delta_of (wz: nat) (off: U64.t{wz <= U64.v off / 8}) : (d: U64.t{U64.v d == wz * 8 /\ U64.v d <= U64.v off}) =
+  delta_fits wz (U64.v off);
+  U64.uint_to_t (wz * 8)
+
+let key_delta (ms: minor_state) (v: U64.t) : GTot U64.t =
+  let off = GBase.to_minor_offset v in
+  let wz : nat = minor_wosize ms off in
+  if is_infix_in_minor ms off && wz <= U64.v off / 8
+  then delta_of wz off
+  else 0UL
+
+/// The delta of a remembered key slot (0 unless it holds a nursery pointer).
+let slot_delta (ms: minor_state) (g: heap) (s: U64.t) : GTot U64.t =
+  if U64.v s >= heap_size || U64.v s % 8 <> 0 then 0UL
+  else
+    let v = read_word g (s <: hp_addr) in
+    if GB.is_young v then key_delta ms v else 0UL
+
+/// One remembered key slot, with `d` its delta: a nursery pointer gets the
+/// forwarded address of its block plus `d` (an interior pointer is re-applied
+/// to its closure's promoted copy, as the minor collection does) if the
+/// minor collection promoted the block, `none` otherwise; any other word
+/// stays.
+let fix_one (none: U64.t) (fwd: Promote.forwarding_map) (g: heap) (s: U64.t) (d: U64.t) : GTot heap =
   if U64.v s >= heap_size || U64.v s % 8 <> 0 then g
   else
     let a : hp_addr = s in
     let v = read_word g a in
     if GB.is_young v then
-      let f = fwd (GBase.to_minor_offset v) in
-      write_word g a (if f <> 0UL then f else none)
+      let off = GBase.to_minor_offset v in
+      let p = U64.uint_to_t ((U64.v off - U64.v d) % pow2 64) in
+      let f = if U64.v d <= U64.v off && Promote.is_minor_pointer p then fwd p else 0UL in
+      write_word g a (if f <> 0UL then U64.add_mod f d else none)
     else g
 
-/// The slots `i .. n-1`.
-let rec fix_slots (none: U64.t) (fwd: Promote.forwarding_map) (g: heap) (slots: seq U64.t) (i n: nat)
+/// The slots `i .. n-1`, with their deltas.
+let rec fix_slots (none: U64.t) (fwd: Promote.forwarding_map) (g: heap) (slots deltas: seq U64.t) (i n: nat)
   : GTot heap (decreases (n - i)) =
-  if i >= n || i >= Seq.length slots then g
-  else fix_slots none fwd (fix_one none fwd g (Seq.index slots i)) slots (i + 1) n
+  if i >= n || i >= Seq.length slots || i >= Seq.length deltas then g
+  else fix_slots none fwd (fix_one none fwd g (Seq.index slots i) (Seq.index deltas i)) slots deltas (i + 1) n

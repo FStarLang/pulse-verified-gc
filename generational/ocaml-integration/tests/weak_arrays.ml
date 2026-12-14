@@ -26,6 +26,11 @@
  *       collection that does not promote it (4.14 does the same).
  *   F4  many weak arrays become garbage and are unlinked; the survivors stay
  *       usable (Weak.blit, Weak.fill, Weak.get_copy, Weak.check).
+ *   F5  a key that is an interior (infix) pointer into a young closure
+ *       block: `g` of `let rec f .. and g ..`, kept alive through `f` only.
+ *       The minor collection promotes the block (through f); the key must
+ *       become the promoted block plus g's offset, not be emptied (nothing
+ *       forwards g's own address, only its closure's).
  *)
 
 let section name = Printf.printf "== %s\n%!" name
@@ -166,6 +171,41 @@ let f4 () =
     (match Weak.get dst 20 with Some r -> r == anchors.(7) | None -> false);
   ignore (Sys.opaque_identity anchors)
 
+(* ---- F5: an infix key into a young closure ---- *)
+
+let[@inline never] make_pair k =
+  let rec f n = if n = 0 then k else g (n - 1) + 1
+  and g n = if n = 0 then 2 * k else f (n - 1) + 1 in
+  (f, g)
+
+let f5 () =
+  section "F5 infix key into a young closure, kept through its sibling";
+  let n = 20 in
+  let w = Weak.create n in
+  let fs = Array.make n (fun (_: int) -> 0) in
+  for i = 0 to n - 1 do
+    let (f, g) = make_pair i in
+    fs.(i) <- f;                       (* strong: f only *)
+    Weak.set w i (Some g)              (* weak: g, an infix pointer *)
+  done;
+  Gc.minor ();
+  let ok = ref 0 in
+  for i = 0 to n - 1 do
+    match Weak.get w i with
+    | Some g -> if g 0 = 2 * i && g 3 = fs.(i) 2 + 1 then incr ok
+    | None -> ()
+  done;
+  Printf.printf "after minor: %d of %d infix keys kept and callable\n%!" !ok n;
+  Gc.full_major ();
+  let ok = ref 0 in
+  for i = 0 to n - 1 do
+    match Weak.get w i with
+    | Some g -> if g 0 = 2 * i then incr ok
+    | None -> ()
+  done;
+  Printf.printf "after full_major: %d of %d\n%!" !ok n;
+  ignore (Sys.opaque_identity fs)
+
 let () =
-  f1 (); f2 (); f3 (); f4 ();
+  f1 (); f2 (); f3 (); f4 (); f5 ();
   print_endline "weak_arrays: done"

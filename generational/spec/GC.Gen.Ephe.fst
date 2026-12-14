@@ -954,21 +954,45 @@ let ephe_transport (none: U64.t) (free free': free_def) (ms: minor_state) (g g':
 /// The young keys after a minor collection
 /// ---------------------------------------------------------------------------
 
-/// **Erasure soundness at a minor collection**, per slot: a slot holding a
-/// nursery pointer gets its target's promoted copy, or `none` exactly when
-/// the minor collection did not promote the target (`fwd` is 0); any other
-/// slot, and every other word, stays.
-let fix_one_ok (none: U64.t) (fwd: Promote.forwarding_map) (g: heap) (s: hp_addr)
-  : Lemma (let g' = fix_one none fwd g s in
-           let v = read_word g s in
-           (forall (b: hp_addr). b <> s ==> read_word g' b == read_word g b) /\
-           (GB.is_young v ==>
-              read_word g' s == (let f = fwd (GBase.to_minor_offset v) in if f <> 0UL then f else none)) /\
-           (~(GB.is_young v) ==> read_word g' s == v))
+/// The delta of a nursery pointer leads to its block: `off - key_delta` is
+/// `resolve_minor` (the closure of an interior pointer, else itself).
+let key_delta_resolves (ms: minor_state) (v: U64.t)
+  : Lemma (requires minor_infix_wf ms /\ GB.is_young v)
+          (ensures (let off = GBase.to_minor_offset v in
+                    U64.v (key_delta ms v) <= U64.v off /\
+                    U64.v off - U64.v (key_delta ms v) == U64.v (resolve_minor ms off)))
+  = let off = GBase.to_minor_offset v in
+    if is_infix_in_minor ms off then resolve_minor_in_objects ms off
+    else resolve_minor_non_infix ms off
+
+/// **Erasure soundness at a minor collection**, per slot.  With `d` the
+/// delta read before the collection, a slot holding a nursery pointer gets
+/// the promoted copy of its block (the closure, for an interior pointer)
+/// plus `d`, or `none` exactly when the minor collection did not promote
+/// that block (`fwd` is 0 there); any other slot, and every other word,
+/// stays.
+let fix_one_ok (none: U64.t) (fwd: Promote.forwarding_map) (ms: minor_state) (g: heap) (s: hp_addr)
+  : Lemma (requires minor_infix_wf ms)
+          (ensures (let v = read_word g s in
+                    let d = key_delta ms v in
+                    let g' = fix_one none fwd g s d in
+                    (forall (b: hp_addr). b <> s ==> read_word g' b == read_word g b) /\
+                    (GB.is_young v ==>
+                       (let blk = resolve_minor ms (GBase.to_minor_offset v) in
+                        let f = if Promote.is_minor_pointer blk then fwd blk else 0UL in
+                        read_word g' s == (if f <> 0UL then U64.add_mod f d else none))) /\
+                    (~(GB.is_young v) ==> read_word g' s == v)))
   = let v = read_word g s in
+    let d = key_delta ms v in
     if GB.is_young v then begin
-      let f = fwd (GBase.to_minor_offset v) in
-      let w = if f <> 0UL then f else none in
+      key_delta_resolves ms v;
+      let off = GBase.to_minor_offset v in
+      FStar.Math.Lemmas.small_mod (U64.v off - U64.v d) (pow2 64);
+      let p = U64.uint_to_t ((U64.v off - U64.v d) % pow2 64) in
+      U64.v_inj p (resolve_minor ms off);
+      assert (p == resolve_minor ms off);
+      let f = if U64.v d <= U64.v off && Promote.is_minor_pointer p then fwd p else 0UL in
+      let w = if f <> 0UL then U64.add_mod f d else none in
       read_write_same g s w;
       let fr (b: hp_addr) : Lemma (b <> s ==> read_word (write_word g s w) b == read_word g b)
         = if b <> s then write_other g s b w in
@@ -976,16 +1000,28 @@ let fix_one_ok (none: U64.t) (fwd: Promote.forwarding_map) (g: heap) (s: hp_addr
     end
 
 /// The pass over the remembered key slots changes only those slots.
-let rec fix_slots_frame (none: U64.t) (fwd: Promote.forwarding_map) (g: heap) (slots: seq U64.t) (i n: nat)
+let rec fix_slots_frame (none: U64.t) (fwd: Promote.forwarding_map) (g: heap) (slots deltas: seq U64.t) (i n: nat)
   : Lemma (ensures (forall (b: hp_addr). (forall (j: nat). i <= j /\ j < n /\ j < Seq.length slots ==>
                                            Seq.index slots j <> b) ==>
-                      read_word (fix_slots none fwd g slots i n) b == read_word g b))
+                      read_word (fix_slots none fwd g slots deltas i n) b == read_word g b))
           (decreases (n - i))
-  = if i >= n || i >= Seq.length slots then ()
+  = if i >= n || i >= Seq.length slots || i >= Seq.length deltas then ()
     else begin
       let s = Seq.index slots i in
-      let g1 = fix_one none fwd g s in
-      fix_slots_frame none fwd g1 slots (i + 1) n;
-      if U64.v s < heap_size && U64.v s % 8 = 0 then fix_one_ok none fwd g s
+      let d = Seq.index deltas i in
+      let g1 = fix_one none fwd g s d in
+      fix_slots_frame none fwd g1 slots deltas (i + 1) n;
+      if U64.v s < heap_size && U64.v s % 8 = 0 then begin
+        let a : hp_addr = s in
+        let v = read_word g a in
+        if GB.is_young v then begin
+          let off = GBase.to_minor_offset v in
+          let p = U64.uint_to_t ((U64.v off - U64.v d) % pow2 64) in
+          let f = if U64.v d <= U64.v off && Promote.is_minor_pointer p then fwd p else 0UL in
+          let w = if f <> 0UL then U64.add_mod f d else none in
+          let fr (b: hp_addr) : Lemma (b <> a ==> read_word (write_word g a w) b == read_word g b)
+            = if b <> a then write_other g a b w in
+          FStar.Classical.forall_intro fr
+        end
+      end
     end
-
