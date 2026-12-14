@@ -180,6 +180,7 @@ let same_header (g g': heap) (x: obj_addr)
 /// A block of `Abstract_tag` inside the heap, allocated (not blue).
 let eblock (g: heap) (x: obj_addr) : prop =
   Seq.mem x (objects zero_addr g) /\ ~(is_blue x g) /\ tag_of_object x g == abstract_tag /\
+  U64.v (wosize_of_object x g) >= 2 /\
   U64.v x + U64.v (wosize_of_object x g) * 8 <= heap_size
 
 let eblock_of_ephe (free: free_def) (g: heap) (x: obj_addr)
@@ -289,52 +290,554 @@ let cleared (none: U64.t) (g0 g: heap) (x: obj_addr) (i: nat) : prop =
 let keys_storable (g: heap) (x: obj_addr) : prop =
   forall (i: nat). 1 <= i /\ i < U64.v (wosize_of_object x g) ==> SPI.storable free_stw g (field g x i)
 
-#push-options "--z3rlimit 80 --fuel 1 --ifuel 1"
+/// One step of `clear_from`.
+let clear_at (none: U64.t) (g: heap) (x: obj_addr) (i: nat) : GTot heap =
+  let p = U64.v x + i * 8 in
+  if p + 8 > heap_size then g
+  else
+    let a : hp_addr = U64.uint_to_t p in
+    if dead_target g (read_word g a) then write_word g a none else g
+
+let clear_from_step (none: U64.t) (g: heap) (x: obj_addr) (i n: nat)
+  : Lemma (requires i < n)
+          (ensures clear_from none g x i n ==
+                   (if U64.v x + i * 8 + 8 > heap_size then g
+                    else clear_from none (clear_at none g x i) x (i + 1) n))
+  = ()
+
+let clear_from_base (none: U64.t) (g: heap) (x: obj_addr) (i n: nat)
+  : Lemma (requires i >= n) (ensures clear_from none g x i n == g)
+  = ()
+
+[@@"opaque_to_smt"]
+let clear_pre (none: U64.t) (g0 g: heap) (s: list obj_addr) (x: obj_addr) : prop =
+  none_ok none /\ no_infix_block g0 /\
+  L.memP x s /\ (forall (y: obj_addr). L.memP y s ==> eblock g0 y) /\
+  SPI.same_heads g0 g /\ outside g0 s g /\ keys_storable g0 x
+
+#push-options "--z3rlimit 80 --fuel 0 --ifuel 0"
+let clear_at_ok (none: U64.t) (g0 g: heap) (s: list obj_addr) (x: obj_addr) (i: nat)
+  : Lemma (requires clear_pre none g0 g s x /\ 1 <= i /\ i < U64.v (wosize_of_object x g0) /\
+                    field g x i == field g0 x i)
+          (ensures (let g1 = clear_at none g x i in
+                    U64.v x + i * 8 + 8 <= heap_size /\
+                    U64.v x + U64.v (wosize_of_object x g0) * 8 <= heap_size /\
+                    clear_pre none g0 g1 s x /\
+                    (forall (b: hp_addr). U64.v b <> U64.v x + i * 8 ==> read_word g1 b == read_word g b) /\
+                    cleared none g0 g1 x i))
+  = reveal_opaque (`%clear_pre) clear_pre;
+    same_heads_obj g0 g x;
+    field_in_body g0 x i;
+    let p = U64.v x + i * 8 in
+    let a : hp_addr = U64.uint_to_t p in
+    let v = read_word g a in
+    dead_target_kept g0 g s v;
+    let g1 = clear_at none g x i in
+    if dead_target g v then begin
+      eblock_not_closure g0 x;
+      body_write g 0UL x i none;
+      SPM.same_heads_trans g0 g g1;
+      read_write_same g a none;
+      let fr (b: hp_addr) : Lemma (U64.v b <> p ==> read_word g1 b == read_word g b)
+        = if U64.v b <> p then write_other g a b none in
+      FStar.Classical.forall_intro fr;
+      // `a` is in `x`'s body, `x` in `s`
+      let out (b: hp_addr)
+        : Lemma ((forall (y: obj_addr). L.memP y s ==> ~(SPM.in_body g0 y b)) ==> read_word g1 b == read_word g0 b)
+        = ()
+      in
+      FStar.Classical.forall_intro out
+    end
+#pop-options
+
+#push-options "--z3rlimit 80 --fuel 0 --ifuel 0"
 let rec clear_from_ok (none: U64.t) (g0 g: heap) (s: list obj_addr) (x: obj_addr) (i n: nat)
-  : Lemma (requires none_ok none /\ no_infix_block g0 /\
-                    L.memP x s /\ (forall (y: obj_addr). L.memP y s ==> eblock g0 y) /\
-                    SPI.same_heads g0 g /\ outside g0 s g /\
+  : Lemma (requires clear_pre none g0 g s x /\
                     1 <= i /\ n <= U64.v (wosize_of_object x g0) /\
-                    keys_storable g0 x /\
                     (forall (j: nat). i <= j /\ j < n ==> field g x j == field g0 x j))
           (ensures (let g' = clear_from none g x i n in
-                    SPI.same_heads g0 g' /\ outside g0 s g' /\
+                    clear_pre none g0 g' s x /\
                     (forall (b: hp_addr). ~(U64.v x + i * 8 <= U64.v b /\ U64.v b < U64.v x + n * 8) ==>
                        read_word g' b == read_word g b) /\
                     (forall (j: nat). i <= j /\ j < n ==> cleared none g0 g' x j)))
           (decreases (n - i))
-  = if i >= n then ()
+  = if i >= n then clear_from_base none g x i n
     else begin
-      same_heads_obj g0 g x;
-      field_in_body g0 x i;
-      let p = U64.v x + i * 8 in
-      let a : hp_addr = U64.uint_to_t p in
-      let v = read_word g a in
-      assert (v == field g0 x i);
-      dead_target_kept g0 g s v;
-      let g1 = if dead_target g v then write_word g a none else g in
-      if dead_target g v then begin
-        eblock_not_closure g0 x;
-        body_write g 0UL x i none;
-        SPM.same_heads_trans g0 g g1;
-        read_write_same g a none;
-        let fr (b: hp_addr) : Lemma (b <> a ==> read_word g1 b == read_word g b)
-          = if b <> a then write_other g a b none in
-        FStar.Classical.forall_intro fr
-      end;
+      clear_at_ok none g0 g s x i;
+      clear_from_step none g x i n;
+      let g1 = clear_at none g x i in
       let still (j: nat) : Lemma (i + 1 <= j /\ j < n ==> field g1 x j == field g0 x j)
-        = if i + 1 <= j && j < n then field_in_body g0 x j in
+        = if i + 1 <= j && j < n then begin
+            field_in_body g0 x j; field_in_body g0 x i;
+            FStar.Math.Lemmas.lemma_mult_lt_right 8 i j;
+            assert (U64.v x + j * 8 <> U64.v x + i * 8);
+            assert (field g1 x j == field g x j)
+          end in
       FStar.Classical.forall_intro still;
       clear_from_ok none g0 g1 s x (i + 1) n;
       let g' = clear_from none g x i n in
+      assert (U64.v x + i * 8 + 8 <= heap_size);
       assert (g' == clear_from none g1 x (i + 1) n);
-      assert ((i + 1) * 8 == i * 8 + 8);
-      assert (~(U64.v x + (i + 1) * 8 <= U64.v a /\ U64.v a < U64.v x + n * 8));
-      assert (read_word g' a == read_word g1 a);
-      assert (field g' x i == read_word g' a);
-      assert (field g0 x i == v);
-      assert (cleared none g0 g' x i);
-      let all (j: nat) : Lemma (i <= j /\ j < n ==> cleared none g0 g' x j) = () in
+      field_in_body g0 x i;
+      FStar.Math.Lemmas.distributivity_add_left i 1 8;
+      let all (j: nat) : Lemma (i <= j /\ j < n ==> cleared none g0 g' x j)
+        = if j = i then begin
+            field_in_body g0 x i;
+            let a : hp_addr = U64.uint_to_t (U64.v x + i * 8) in
+            assert (~(U64.v x + (i + 1) * 8 <= U64.v a /\ U64.v a < U64.v x + n * 8));
+            assert (read_word g' a == read_word g1 a);
+            assert (field g' x i == field g1 x i)
+          end
+          else if i <= j && j < n then assert (cleared none g0 (clear_from none g1 x (i + 1) n) x j) in
       FStar.Classical.forall_intro all
     end
+#pop-options
+
+/// ---------------------------------------------------------------------------
+/// Segments of the list
+/// ---------------------------------------------------------------------------
+
+let rec segment_frame (free free': free_def) (g g': heap) (p: U64.t) (k: list obj_addr) (q: U64.t)
+  : Lemma (requires segment free g p k q /\
+                    (forall (y: obj_addr). L.memP y k ==> field g' y 0 == field g y 0 /\ is_ephe free' g' y))
+          (ensures segment free' g' p k q)
+          (decreases k)
+  = match k with
+    | [] -> ()
+    | x :: tl -> segment_frame free free' g g' (field g x 0) tl q
+
+let rec segment_snoc (free: free_def) (g: heap) (p: U64.t) (k: list obj_addr) (x: obj_addr)
+  : Lemma (requires segment free g p k x /\ is_ephe free g x)
+          (ensures segment free g p (k @ [x]) (field g x 0))
+          (decreases k)
+  = match k with
+    | [] -> ()
+    | y :: tl -> segment_snoc free g (field g y 0) tl x
+
+let rec segment_unsnoc (free: free_def) (g: heap) (p: U64.t) (k: list obj_addr) (x: obj_addr) (q: U64.t)
+  : Lemma (requires segment free g p (k @ [x]) q)
+          (ensures segment free g p k x /\ is_ephe free g x /\ field g x 0 == q)
+          (decreases k)
+  = match k with
+    | [] -> ()
+    | y :: tl -> segment_unsnoc free g (field g y 0) tl x q
+
+let rec segment_mem (free: free_def) (g: heap) (p: U64.t) (k: list obj_addr) (q: U64.t)
+  : Lemma (requires segment free g p k q)
+          (ensures forall (y: obj_addr). L.memP y k ==> is_ephe free g y)
+          (decreases k)
+  = match k with
+    | [] -> ()
+    | x :: tl -> segment_mem free g (field g x 0) tl q
+
+/// The blocks of the list that were not white: what the clean keeps.
+let rec kept_of (g: heap) (l: list obj_addr) : GTot (list obj_addr) (decreases l) =
+  match l with
+  | [] -> []
+  | x :: tl -> if is_white x g then kept_of g tl else x :: kept_of g tl
+
+let rec kept_of_mem (g: heap) (l: list obj_addr) (y: obj_addr)
+  : Lemma (L.memP y (kept_of g l) <==> L.memP y l /\ ~(is_white y g))
+          (decreases l)
+  = match l with
+    | [] -> ()
+    | _ :: tl -> kept_of_mem g tl y
+
+let rec kept_of_norepeats (g: heap) (l: list obj_addr)
+  : Lemma (requires L.noRepeats l) (ensures L.noRepeats (kept_of g l)) (decreases l)
+  = match l with
+    | [] -> ()
+    | x :: tl -> kept_of_norepeats g tl; kept_of_mem g tl x
+
+/// ---------------------------------------------------------------------------
+/// The clean, one ephemeron at a time
+/// ---------------------------------------------------------------------------
+
+let finc : free_def = SPI.free_incremental zero_addr
+
+/// The kept list so far: `ki` then the last kept one, if any.
+let kp_of (ki: list obj_addr) (lst: option obj_addr) : list obj_addr =
+  match lst with None -> [] | Some p -> ki @ [p]
+
+let prev_of (lst: option obj_addr) : U64.t =
+  match lst with None -> 0UL | Some p -> p
+
+/// A kept ephemeron after the clean of its fields.
+let kept_one (none: U64.t) (g0 g: heap) (y: obj_addr) : prop =
+  eblock g0 y /\ ~(is_white y g0) /\
+  (forall (i: nat). 1 <= i /\ i < U64.v (wosize_of_object y g0) ==> cleared none g0 g y i)
+
+/// **The invariant of the clean** at `cur`, with `r` the rest of the list
+/// (in the heap before, `g0`) and `kp` the ephemerons kept so far.
+[@@"opaque_to_smt"]
+let clean_inv (none: U64.t) (g0 g: heap) (hd cur: U64.t) (ki: list obj_addr) (lst: option obj_addr)
+              (r: list obj_addr) : prop =
+  let kp = kp_of ki lst in
+  none_ok none /\ no_infix_block g0 /\
+  (None? lst ==> ki == []) /\
+  segment free_stw g0 cur r 0UL /\ L.noRepeats r /\
+  (forall (y: obj_addr). L.memP y r ==> keys_storable g0 y) /\
+  L.noRepeats kp /\ (forall (y: obj_addr). L.memP y kp ==> ~(L.memP y r)) /\
+  (forall (y: obj_addr). L.memP y kp ==> kept_one none g0 g y) /\
+  SPI.same_heads g0 g /\ outside g0 kp g /\
+  segment finc g hd kp cur
+
+/// A kept ephemeron is one under `finc`, at any heap with the same heads.
+let kept_is_ephe (g0 g: heap) (y: obj_addr)
+  : Lemma (requires eblock g0 y /\ ~(is_white y g0) /\ SPI.same_heads g0 g)
+          (ensures is_ephe finc g y /\ eblock g y)
+  = same_heads_obj g0 g y
+
+/// A field of an ephemeron outside the blocks of `s` is unchanged.
+let outside_field (g0 g: heap) (s: list obj_addr) (x: obj_addr) (i: nat)
+  : Lemma (requires outside g0 s g /\ eblock g0 x /\ ~(L.memP x s) /\
+                    (forall (y: obj_addr). L.memP y s ==> eblock g0 y) /\
+                    i < U64.v (wosize_of_object x g0))
+          (ensures field g x i == field g0 x i)
+  = field_in_body g0 x i;
+    let b : hp_addr = U64.uint_to_t (U64.v x + i * 8) in
+    let nb (y: obj_addr) : Lemma (requires L.memP y s) (ensures ~(SPM.in_body g0 y b))
+      = bodies_disjoint g0 x y b
+    in
+    FStar.Classical.forall_intro (FStar.Classical.move_requires nb)
+
+let clean_go_unfold (none: U64.t) (g: heap) (hd prev cur: U64.t) (fuel: nat)
+  : Lemma (requires fuel > 0 /\ is_obj cur)
+          (ensures clean_go none g hd prev cur fuel ==
+                   (let x : obj_addr = cur in
+                    let nx = read_word g x in
+                    if is_white x g then
+                      (let (g', hd') = set_link g hd prev nx in clean_go none g' hd' prev nx (fuel - 1))
+                    else clean_go none (clear_from none g x 1 (U64.v (wosize_of_object x g))) hd cur nx (fuel - 1)))
+  = ()
+
+let clean_go_stop (none: U64.t) (g: heap) (hd prev cur: U64.t) (fuel: nat)
+  : Lemma (requires fuel = 0 \/ not (is_obj cur))
+          (ensures clean_go none g hd prev cur fuel == (g, hd))
+  = ()
+
+/// `outside` grows with the set.
+let outside_mono (g0 g: heap) (s s': list obj_addr)
+  : Lemma (requires outside g0 s g /\ (forall (y: obj_addr). L.memP y s ==> L.memP y s'))
+          (ensures outside g0 s' g)
+  = ()
+
+/// A field of `y` is unchanged by a change confined to `[lo, hi)` inside the
+/// body of another block `x`.
+let field_frame (g0 g g1: heap) (x y: obj_addr) (j: nat) (lo hi: nat)
+  : Lemma (requires eblock g0 x /\ eblock g0 y /\ x <> y /\ SPI.same_heads g0 g /\
+                    U64.v x <= lo /\ hi <= U64.v x + U64.v (wosize_of_object x g0) * 8 /\
+                    j < U64.v (wosize_of_object y g0) /\
+                    (forall (b: hp_addr). ~(lo <= U64.v b /\ U64.v b < hi) ==> read_word g1 b == read_word g b))
+          (ensures field g1 y j == field g y j)
+  = field_in_body g0 y j;
+    let b : hp_addr = U64.uint_to_t (U64.v y + j * 8) in
+    bodies_disjoint g0 y x b
+
+let snoc_norepeats (kp: list obj_addr) (x: obj_addr)
+  : Lemma (requires L.noRepeats kp /\ ~(L.memP x kp)) (ensures L.noRepeats (kp @ [x]))
+  = L.mem_memP x kp; L.noRepeats_append_intro kp [x]
+
+let clear_pre_intro (none: U64.t) (g0 g: heap) (s: list obj_addr) (x: obj_addr)
+  : Lemma (requires none_ok none /\ no_infix_block g0 /\
+                    L.memP x s /\ (forall (y: obj_addr). L.memP y s ==> eblock g0 y) /\
+                    SPI.same_heads g0 g /\ outside g0 s g /\ keys_storable g0 x)
+          (ensures clear_pre none g0 g s x)
+  = reveal_opaque (`%clear_pre) clear_pre
+
+let clear_pre_elim (none: U64.t) (g0 g: heap) (s: list obj_addr) (x: obj_addr)
+  : Lemma (requires clear_pre none g0 g s x)
+          (ensures SPI.same_heads g0 g /\ outside g0 s g)
+  = reveal_opaque (`%clear_pre) clear_pre
+
+#push-options "--z3rlimit 100 --fuel 1 --ifuel 1"
+let black_step (none: U64.t) (g0 g: heap) (hd: U64.t) (x: obj_addr) (ki: list obj_addr)
+               (lst: option obj_addr) (r': list obj_addr)
+  : Lemma (requires clean_inv none g0 g hd x ki lst (x :: r') /\ ~(is_white x g0))
+          (ensures read_word g x == field g0 x 0 /\ is_white x g == is_white x g0 /\
+                   wosize_of_object x g == wosize_of_object x g0 /\
+                   clean_inv none g0 (clear_from none g x 1 (U64.v (wosize_of_object x g)))
+                     hd (field g0 x 0) (kp_of ki lst) (Some x) r')
+  = reveal_opaque (`%clean_inv) clean_inv;
+    let kp = kp_of ki lst in
+    free_stw_ok ();
+    eblock_of_ephe free_stw g0 x;
+    same_heads_obj g0 g x;
+    let wz = U64.v (wosize_of_object x g0) in
+    let unchanged (i: nat) : Lemma (i < wz ==> field g x i == field g0 x i)
+      = if i < wz then outside_field g0 g kp x i in
+    FStar.Classical.forall_intro unchanged;
+    field_in_body g0 x 0;
+    let s = kp @ [x] in
+    FStar.Classical.forall_intro (L.append_memP kp [x]);
+    outside_mono g0 g kp s;
+    clear_pre_intro none g0 g s x;
+    clear_from_ok none g0 g s x 1 wz;
+    let g1 = clear_from none g x 1 wz in
+    clear_pre_elim none g0 g1 s x;
+    // the fields of the ephemerons kept before
+    let kept_before (y: obj_addr) (j: nat)
+      : Lemma (requires L.memP y kp /\ j < U64.v (wosize_of_object y g0))
+              (ensures field g1 y j == field g y j)
+      = field_frame g0 g g1 x y j (U64.v x + 8) (U64.v x + wz * 8)
+    in
+    FStar.Classical.forall_intro_2 (fun y -> FStar.Classical.move_requires (kept_before y));
+    snoc_norepeats kp x;
+    same_heads_obj g0 g1 x;
+    kept_is_ephe g0 g1 x;
+    let ephe_after (y: obj_addr)
+      : Lemma (requires L.memP y kp) (ensures field g1 y 0 == field g y 0 /\ is_ephe finc g1 y)
+      = kept_is_ephe g0 g1 y; kept_before y 0
+    in
+    FStar.Classical.forall_intro (FStar.Classical.move_requires ephe_after);
+    segment_frame finc finc g g1 hd kp x;
+    segment_snoc finc g1 hd kp x;
+    assert (~(U64.v x + 8 <= U64.v x /\ U64.v x < U64.v x + wz * 8));
+    assert (field g1 x 0 == field g x 0);
+    let kp' = kp_of kp (Some x) in
+    assert (kp' == s);
+    assert (segment free_stw g0 (field g0 x 0) r' 0UL);
+    assert (L.noRepeats r');
+    assert (forall (y: obj_addr). L.memP y r' ==> keys_storable g0 y);
+    assert (L.noRepeats kp');
+    assert (forall (y: obj_addr). L.memP y kp' ==> ~(L.memP y r'));
+    let kept_moved (y: obj_addr) : Lemma (requires L.memP y kp) (ensures kept_one none g0 g1 y)
+      = assert (kept_one none g0 g y);
+        let c (i: nat) : Lemma (1 <= i /\ i < U64.v (wosize_of_object y g0) ==> cleared none g0 g1 y i)
+          = if 1 <= i && i < U64.v (wosize_of_object y g0) then kept_before y i in
+        FStar.Classical.forall_intro c
+    in
+    FStar.Classical.forall_intro (FStar.Classical.move_requires kept_moved);
+    assert (kept_one none g0 g1 x);
+    let all_kept (y: obj_addr) : Lemma (requires L.memP y kp') (ensures kept_one none g0 g1 y)
+      = L.append_memP kp [x] y;
+        assert_norm (L.memP y [x] <==> y == x);
+        if y = x then () else kept_moved y
+    in
+    FStar.Classical.forall_intro (FStar.Classical.move_requires all_kept);
+    assert (SPI.same_heads g0 g1);
+    assert (outside g0 kp' g1);
+    assert (segment finc g1 hd kp' (field g0 x 0))
+#pop-options
+
+let write_field_frame (g0 g: heap) (p y: obj_addr) (j: nat) (v: U64.t)
+  : Lemma (requires eblock g0 p /\ eblock g0 y /\ p <> y /\ SPI.same_heads g0 g /\
+                    j < U64.v (wosize_of_object y g0))
+          (ensures field (write_word g p v) y j == field g y j)
+  = let g1 = write_word g p v in
+    let fr (b: hp_addr) : Lemma (~(U64.v p <= U64.v b /\ U64.v b < U64.v p + 8) ==> read_word g1 b == read_word g b)
+      = if b <> p then write_other g p b v in
+    FStar.Classical.forall_intro fr;
+    field_frame g0 g g1 p y j (U64.v p) (U64.v p + 8)
+
+#push-options "--z3rlimit 100 --fuel 1 --ifuel 1"
+/// Unlinking: the link of the last kept ephemeron `p` now skips to `nx`.
+let relink_ok (none: U64.t) (g0 g: heap) (hd: U64.t) (ki: list obj_addr) (p: obj_addr) (nx: U64.t)
+  : Lemma (requires L.noRepeats (ki @ [p]) /\
+                    (forall (y: obj_addr). L.memP y (ki @ [p]) ==> kept_one none g0 g y) /\
+                    SPI.same_heads g0 g /\ outside g0 (ki @ [p]) g /\
+                    segment finc g hd ki p)
+          (ensures (let g1 = write_word g p nx in
+                    (forall (y: obj_addr). L.memP y (ki @ [p]) ==> kept_one none g0 g1 y) /\
+                    SPI.same_heads g0 g1 /\ outside g0 (ki @ [p]) g1 /\
+                    segment finc g1 hd (ki @ [p]) nx /\
+                    (forall (b: hp_addr). b <> p ==> read_word g1 b == read_word g b)))
+  = let kp = ki @ [p] in
+    L.append_memP ki [p] p;
+    assert_norm (L.memP p [p]);
+    assert (kept_one none g0 g p);
+    same_heads_obj g0 g p;
+    field_in_body g0 p 0;
+    assert (field_addr g p 0 == p);
+    eblock_not_closure g0 p;
+    body_write g 0UL p 0 nx;
+    let g1 = write_word g p nx in
+    SPM.same_heads_trans g0 g g1;
+    let fr (b: hp_addr) : Lemma (b <> p ==> read_word g1 b == read_word g b)
+      = if b <> p then write_other g p b nx in
+    FStar.Classical.forall_intro fr;
+    L.noRepeats_append_elim ki [p];
+    L.mem_memP p ki;
+    let other (y: obj_addr) (j: nat)
+      : Lemma (requires L.memP y kp /\ y <> p /\ j < U64.v (wosize_of_object y g0))
+              (ensures field g1 y j == field g y j)
+      = assert (kept_one none g0 g y);
+        write_field_frame g0 g p y j nx
+    in
+    let kept1 (y: obj_addr) : Lemma (requires L.memP y kp) (ensures kept_one none g0 g1 y)
+      = let c (i: nat) : Lemma (1 <= i /\ i < U64.v (wosize_of_object y g0) ==> cleared none g0 g1 y i)
+          = if 1 <= i && i < U64.v (wosize_of_object y g0) then
+              (if y = p then () else other y i) in
+        FStar.Classical.forall_intro c
+    in
+    FStar.Classical.forall_intro (FStar.Classical.move_requires kept1);
+    let in_ki (y: obj_addr)
+      : Lemma (requires L.memP y ki) (ensures field g1 y 0 == field g y 0 /\ is_ephe finc g1 y)
+      = L.append_memP ki [p] y;
+        kept_is_ephe g0 g1 y; other y 0
+    in
+    FStar.Classical.forall_intro (FStar.Classical.move_requires in_ki);
+    segment_frame finc finc g g1 hd ki p;
+    kept_is_ephe g0 g1 p;
+    segment_snoc finc g1 hd ki p;
+    assert (field g1 p 0 == nx);
+    let out (b: hp_addr)
+      : Lemma ((forall (y: obj_addr). L.memP y kp ==> ~(SPM.in_body g0 p b) /\ ~(SPM.in_body g0 y b)) \/ True)
+      = () in
+    assert (SPM.in_body g0 p p);
+    assert (outside g0 kp g1)
+#pop-options
+
+#push-options "--z3rlimit 100 --fuel 1 --ifuel 1"
+let white_step (none: U64.t) (g0 g: heap) (hd: U64.t) (x: obj_addr) (ki: list obj_addr)
+               (lst: option obj_addr) (r': list obj_addr)
+  : Lemma (requires clean_inv none g0 g hd x ki lst (x :: r') /\ is_white x g0)
+          (ensures read_word g x == field g0 x 0 /\ is_white x g == is_white x g0 /\
+                   (let (g1, hd1) = set_link g hd (prev_of lst) (field g0 x 0) in
+                    clean_inv none g0 g1 hd1 (field g0 x 0) ki lst r'))
+  = reveal_opaque (`%clean_inv) clean_inv;
+    let kp = kp_of ki lst in
+    free_stw_ok ();
+    eblock_of_ephe free_stw g0 x;
+    same_heads_obj g0 g x;
+    outside_field g0 g kp x 0;
+    field_in_body g0 x 0;
+    let nx = field g0 x 0 in
+    assert (segment free_stw g0 nx r' 0UL);
+    match lst with
+    | None -> ()
+    | Some p ->
+      L.append_memP ki [p] p;
+      assert_norm (L.memP p [p]);
+      segment_unsnoc finc g hd ki p x;
+      relink_ok none g0 g hd ki p nx;
+      let g1 = write_word g p nx in
+      assert (set_link g hd (prev_of lst) nx == (g1, hd));
+      assert (forall (y: obj_addr). L.memP y kp ==> ~(L.memP y r'))
+#pop-options
+
+/// What the clean leaves: the kept list `kp'`, chained under `finc`.
+let clean_post (none: U64.t) (g0 g': heap) (hd': U64.t) (kp': list obj_addr) : prop =
+  L.noRepeats kp' /\ (forall (y: obj_addr). L.memP y kp' ==> kept_one none g0 g' y) /\
+  SPI.same_heads g0 g' /\ outside g0 kp' g' /\ segment finc g' hd' kp' 0UL
+
+let clean_inv_stop (none: U64.t) (g0 g: heap) (hd cur: U64.t) (ki: list obj_addr) (lst: option obj_addr)
+  : Lemma (requires clean_inv none g0 g hd cur ki lst [])
+          (ensures cur == 0UL /\ clean_post none g0 g hd (kp_of ki lst @ kept_of g0 []))
+  = reveal_opaque (`%clean_inv) clean_inv;
+    L.append_l_nil (kp_of ki lst)
+
+let clean_inv_cons (none: U64.t) (g0 g: heap) (hd cur: U64.t) (ki: list obj_addr) (lst: option obj_addr)
+                   (x: obj_addr) (r': list obj_addr)
+  : Lemma (requires clean_inv none g0 g hd cur ki lst (x :: r'))
+          (ensures cur == x)
+  = reveal_opaque (`%clean_inv) clean_inv
+
+#push-options "--z3rlimit 60 --fuel 1 --ifuel 1"
+let rec clean_go_ok (none: U64.t) (g0 g: heap) (hd cur: U64.t) (ki: list obj_addr) (lst: option obj_addr)
+                    (r: list obj_addr) (fuel: nat)
+  : Lemma (requires clean_inv none g0 g hd cur ki lst r /\ L.length r <= fuel)
+          (ensures (let (g', hd') = clean_go none g hd (prev_of lst) cur fuel in
+                    clean_post none g0 g' hd' (kp_of ki lst @ kept_of g0 r)))
+          (decreases r)
+  = match r with
+    | [] ->
+      clean_inv_stop none g0 g hd cur ki lst;
+      clean_go_stop none g hd (prev_of lst) cur fuel
+    | x :: r' ->
+      clean_inv_cons none g0 g hd cur ki lst x r';
+      clean_go_unfold none g hd (prev_of lst) cur fuel;
+      if is_white x g0 then begin
+        white_step none g0 g hd x ki lst r';
+        let (g1, hd1) = set_link g hd (prev_of lst) (field g0 x 0) in
+        clean_go_ok none g0 g1 hd1 (field g0 x 0) ki lst r' (fuel - 1)
+      end else begin
+        black_step none g0 g hd x ki lst r';
+        let kp = kp_of ki lst in
+        clean_go_ok none g0 (clear_from none g x 1 (U64.v (wosize_of_object x g))) hd (field g0 x 0)
+          kp (Some x) r' (fuel - 1);
+        L.append_assoc kp [x] (kept_of g0 r');
+        assert (kept_of g0 (x :: r') == x :: kept_of g0 r');
+        assert_norm ([x] @ kept_of g0 r' == x :: kept_of g0 r');
+        assert (kp_of kp (Some x) @ kept_of g0 r' == kp @ kept_of g0 (x :: r'))
+      end
+#pop-options
+
+/// ---------------------------------------------------------------------------
+/// The clean
+/// ---------------------------------------------------------------------------
+
+let storable_finc (g: heap) (v: U64.t)
+  : Lemma (requires SPI.storable free_stw g v /\ ~(dead_target g v))
+          (ensures SPI.storable finc g v)
+  = ()
+
+#push-options "--z3rlimit 100 --fuel 1 --ifuel 1"
+/// **The clean, at the end of marking** (`clean_ok`).  From weak arrays in
+/// order stop-the-world (nothing listed is free, nor anything a key names),
+/// the clean of the whole list leaves:
+///
+///   * the list of the ephemerons that were not white, in order, chained
+///     from the new head, every key of them `key_ok` at the start of the
+///     sweep (`finc`: a white block is pending free) -- `ephe_ok`;
+///   * every header as it was (`same_heads`), and every word outside the
+///     bodies of the kept ephemerons as it was (`outside`);
+///   * **erasure soundness**: a field after the link of a listed ephemeron
+///     either is as it was, or named a white block and is now `none`, in a
+///     kept (not white) ephemeron.
+let clean_ok (none: U64.t) (ms: minor_state) (g0: heap) (hd: U64.t) (l: list obj_addr) (fuel: nat)
+  : Lemma (requires no_infix_block g0 /\ ephe_ok none free_stw ms g0 hd l /\ L.length l <= fuel)
+          (ensures (let (g', hd') = clean none g0 hd fuel in
+                    let l' = kept_of g0 l in
+                    ephe_ok none finc ms g' hd' l' /\
+                    (forall (y: obj_addr). L.memP y l' <==> L.memP y l /\ ~(is_white y g0)) /\
+                    SPI.same_heads g0 g' /\ outside g0 l' g' /\
+                    (forall (y: obj_addr) (i: nat). L.memP y l /\ 1 <= i /\ i < U64.v (wosize_of_object y g0) ==>
+                       field g' y i == field g0 y i \/
+                       (dead_target g0 (field g0 y i) /\ field g' y i == none /\ ~(is_white y g0)))))
+  = free_stw_ok ();
+    SPI.free_incremental_ok zero_addr;
+    segment_mem free_stw g0 hd l 0UL;
+    let ks (y: obj_addr) : Lemma (L.memP y l ==> keys_storable g0 y) = () in
+    FStar.Classical.forall_intro ks;
+    SPM.same_heads_refl g0;
+    reveal_opaque (`%clean_inv) clean_inv;
+    assert (clean_inv none g0 g0 hd hd [] None l);
+    clean_go_ok none g0 g0 hd hd [] None l fuel;
+    let (g', hd') = clean none g0 hd fuel in
+    let l' = kept_of g0 l in
+    assert (clean_post none g0 g' hd' l');
+    FStar.Classical.forall_intro (kept_of_mem g0 l);
+    kept_of_norepeats g0 l;
+    // the kept ones are ephemerons under `finc`, with their keys
+    segment_mem finc g' hd' l' 0UL;
+    SPM.same_heads_part4 g0 g';
+    let eb (y: obj_addr) : Lemma (L.memP y l' ==> eblock g0 y) = () in
+    FStar.Classical.forall_intro eb;
+    heads_kept_outside finc g0 g' l';
+    SPI.same_heads_facts g0 g';
+    let keys (y: obj_addr) : Lemma (requires L.memP y l') (ensures keys_ok finc ms g' y)
+      = same_heads_obj g0 g' y;
+        let k (i: nat) : Lemma (1 <= i /\ i < U64.v (wosize_of_object y g') ==> key_ok finc ms g' (field g' y i))
+          = if 1 <= i && i < U64.v (wosize_of_object y g') then begin
+              let v = field g0 y i in
+              assert (key_ok free_stw ms g0 v);
+              if field g' y i = v && not (dead_target g0 v) then begin
+                storable_finc g0 v;
+                SPI.storable_transfer g0 g' finc finc v
+              end
+            end
+        in
+        FStar.Classical.forall_intro k
+    in
+    FStar.Classical.forall_intro (FStar.Classical.move_requires keys);
+    // the white ones are untouched
+    let white_untouched (y: obj_addr) (i: nat)
+      : Lemma (requires L.memP y l /\ is_white y g0 /\ 1 <= i /\ i < U64.v (wosize_of_object y g0))
+              (ensures field g' y i == field g0 y i)
+      = eblock_of_ephe free_stw g0 y;
+        kept_of_mem g0 l y;
+        outside_field g0 g' l' y i
+    in
+    FStar.Classical.forall_intro_2 (fun y -> FStar.Classical.move_requires (white_untouched y))
 #pop-options
