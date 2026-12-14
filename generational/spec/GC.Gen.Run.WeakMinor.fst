@@ -614,7 +614,7 @@ let minor_fix_ok (none: U64.t) (r: real_state) (roots: seq U64.t) (hd: U64.t) (e
                     ephe_ok none free res.Promote.mc_minor g2 hd el /\
                     SPI.same_heads res.Promote.mc_major g2 /\ outside res.Promote.mc_major el g2 /\
                     slots_ok res.Promote.mc_major el sl /\
-                    (forall (x: obj_addr). L.memP x el ==> eblock res.Promote.mc_major x) /\
+                    (forall (x: obj_addr). L.memP x el ==> eblock res.Promote.mc_major x /\ is_ephe free res.Promote.mc_major x) /\
                     (forall (x: obj_addr) (i: nat).
                        L.memP x el /\ 1 <= i /\ i < U64.v (wosize_of_object x g) ==>
                        (let v = field g x i in
