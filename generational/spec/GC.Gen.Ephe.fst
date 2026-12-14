@@ -571,6 +571,12 @@ let black_step (none: U64.t) (g0 g: heap) (hd: U64.t) (x: obj_addr) (ki: list ob
     let s = kp @ [x] in
     FStar.Classical.forall_intro (L.append_memP kp [x]);
     outside_mono g0 g kp s;
+    let eb (y: obj_addr) : Lemma (requires L.memP y s) (ensures eblock g0 y)
+      = L.append_memP kp [x] y;
+        assert_norm (L.memP y [x] <==> y == x);
+        if y = x then () else assert (kept_one none g0 g y)
+    in
+    FStar.Classical.forall_intro (FStar.Classical.move_requires eb);
     clear_pre_intro none g0 g s x;
     clear_from_ok none g0 g s x 1 wz;
     let g1 = clear_from none g x 1 wz in
@@ -841,3 +847,145 @@ let clean_ok (none: U64.t) (ms: minor_state) (g0: heap) (hd: U64.t) (l: list obj
     in
     FStar.Classical.forall_intro_2 (fun y -> FStar.Classical.move_requires (white_untouched y))
 #pop-options
+
+/// ---------------------------------------------------------------------------
+/// The list is shorter than the heap
+/// ---------------------------------------------------------------------------
+
+let rec remove_one (v: obj_addr) (l: list obj_addr) : list obj_addr =
+  match l with
+  | [] -> []
+  | x :: tl -> if x = v then tl else x :: remove_one v tl
+
+let rec remove_one_ok (v: obj_addr) (l: list obj_addr)
+  : Lemma (requires L.noRepeats l /\ L.memP v l)
+          (ensures L.length (remove_one v l) == L.length l - 1 /\ L.noRepeats (remove_one v l) /\
+                   (forall (y: obj_addr). L.memP y (remove_one v l) ==> L.memP y l /\ y <> v))
+          (decreases l)
+  = match l with
+    | x :: tl ->
+      L.mem_memP x tl;
+      if x = v then () else begin
+        remove_one_ok v tl;
+        L.mem_memP x (remove_one v tl)
+      end
+
+let rec pigeon (n: nat) (l: list obj_addr)
+  : Lemma (requires L.noRepeats l /\ (forall (y: obj_addr). L.memP y l ==> U64.v y < n))
+          (ensures L.length l <= n)
+          (decreases n)
+  = if n = 0 then (match l with [] -> () | _ :: _ -> ())
+    else if n - 1 < 8 || (n - 1) % 8 <> 0 || n - 1 >= heap_size then begin
+      // no object address is n - 1
+      let lt (y: obj_addr) : Lemma (L.memP y l ==> U64.v y < n - 1) = () in
+      FStar.Classical.forall_intro lt;
+      pigeon (n - 1) l
+    end else begin
+      let v : obj_addr = U64.uint_to_t (n - 1) in
+      L.mem_memP v l;
+      if L.mem v l then begin
+        remove_one_ok v l;
+        pigeon (n - 1) (remove_one v l)
+      end else pigeon (n - 1) l
+    end
+
+/// **Fuel enough**: the clean with the fuel `UINT64_MAX` reaches the end.
+let list_fits (l: list obj_addr)
+  : Lemma (requires L.noRepeats l) (ensures L.length l <= pow2 64 - 1)
+  = pigeon heap_size l
+
+/// ---------------------------------------------------------------------------
+/// Transport: marking and sweeping keep `ephe_ok`
+/// ---------------------------------------------------------------------------
+
+/// What a mark move, a mark slice and a sweep slice supply: every block not
+/// free before is not free after (under the phase's definition of free
+/// there), with its size, tag and fields.
+let blocks_kept (free free': free_def) (g g': heap) : prop =
+  forall (y: obj_addr). in_use free g y ==> in_use free' g' y /\ SPI.same_block g g' (hd_address y)
+
+let block_fields_kept (free free': free_def) (g g': heap) (x: obj_addr) (i: nat)
+  : Lemma (requires free_def_ok free /\ blocks_kept free free' g g' /\ in_use free g x /\
+                    U64.v x + U64.v (wosize_of_object x g) * 8 <= heap_size /\
+                    i < U64.v (wosize_of_object x g))
+          (ensures field g' x i == field g x i /\
+                   wosize_of_object x g' == wosize_of_object x g /\ tag_of_object x g' == tag_of_object x g)
+  = in_use_not_blue free g x;
+    field_in_body g x i;
+    SPM.in_body_block g x (U64.uint_to_t (U64.v x + i * 8));
+    wosize_of_object_spec x g; wosize_of_object_spec x g';
+    tag_of_object_spec x g; tag_of_object_spec x g'
+
+let rec segment_transport (free free': free_def) (g g': heap) (p: U64.t) (k: list obj_addr) (q: U64.t)
+  : Lemma (requires free_def_ok free /\ blocks_kept free free' g g' /\ segment free g p k q)
+          (ensures segment free' g' p k q)
+          (decreases k)
+  = match k with
+    | [] -> ()
+    | x :: tl ->
+      block_fields_kept free free' g g' x 0;
+      segment_transport free free' g g' (field g x 0) tl q
+
+#push-options "--z3rlimit 60"
+/// **`ephe_ok` across marking and sweeping** (and anything else that keeps
+/// the blocks in use, with their contents).
+let ephe_transport (none: U64.t) (free free': free_def) (ms: minor_state) (g g': heap) (hd: U64.t)
+                   (l: list obj_addr)
+  : Lemma (requires free_def_ok free /\ blocks_kept free free' g g' /\
+                    no_infix_block g /\ no_infix_block g' /\ ephe_ok none free ms g hd l)
+          (ensures ephe_ok none free' ms g' hd l)
+  = segment_transport free free' g g' hd l 0UL;
+    segment_mem free g hd l 0UL;
+    let keys (x: obj_addr) : Lemma (requires L.memP x l) (ensures keys_ok free' ms g' x)
+      = let k (i: nat)
+          : Lemma (1 <= i /\ i < U64.v (wosize_of_object x g') ==> key_ok free' ms g' (field g' x i))
+          = block_fields_kept free free' g g' x 0;
+            if 1 <= i && i < U64.v (wosize_of_object x g') then begin
+              block_fields_kept free free' g g' x i;
+              SPI.storable_transfer_blocks g g' free free' (field g x i)
+            end
+        in
+        FStar.Classical.forall_intro k
+    in
+    FStar.Classical.forall_intro (FStar.Classical.move_requires keys)
+#pop-options
+
+/// ---------------------------------------------------------------------------
+/// The young keys after a minor collection
+/// ---------------------------------------------------------------------------
+
+/// **Erasure soundness at a minor collection**, per slot: a slot holding a
+/// nursery pointer gets its target's promoted copy, or `none` exactly when
+/// the minor collection did not promote the target (`fwd` is 0); any other
+/// slot, and every other word, stays.
+let fix_one_ok (none: U64.t) (fwd: Promote.forwarding_map) (g: heap) (s: hp_addr)
+  : Lemma (let g' = fix_one none fwd g s in
+           let v = read_word g s in
+           (forall (b: hp_addr). b <> s ==> read_word g' b == read_word g b) /\
+           (GB.is_young v ==>
+              read_word g' s == (let f = fwd (GBase.to_minor_offset v) in if f <> 0UL then f else none)) /\
+           (~(GB.is_young v) ==> read_word g' s == v))
+  = let v = read_word g s in
+    if GB.is_young v then begin
+      let f = fwd (GBase.to_minor_offset v) in
+      let w = if f <> 0UL then f else none in
+      read_write_same g s w;
+      let fr (b: hp_addr) : Lemma (b <> s ==> read_word (write_word g s w) b == read_word g b)
+        = if b <> s then write_other g s b w in
+      FStar.Classical.forall_intro fr
+    end
+
+/// The pass over the remembered key slots changes only those slots.
+let rec fix_slots_frame (none: U64.t) (fwd: Promote.forwarding_map) (g: heap) (slots: seq U64.t) (i n: nat)
+  : Lemma (ensures (forall (b: hp_addr). (forall (j: nat). i <= j /\ j < n /\ j < Seq.length slots ==>
+                                           Seq.index slots j <> b) ==>
+                      read_word (fix_slots none fwd g slots i n) b == read_word g b))
+          (decreases (n - i))
+  = if i >= n || i >= Seq.length slots then ()
+    else begin
+      let s = Seq.index slots i in
+      let g1 = fix_one none fwd g s in
+      fix_slots_frame none fwd g1 slots (i + 1) n;
+      if U64.v s < heap_size && U64.v s % 8 = 0 then fix_one_ok none fwd g s
+    end
+
