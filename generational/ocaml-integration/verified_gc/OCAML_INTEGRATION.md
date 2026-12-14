@@ -17,6 +17,7 @@ This document describes how the verified generational garbage collector
 8. [Minor GC (Cheney Promotion)](#minor-gc-cheney-promotion)
 9. [Full GC and Major Mark-and-Sweep](#full-gc-and-major-mark-and-sweep)
    - [The Major Mode (`VERGC_MAJOR`)](#the-major-mode-vergc_major)
+   - [Weak Arrays](#weak-arrays)
 10. [Inter-Generational Pointers (ref\_table)](#inter-generational-pointers)
 11. [Root Scanning](#root-scanning)
 12. [OOM Handling](#oom-handling)
@@ -179,7 +180,7 @@ Other runtime writers of major fields, audited for the barrier:
 | `Obj.set_field`, `caml_obj_make_forward` (`Lazy`) | `caml_modify` (the tag change is outside the model: docs/known-issues.md) |
 | `caml_update_dummy` (`let rec` of values) | `caml_modify` (a closure body for a closure value: outside `modify_ok`, docs/known-issues.md) |
 | `caml_make_vect`, `caml_alloc`, `caml_obj_dup`, the interpreter's `MAKEBLOCK` / `CLOSURE` for a major block, intern | raw stores into a block just allocated, of values that are not young (stock requires it): no ref-table entry is needed |
-| `weak.c` (weak arrays, ephemerons) | its own copy of the barrier; unsupported (docs/known-issues.md) |
+| `weak.c` (weak arrays, ephemerons) | raw stores into `Abstract_tag` (no-scan) blocks, young values recorded in `Caml_state->ephe_ref_table`; see [Weak Arrays](#weak-arrays) |
 
 ### Root Scanning (`caml_do_roots`)
 
@@ -1185,6 +1186,69 @@ against stop-the-world's 4 (the space_overhead trigger on its live set),
 which with the slices' bookkeeping costs 27-37% wall time.  Elsewhere the
 incremental mode costs 0-10% (bytecode livemap 16%).
 
+### Weak Arrays
+
+OCaml 4.14's weak arrays are ephemerons without data: major blocks of
+`Abstract_tag` (251, no-scan) laid out as field 0 the link, field 1 the data
+(`caml_ephe_none`), fields 2.. the keys, threaded through field 0 from
+`caml_ephe_list_head` (the list ends at 0).  `runtime/weak.c` is stock's but
+for the guards of `runtime_gen.patch`; its stores are raw, and a young value
+stored into a key is recorded in `Caml_state->ephe_ref_table` as
+`{ephe, offset}` (stock's own table, kept in C).  The collector never follows
+a key (the tag is no-scan); the bridge (`alloc_gen.c`, "Weak arrays") runs
+two verified passes (`GC.Gen.Impl.Ephe`, specified in `GC.Gen.Ephe.Defs`):
+
+- **After every minor collection**, `fix_young_keys` rewrites each slot of
+  `ephe_ref_table` that holds a nursery pointer: to the forwarded address
+  if the collection promoted its target (`minor_collect` now ensures
+  `represents_fwd` of the forwarding array), to `caml_ephe_none` otherwise
+  (`GC.Gen.Ephe.Defs.fix_slots`).  The table is emptied after.  This is
+  what keeps a young key from going stale (issue #43's hash-consing table,
+  `tests/weak_arrays.ml` F1).
+- **When marking ends**, `clean_ephemerons` walks the list from
+  `caml_ephe_list_head` (fuel `UINT64_MAX`): a white ephemeron is unlinked,
+  every other has each field from 1 on that names a white block (resolved)
+  set to `caml_ephe_none` (`GC.Gen.Ephe.Defs.clean`).
+
+Stop-the-world, a major collection (`do_full_gc_stw`) is now the minor
+collection, `start_cycle`, unbounded mark slices, the clean, unbounded sweep
+slices -- `full_gc`'s own steps, with the clean between marking and
+sweeping (`full_gc` itself is no longer called by the bridge; its proof is
+unchanged).  The statistics are the same as before (`words_marked`, the
+pause counters).  Incrementally, `run_major_slice` also cleans when a slice
+ends marking, but weak arrays are refused up front: `caml_ephemeron_create`
+is a fatal error under `VERGC_MAJOR=incremental` (4.14's incremental
+protocol -- `Weak.get` darkening while marking, the clean of keys set during
+the sweep -- is not implemented).  Every primitive on an ephemeron's *data*
+(`Ephemeron.K1`/`K2`/`Kn`, the weak hashtables built on them) is a fatal
+error in both modes.
+
+What is proved (`GC.Gen.Ephe`, `GC.Gen.Run.Weak`): the invariant of weak
+arrays, `ephe_ok` -- the ghost list is the chain of links from the head,
+each an allocated `Abstract_tag` block, no repeats, every field from 1 on a
+storable value (not a pointer, or one naming an allocated block, or a
+nursery pointer naming a nursery object) at the phase's notion of free.
+`clean_ok`: from `ephe_ok` stop-the-world, the clean leaves `ephe_ok` at the
+start of the sweep for the list of the ephemerons that were not white, keeps
+every header, changes no word outside the bodies of those, and (erasure
+soundness) a field after the link either is unchanged or named a white
+block and is now `none`; `list_fits`: the list has fewer than `UINT64_MAX`
+elements, so the fuel suffices.  `mark_keeps_ephe_ok`,
+`sweep_keeps_ephe_ok` and `set_key_ok` (`Weak.set`) carry `ephe_ok` across
+marking, a sweep slice and a key store; `mark_then_clean` chains marking
+and the clean; `fix_one_ok` is the minor collection's erasure soundness per
+slot (a key becomes `none` only if its target was not forwarded), and
+`fix_slots_frame` says the pass writes only the remembered slots.  The weak
+events are kept out of `GC.Gen.Run.Step`: `run`, the run invariant and the
+end-to-end theorems do not mention weak arrays.
+
+`tests/weak_arrays.ml` (differential against stock; under
+`VERGC_MAJOR=incremental` it checks that `Weak.create` is refused):
+a `Weak.Make` set of young keys across minor collections (F1), dead major
+keys cleared by a full collection (F2), dead young keys cleared by a minor
+collection (F3), dead weak arrays unlinked and `Weak.blit` / `fill` /
+`get_copy` / `check` (F4).
+
 ### The trusted bridge obligations
 
 Each entry point is a separate C call, so the separation-logic state does not
@@ -1204,8 +1268,8 @@ keep true in between. How this runtime meets each:
 | **`phase_ref` is written only by the collector** | `alloc_gen.c` only reads it (`vergc_idle`, `vergc_marking`, `vergc_sweeping`, `vergc_allocation_color`). |
 
 Known holes, shared with stop-the-world (docs/known-issues.md): weak arrays
-and ephemerons are not cleaned, so `Weak.get` can hand back a block the mark
-did not reach -- mid-sweep one pending free -- and header changes the runtime
+are not supported incrementally (`Weak.create` is fatal, see [Weak
+Arrays](#weak-arrays)), and header changes the runtime
 makes on live blocks (`Obj.set_tag`, `Lazy`'s forwarding,
 `caml_update_dummy`) are outside the model of program events (they keep the
 colour bits; `tests/incremental_mark.ml` forces lazy values mid-mark).
