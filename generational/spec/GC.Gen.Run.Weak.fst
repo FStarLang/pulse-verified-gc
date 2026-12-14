@@ -5,8 +5,10 @@
 /// `GC.Gen.Ephe` states the invariant of weak arrays (`ephe_ok`) and proves
 /// what the clean leaves (`clean_ok`).  This module carries `ephe_ok` across
 /// the other moves of a stop-the-world major collection -- marking, the
-/// sweep slices -- and across the program's `Weak.set` (`set_key_ok`), and
-/// strings them into the full collection (`full_collection_ephe_ok`).
+/// sweep slices -- and across the program's `Weak.set` (`set_key_ok`).
+/// `GC.Gen.Run.WeakRun` strings them, with the minor collection's side
+/// (`GC.Gen.Run.WeakMinor`) and the clean's (`GC.Gen.Run.WeakClean`), into
+/// runs with weak events.
 ///
 /// The weak events are kept out of `GC.Gen.Run.Step` (its `event` and `run`
 /// are unchanged): the end-to-end theorems over runs (`GC.Model.Ideal`,

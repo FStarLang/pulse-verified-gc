@@ -1230,7 +1230,7 @@ the sweep -- is not implemented).  Every primitive on an ephemeron's *data*
 (`Ephemeron.K1`/`K2`/`Kn`, the weak hashtables built on them) is a fatal
 error in both modes.
 
-What is proved (`GC.Gen.Ephe`, `GC.Gen.Run.Weak`): the invariant of weak
+What is proved (`GC.Gen.Ephe`, `GC.Gen.Run.Weak*`): the invariant of weak
 arrays, `ephe_ok` -- the ghost list is the chain of links from the head,
 each an allocated `Abstract_tag` block, no repeats, every field from 1 on a
 storable value (not a pointer, or one naming an allocated block, or a
@@ -1247,9 +1247,27 @@ and the clean; `fix_one_ok` is the minor collection's erasure soundness per
 slot (a key becomes `none` only if its target's block -- the closure, for
 an interior pointer -- was not forwarded; otherwise it is that block's
 forwarded address plus the key's offset into it), and
-`fix_slots_frame` says the pass writes only the remembered slots.  The weak
-events are kept out of `GC.Gen.Run.Step`: `run`, the run invariant and the
-end-to-end theorems do not mention weak arrays.
+`fix_slots_frame` says the pass writes only the remembered slots.
+`GC.Gen.Run.WeakMinor.minor_fix_ok`: when every key in the nursery is
+remembered, the minor collection followed by the pass leaves `ephe_ok` (no
+key left in the nursery) and the per-key erasure soundness above;
+`fix_keeps_run_invariant`: the pass keeps the run invariant.
+`GC.Gen.Run.WeakClean.clean_keeps_run_invariant`: so does the clean.
+
+Runs with weak arrays (`GC.Gen.Run.WeakRun`): a weak state is the real state
+with the list head, the ghost list, the remembered key slots and whether
+the clean is due; a weak event is a base event (a minor collection followed
+by the pass), `WeakCreate`, `WeakSet`, `WeakGet` or `Clean` (due when a
+slice ends marking, and the only event then).  While there is a weak array
+the program runs at `Idle` only (stop-the-world).  `winv_along`: along a
+weak run, the run invariant and `ephe_ok` (at `free_stw` while the clean is
+due, else at the phase's notion of free -- the sweep's cursor after the
+clean, `free_stw` again once the last slice reaches `Idle`) hold at every
+state, with every key in the nursery remembered; `weak_get_storable`: what
+`Weak.get` returns may be stored.  `run`, the run invariant and the
+end-to-end theorems over `GC.Gen.Run.Step` are unchanged: `project` turns a
+weak run with no weak array and no weak event into a base run over the same
+real states, so they apply to it as they stand.
 
 `tests/weak_arrays.ml` (differential against stock; under
 `VERGC_MAJOR=incremental` it checks that `Weak.create` is refused):
