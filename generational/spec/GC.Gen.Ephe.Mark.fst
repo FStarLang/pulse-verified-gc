@@ -51,6 +51,18 @@ let recoloured_no_infix (g g': heap)
         end in
     FStar.Classical.forall_intro k
 
+/// **Marking keeps `ephe_ok`** (stop-the-world: nothing listed nor named is
+/// blue, and marking frees nothing).
+let mark_keeps_ephe_ok (none: U64.t) (ms: minor_state) (g g': heap) (sp sp': MP.scan_pos)
+                       (hd: U64.t) (l: list obj_addr)
+  : Lemma (requires well_formed_heap g /\ GC.Spec.MarkPhase.Slice.mark_steps g sp g' sp' /\
+                    no_infix_block g /\ ephe_ok none free_stw ms g hd l)
+          (ensures no_infix_block g' /\ ephe_ok none free_stw ms g' hd l)
+  = MPC.mark_steps_keep_blocks g g' sp sp';
+    free_stw_ok ();
+    recoloured_no_infix g g';
+    ephe_transport none free_stw free_stw ms g g' hd l
+
 /// ---------------------------------------------------------------------------
 /// One darkening
 /// ---------------------------------------------------------------------------
@@ -107,7 +119,9 @@ let to_darken_darkens (none: U64.t) (ms: minor_state) (g: heap) (hd: U64.t) (l: 
 /// is the chain from its link.
 let segment_step (free: free_def) (g: heap) (cur: U64.t) (k: list obj_addr)
   : Lemma (requires segment free g cur k 0UL /\ is_obj cur)
-          (ensures Cons? k /\ L.hd k == cur /\ is_ephe free g (L.hd k) /\
+          (ensures Cons? k /\ L.hd k == cur /\ L.memP (cur <: obj_addr) k /\ is_ephe free g (L.hd k) /\
+                   (forall (y: obj_addr). L.memP y (L.tl k) ==> L.memP y k) /\
+                   L.length (L.tl k) + 1 == L.length k /\
                    read_word g (L.hd k) == field g (L.hd k) 0 /\
                    segment free g (field g (L.hd k) 0) (L.tl k) 0UL)
   = match k with

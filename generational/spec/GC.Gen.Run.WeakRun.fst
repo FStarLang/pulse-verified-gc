@@ -248,7 +248,7 @@ let recolour_keeps (none: U64.t) (ms: minor_state) (g g': heap) (hd: U64.t) (el:
           (ensures no_infix_block g' /\ ephe_ok none free_stw ms g' hd el /\
                    blocks_kept free_stw free_stw g g')
   = free_stw_ok ();
-    RW.recoloured_no_infix g g';
+    GC.Gen.Ephe.Mark.recoloured_no_infix g g';
     ephe_transport none free_stw free_stw ms g g' hd el
 
 /// ---------------------------------------------------------------------------
@@ -596,8 +596,13 @@ let clean_keeps_winv (none: U64.t) (w: wstate) (h: H.cycle_history) (w': wstate)
           segment_mem free_stw g w.hd w.el 0UL;
           eblock_of_ephe free_stw g x;
           same_heads_obj g g' x;
+          assert (L.memP x w.el);
+          assert (wosize_of_object x g' == wosize_of_object x g);
           if i = 1 then assert (field g' x 1 == field g x 1 \/ field g' x 1 == none)
-          else assert (field g' x i == field g x i \/ field g' x i == none)
+          else begin
+            assert (2 <= i /\ i < U64.v (wosize_of_object x g));
+            assert (field g' x i == field g x i \/ field g' x i == none)
+          end
         end
     in
     FStar.Classical.forall_intro_2 ny;
