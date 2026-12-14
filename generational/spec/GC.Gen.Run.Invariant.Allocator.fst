@@ -4,8 +4,9 @@
 ///
 /// The proof of `GC.Gen.Run.Invariant.alloc_phase_major_alloc_step`: the
 /// allocator (`AC.alloc_phase`, first fit at the phase) followed by the
-/// initialising writes (`write_major_fields`) meets the relational step
-/// `major_alloc_step`, properties (1)-(4).
+/// initialising writes (`write_major_fields`) meets the relational step at
+/// the address the allocator returns (`major_alloc_at` its `obj_out`),
+/// properties (1)-(4).
 ///
 /// The allocation is read at every phase through the sweep's form of it
 /// (`GC.Spec.Allocator.Shape.at_heap`, the heap `alloc_spec` leaves with the
@@ -378,7 +379,7 @@ let after_writes (gx: heap) (fp: U64.t) (a: obj_addr) (init: seq U64.t)
 /// Properties (1)-(3)
 /// ---------------------------------------------------------------------------
 
-/// What `major_alloc_step` asks of the new block `a` and the other blocks.
+/// What `major_alloc_at` asks of the new block `a` and the other blocks.
 let block_facts (r: real_state) (tag: I.tag_t) (size: nat) (init: seq U64.t) (r': real_state) (a: obj_addr) : prop =
   Seq.length init == size /\
   was_free r.memory.major r'.memory.major a /\
@@ -988,14 +989,16 @@ let shape_fl (r: real_state)
         SPI.sweep_inv_incremental_iff g fp c;
         SPI.sweep_shape_elim g fp c
 
-/// **`alloc_phase` is a direct major allocation** (`GC.Gen.Run.Invariant.
-/// alloc_phase_major_alloc_step`).
+/// **`alloc_phase` is a direct major allocation at the address it returns**
+/// (`GC.Gen.Run.Invariant.alloc_phase_major_alloc_step`).
 #push-options "--z3rlimit 30"
 let alloc_phase_step (r: real_state) (tag: I.tag_t) (size: nat) (init: seq U64.t)
   : Lemma (requires PD.phase_shape r /\ size >= 1 /\ Seq.length init == size /\ tag <> infix_tag /\
                     init_storable r tag init /\
                     (AC.alloc_phase r.memory.major r.free_list r.phase size tag).SA.obj_out <> 0UL)
-          (ensures major_alloc_step r tag size init (PD.alloc_then_init r tag size init))
+          (ensures (let a = (AC.alloc_phase r.memory.major r.free_list r.phase size tag).SA.obj_out in
+                    U64.v a >= U64.v mword /\ U64.v a < heap_size /\ U64.v a % U64.v mword == 0 /\
+                    major_alloc_at r tag size init a (PD.alloc_then_init r tag size init)))
   = let r' = PD.alloc_then_init r tag size init in
     shape_fl r;
     alloc_block_facts r tag size init;
