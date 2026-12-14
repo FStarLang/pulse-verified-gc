@@ -769,9 +769,11 @@ static int stw_slice(uint64_t extra) {
  * caml_percent_free), MW = heap * 100 / (100 + pf) and SW = heap, at each
  * slice, its heap growing as it needs.  Ours takes FM and MW on the model of
  * 4.14's heap (above), which grows as the words in use (estimated from above)
- * do; FM is also bounded by what our fixed heap had free when the cycle
- * started (heap - words in use, estimated from above, at least heap / 64).
- * SW is the model's size too (4.14's SW is its heap's size).  Both sweeps
+ * do.  As in 4.14, the model's size cancels: each allocated word buys
+ * 750 / (2 pf) words of marking and 5 (100 + pf) / (2 pf) of sweeping, rates
+ * fixed by pf alone.  Our heap's real free space does not enter: when it runs
+ * short the allocation fallbacks (finish the cycle, then a full collection)
+ * stand in for 4.14's heap growth.  SW is the model's size too (4.14's SW is its heap's size).  Both sweeps
  * count a block's words as work, a free block's included, and go at most one
  * block over the budget, so a large free block costs one step: on a heap
  * with much free space the sweep ends before P sums to 0.6, in 4.14 as here.
@@ -786,7 +788,6 @@ static int        ring_index = 0;
 static double     gc_clock = 0.0;
 static double     work_credit = 0.0;
 static double     p_backlog = 0.0;
-static double     cycle_free = 1.0;     /* our heap's free words when the cycle started (estimated from below) */
 
 /* caml_major_window as Gc.set left it, the ring spread over it when it
  * changed (4.14's caml_set_major_window). */
@@ -802,24 +803,9 @@ static void sync_window(void) {
     ring_index = 0;
 }
 
-/* FM for the current slice: 4.14's, on the model, bounded by what our heap
- * had free when the cycle started. */
-static inline double cycle_fm(void) {
-    double fm = model_fm();
-    return fm > cycle_free ? cycle_free : fm;
-}
-
 /* The fraction of the cycle's work that `words` allocated words call for. */
 static inline double work_fraction(double words) {
-    return words * 3.0 / 2.0 / cycle_fm();
-}
-
-/* Fix what the cycle may use of our heap when it starts. */
-static void cycle_estimates(void) {
-    double h = (double)heap_words();
-    double free_lb = h - (double)occupancy_now();
-    if (free_lb < h / 64.0) free_lb = h / 64.0;
-    cycle_free = free_lb < 1.0 ? 1.0 : free_lb;
+    return words * 3.0 / 2.0 / model_fm();
 }
 
 /* The words of work for a slice whose share of the cycle is `p`; 0: none. */
@@ -881,7 +867,7 @@ static int run_major_slice(uint64_t budget) {
  * the work to free about howmuch words), not idle. */
 static void paced_slice(intnat howmuch) {
     sync_window();
-    double p = slice_p((double)pace_words, cycle_fm());
+    double p = slice_p((double)pace_words, model_fm());
     p += p_backlog;
     p_backlog = 0.0;
     if (p > 0.3) { p_backlog = p - 0.3; p = 0.3; }
@@ -1403,7 +1389,6 @@ static void start_major_cycle(void) {
     cycle_mark_slices = 0;
     cycle_marked = 0;
     in_cycle = 0;
-    cycle_estimates();
     /* What was allocated while idle is not this cycle's work: 4.14 zeroes
      * caml_allocated_words at every slice, the one that starts the cycle
      * included. */

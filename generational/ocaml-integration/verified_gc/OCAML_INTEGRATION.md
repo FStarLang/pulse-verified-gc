@@ -1052,9 +1052,12 @@ the blocks swept (at most one block over).  `paced_slice` ports
 `runtime/major_gc.c` L938-1109 as above, with:
 
 - `FM` and `MW` on the model of 4.14's heap, at each slice (as 4.14 reads
-  `stat_heap_wsz` at each slice); `FM` also bounded by what our heap had free
-  when the cycle started (the heap minus the words in use, estimated from
-  above; at least a 64th of the heap);
+  `stat_heap_wsz` at each slice).  The model's size cancels, as in 4.14:
+  each allocated word buys `750 / (2 o)` words of marking and
+  `5 (100 + o) / (2 o)` of sweeping (`o` = `space_overhead`), whatever the
+  heap's size or free space.  When our fixed heap runs short, the allocation
+  fallbacks (finish the cycle, then a full collection) stand in for 4.14's
+  heap growth;
 - `SW` the model's size too (4.14's is its heap's size).  Both sweeps count
   a block's words as work, a free block's included, and go at most one block
   over the budget, so a large free block costs one step and, on a heap with
