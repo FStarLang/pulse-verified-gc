@@ -74,6 +74,7 @@ module RW = GC.Gen.Run.Weak
 module WM = GC.Gen.Run.WeakMinor
 module WC = GC.Gen.Run.WeakClean
 module W = GC.Spec.Walk
+module Promote = GC.Gen.Promote
 
 /// ---------------------------------------------------------------------------
 /// States, events, steps
@@ -450,4 +451,132 @@ let slice_keeps_ephe (none: U64.t) (r r': real_state) (budget: nat) (hd: U64.t) 
         FStar.Classical.forall_intro (sweep_done_free st'.FS.cursor g');
         ephe_transport none (SPI.free_incremental st'.FS.cursor) free_stw ms g' g' hd el
       end
+#pop-options
+
+/// ---------------------------------------------------------------------------
+/// The remembered slots
+/// ---------------------------------------------------------------------------
+
+/// No listed key is in the nursery.
+let no_young (g: heap) (el: list obj_addr) : prop =
+  forall (x: obj_addr) (i: nat). L.memP x el /\ 1 <= i /\ i < U64.v (wosize_of_object x g) ==> ~(GB.is_young (field g x i))
+
+let covered_empty (g: heap) (el: list obj_addr)
+  : Lemma (WM.young_covered g el Seq.empty <==> no_young g el)
+  = ()
+
+let slots_empty (g: heap) (el: list obj_addr)
+  : Lemma (WM.slots_ok g el Seq.empty)
+  = ()
+
+/// With no ephemeron, nothing is remembered.
+let slots_nil (g: heap) (sl: seq U64.t)
+  : Lemma (requires WM.slots_ok g [] sl) (ensures Seq.length sl == 0)
+  = if Seq.length sl > 0 then assert (WM.key_slot_of g [] (Seq.index sl 0))
+
+/// With the nursery empty, `ephe_ok` leaves no young key.
+let no_young_of_empty (none: U64.t) (free: free_def) (ms: minor_state) (g: heap) (hd: U64.t) (el: list obj_addr)
+  : Lemma (requires ephe_ok none free ms g hd el /\ Seq.length (minor_objects ms) == 0)
+          (ensures no_young g el)
+  = let aux (x: obj_addr) (i: nat)
+      : Lemma (L.memP x el /\ 1 <= i /\ i < U64.v (wosize_of_object x g) ==> ~(GB.is_young (field g x i)))
+      = if L.memP x el && 1 <= i && i < U64.v (wosize_of_object x g) && GB.is_young (field g x i) then
+          Seq.mem_index (resolve_minor ms (GBase.to_minor_offset (field g x i))) (minor_objects ms)
+    in
+    FStar.Classical.forall_intro_2 aux
+
+let mem_nonempty (#a: eqtype) (s: seq a) (x: a)
+  : Lemma (requires Seq.mem x s) (ensures Seq.length s > 0)
+  = Seq.mem_index x s
+
+/// ---------------------------------------------------------------------------
+/// The collector's events keep the invariant
+/// ---------------------------------------------------------------------------
+
+let shape_of (r: real_state) (h: H.cycle_history)
+  : Lemma (requires PD.run_invariant r h) (ensures PD.phase_shape r)
+  = reveal_opaque (`%PD.run_invariant) PD.run_invariant
+
+/// **A minor collection, then the pass over the remembered key slots.**
+#push-options "--z3rlimit 100 --fuel 0 --ifuel 0"
+let minor_keeps_winv (none: U64.t) (w: wstate) (h: H.cycle_history) (roots: seq U64.t) (w': wstate)
+  : Lemma (requires winv none w h /\ wstep none w (Ev (Minor roots)) w')
+          (ensures winv none w' (wupdate_history none h w (Ev (Minor roots)) w'))
+  = let r = w.rs in
+    let r1 = WM.minor_after r roots in
+    let h' = H.update_history h r (Minor roots) r1 in
+    PI.minor_keeps_run_invariant r h roots r1;
+    shape_of r h; shape_of r1 h';
+    WM.minor_fix_ok none r roots w.hd w.el w.eslots;
+    WM.minor_result_is r roots;
+    let res = minor_result r roots in
+    let g2 = WM.minor_fix none r roots w.eslots in
+    WM.fix_keeps_run_invariant none res.Promote.mc_fwd r1 h' w.el w.eslots
+      (WM.deltas_of r.memory.nursery r.memory.major w.eslots);
+    minor_reset_objects_empty r.memory.nursery;
+    no_young_of_empty none (GI.phase_free r.phase) res.Promote.mc_minor g2 w.hd w.el;
+    covered_empty g2 w.el;
+    slots_empty g2 w.el;
+    assert (w'.rs == WM.with_major r1 g2)
+#pop-options
+
+/// **The start of a cycle.**
+#push-options "--z3rlimit 80 --fuel 0 --ifuel 0"
+let start_keeps_winv (none: U64.t) (w: wstate) (h: H.cycle_history) (roots: seq U64.t) (w': wstate)
+  : Lemma (requires winv none w h /\ wstep none w (Ev (StartCycle roots)) w')
+          (ensures winv none w' (wupdate_history none h w (Ev (StartCycle roots)) w'))
+  = let r = w.rs in
+    let r' = w'.rs in
+    PI.start_keeps_run_invariant r h roots r';
+    shape_of r h;
+    start_keeps_ephe none r r' roots w.hd w.el;
+    minor_reset_objects_empty r.memory.nursery;
+    free_stw_ok ();
+    WM.minor_pre r;
+    listed_fields_kept free_stw free_stw r.memory.major r'.memory.major w.hd w.el none r.memory.nursery;
+    slots_transport r.memory.major r'.memory.major w.el w.eslots
+#pop-options
+
+/// **A slice**: at its end of marking the clean becomes due.
+#push-options "--z3rlimit 80 --fuel 0 --ifuel 0"
+let slice_keeps_winv (none: U64.t) (w: wstate) (h: H.cycle_history) (b: nat) (w': wstate)
+  : Lemma (requires winv none w h /\ wstep none w (Ev (Slice b)) w')
+          (ensures winv none w' (wupdate_history none h w (Ev (Slice b)) w'))
+  = let r = w.rs in
+    let r' = w'.rs in
+    let h' = H.update_history h r (Slice b) r' in
+    PI.slice_keeps_run_invariant r h b r';
+    shape_of r h; shape_of r' h';
+    slice_keeps_ephe none r r' b w.hd w.el;
+    slots_transport r.memory.major r'.memory.major w.el w.eslots
+#pop-options
+
+/// **The clean**, the sweep's notion of free after it.
+#push-options "--z3rlimit 100 --fuel 0 --ifuel 0"
+let clean_keeps_winv (none: U64.t) (w: wstate) (h: H.cycle_history) (w': wstate)
+  : Lemma (requires winv none w h /\ wstep none w Clean w')
+          (ensures winv none w' (wupdate_history none h w Clean w'))
+  = let r = w.rs in
+    let g = r.memory.major in
+    shape_of r h;
+    WM.minor_pre r;
+    list_fits w.el;
+    WC.clean_keeps_run_invariant none r h w.hd w.el (pow2 64 - 1);
+    clean_ok none r.memory.nursery g w.hd w.el (pow2 64 - 1);
+    let (g', hd') = clean none g w.hd (pow2 64 - 1) in
+    let l' = kept_of g w.el in
+    covered_empty g w.el;
+    SPI.same_heads_facts g g';
+    let ny (x: obj_addr) (i: nat)
+      : Lemma (L.memP x l' /\ 1 <= i /\ i < U64.v (wosize_of_object x g') ==> ~(GB.is_young (field g' x i)))
+      = if L.memP x l' && 1 <= i && i < U64.v (wosize_of_object x g') then begin
+          kept_of_mem g w.el x;
+          segment_mem free_stw g w.hd w.el 0UL;
+          eblock_of_ephe free_stw g x;
+          same_heads_obj g g' x
+        end
+    in
+    FStar.Classical.forall_intro_2 ny;
+    covered_empty g' l';
+    slots_empty g' l'
 #pop-options
