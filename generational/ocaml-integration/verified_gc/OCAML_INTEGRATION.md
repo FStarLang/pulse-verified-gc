@@ -1408,21 +1408,30 @@ if (result == 0) → caml_fatal_error("out of memory after collection")
 ### Proactive Prevention
 
 To avoid hitting promotion failure (which is fatal), stop-the-world runs a
-proactive full GC (`full_room`) when the words promoted since the last one,
-plus the nursery (an upper bound on what the next minor collection
-promotes), would exceed half the heap:
+proactive full GC (`full_room`) when the words in use -- at most what the
+last collection marked (`stw_live`) plus what was promoted or allocated
+directly since (`stw_since`) -- would not leave room for two promotions:
+this minor collection's (at most the nursery used, `bump`) and the next
+one's (at most a whole nursery, `minor_size`):
 
 ```c
-if (stw_since * 8 + bump > major_size / 2)
+if ((stw_live + stw_since) * 8 + bump + minor_size > major_size)
     do_full_gc(&stat_full_room);
 ```
+
+The next one counts because, if the next check calls for a full
+collection, that collection's own minor collection promotes before it frees
+anything: the room for it has to be left now.  The live data counts for
+the same reason: a check against half the heap, without the live data, failed on
+programs whose live data is more than about half the heap (`binarytrees 16`
+needed 452 MB with it, 268 MB without, its live data being about 266 MB).
 
 `stw_since` counts the words each minor collection actually promoted (it
 used to count each nursery's whole size, which made this the trigger of
 almost every major collection: see "The Major Mode").  Direct major
 allocations (`verified_allocate`, blocks larger than `Max_young_wosize`) add
-their size to it, and `verified_allocate` checks the same threshold against
-the requested size before allocating. Without this, a heap filled by large
+their size to it, and `verified_allocate` collects first when the words in use and
+the requested block would not leave room for the next promotion. Without this, a heap filled by large
 blocks that are then dropped never triggered a full collection, and the next
 minor collection failed to promote (issue #34). This is a safety net for a
 heap of fixed size; the collections 4.14's pacing calls for come first
