@@ -959,11 +959,16 @@ cursor, white otherwise.
 
 ### When collections start, and how much each slice does: 4.14's policy
 
-OCaml 4.14 has no trigger.  After every minor collection (and when the minor
-heap is half full, and when `caml_alloc_shr` has allocated a minor heap's
-worth of words since the last slice) it runs
-`caml_major_collection_slice`, and a slice that finds the collector idle
-starts a cycle, so cycles run back to back.  Each slice does a share `P` of
+OCaml 4.14 has no trigger.  `caml_gc_dispatch` runs
+`caml_major_collection_slice` when the minor heap is half full, and a minor
+collection only when it is full; at Idle either trip runs a minor collection
+and then a slice, and a slice that finds the collector idle with the minor
+heap empty starts a cycle.  A slice is also requested
+(`caml_request_major_slice`, run at the next poll by `caml_check_urgent_gc`)
+when `caml_alloc_shr` has allocated a minor heap's worth of words since the
+last slice and when `caml_adjust_gc_speed`'s resources reach a whole cycle,
+and the end of the sweep requests a minor collection, so cycles run back to
+back.  Each slice does a share `P` of
 a cycle's work, computed from what was allocated in the major heap since the
 last slice (promoted or allocated directly, `caml_allocated_words`) and from
 the size of its heap, `stat_heap_wsz`:
@@ -1018,22 +1023,28 @@ promotion never finds the heap full; those words are now the minor
 collections' exact count of promoted words, where they used to be each
 minor collection's whole nursery.
 
-**incremental.**  4.14's rhythm: after every minor collection, at Idle,
-`start_cycle` (back to back, as 4.14: `trigger_minor`) -- the nursery is
-empty right then, as `start_cycle` needs -- and otherwise one `major_slice`,
-which marks while marking (handing over to the sweep when nothing is grey)
-and sweeps while sweeping.  A direct major allocation at Idle starts a cycle
-once a minor heap's worth of words has been allocated since the last slice
-(4.14 requests a slice there: `trigger_alloc`), or if the words in use
-(estimated from above) would reach half our heap (a safety net for the fixed
-heap: `trigger_heap`).  Each event:
+**incremental.**  4.14's own code: `caml_gc_dispatch`,
+`caml_check_urgent_gc`, the requests and `caml_major_collection_slice` run
+as in 4.14 (patched only where they reach the collector), and the verified
+collector does the work through hooks in `alloc_gen.c`:
+
+| 4.14 | here |
+|---|---|
+| `caml_gc_phase` (tested by the slice, the dispatch and `Gc.major_slice`) | `vergc_major_phase()`, the verified collector's phase (`caml_gc_phase` itself stays `Phase_idle`, which keeps `weak.c` and the rest of stock off their mark-time paths) |
+| `stat_heap_wsz` in the formulas | `vergc_pacing_heap_wsz()`, the model of 4.14's heap (above) |
+| the nursery is empty (`young_ptr == young_alloc_end`) | `vergc_nursery_empty()` (bytecode: the verified bump pointer is 0) |
+| `start_cycle` | `vergc_start_cycle()`: a minor collection of the empty nursery, which gathers the roots, then the verified `start_cycle` |
+| `mark_slice` / `sweep_slice` | `vergc_major_work(w)`: one verified `major_slice` with budget `w`; the slice that ends the sweep counts the collection and requests a minor collection, as `sweep_slice` |
+| `caml_empty_minor_heap` | the verified minor collection (`do_minor_gc`): mid-cycle, if the heap may not have room for twice the nursery's words, the cycle finished first (below); `minor_collect` at the phase (while marking, promoted copies are black); the promoted words added to `caml_allocated_words` and `caml_gc_clock` advanced, as 4.14's |
+| `young_trigger` (native code) | as 4.14; bytecode allocates through the verified bump pointer, so `caml_update_young_limit` also sets its limit (`vergc_minor_limit`: the middle or the end of the nursery), and the allocation that would pass it goes to `caml_gc_dispatch` |
+| compaction at the end of a cycle, `Phase_clean`, `caml_incremental_roots_count` | none: the heap does not move, there are no ephemerons, and `start_cycle` darkens every root at once |
+
+The rest:
 
 | event | `alloc_gen.c` |
 |---|---|
-| minor collection (`do_minor_gc`) | mid-cycle, if the heap may not have room for twice the nursery's words, the cycle finished first (below); `minor_collect` at the phase (while marking, promoted copies are black); then at Idle `start_major_cycle` (`start_cycle` with the roots the minor collection just rewrote), otherwise a paced slice (`paced_slice(-1)`) |
-| major allocation (`verified_allocate`) | at Idle, a cycle starts (a minor collection and `start_cycle`, `begin_cycle_now`) as above; mid-cycle, once a nursery's worth of words has been allocated since the last slice, a paced slice (4.14 requests one there); then `allocate` at the phase.  On failure: mid-cycle, finish the cycle and retry; then a full collection, finished, and retry; then `NULL` (`Out_of_memory`), as stop-the-world |
-| `Gc.full_major`, `Gc.major`, `Gc.compact` (`runtime/gc_ctrl.c`), `Gc.set` (policy change, through stock `caml_finish_major_cycle`), `caml_trigger_verified_gc` | `do_full_gc`: any cycle in progress finished (with cycles back to back, there nearly always is one; it is not counted in `major_collections`, so the program sees one collection, as on stock), then a minor collection, `start_cycle`, and that cycle finished too -- the program sees a finished cycle |
-| `Gc.major_slice n` (`runtime/gc_ctrl.c` calls `verified_major_collection_slice` directly; stock's own test of its phase is always "idle") | at Idle, start a cycle (as 4.14); otherwise a slice with 4.14's reading of `n` (0: the next bucket's work; `n > 0`: the work to free about `n` words) |
+| major allocation (`verified_allocate`) | `allocate` at the phase; `caml_alloc_shr_aux` counts the words and requests a slice as 4.14.  On failure: mid-cycle, finish the cycle and retry; then a full collection, finished, and retry; then `NULL` (`Out_of_memory`), as stop-the-world |
+| `Gc.full_major`, `Gc.major`, `Gc.compact` (`runtime/gc_ctrl.c`), `Gc.set` (policy change, through stock `caml_finish_major_cycle`), `caml_trigger_verified_gc` | `do_full_gc`: any cycle in progress finished (with cycles back to back, there nearly always is one; it is not counted in `major_collections`, so the program sees one collection, as on stock), then the backlog dropped, a minor collection, `start_cycle`, and that cycle finished too, and the words allocated counted as paid (4.14's `caml_finish_major_cycle`) |
 
 The words in use when a cycle ends are estimated as the words it marked (the
 mark slice counts them: `gc_gen_heap.mark_words`) plus the words allocated
@@ -1043,34 +1054,22 @@ what was allocated since" for the words in use now.  The model is fitted to
 it when marking ends, where the words in use peak (nothing is freed before
 the sweep), as 4.14's heap grows to hold them.
 
-### Pacing (incremental): 4.14's `caml_major_collection_slice`
-
-`major_slice` takes its budget in words: while marking, a header for each
-object popped or block rescanned and a word for each field scanned (an object
-larger than what is left is scanned in parts); while sweeping, the words of
-the blocks swept (at most one block over).  `paced_slice` ports
-`runtime/major_gc.c` L938-1109 as above, with:
-
-- `FM` and `MW` on the model of 4.14's heap, at each slice (as 4.14 reads
-  `stat_heap_wsz` at each slice); `FM` also bounded by what our heap had free
-  when the cycle started (the heap minus the words in use, estimated from
-  above; at least a 64th of the heap);
-- `SW` the model's size too (4.14's is its heap's size).  Both sweeps count
-  a block's words as work, a free block's included, and go at most one block
-  over the budget, so a large free block costs one step and, on a heap with
-  much free space, the sweep ends before `P` sums to 0.6 -- in 4.14 as here
-  (on `tests/no_scan.ml`'s churn loops 4.14's cycles end after about 0.07).
-  With our fixed heap's size as `SW`, the sweep ended several times sooner
-  than 4.14's on a large heap, and cycles ran that much more often;
-- `P` at least `caml_extra_heap_resources` and the `caml_dependent_*` share,
-  as 4.14.
-
-A slice whose `P` is 0 does nothing, as in 4.14; otherwise it is at least
-`VERGC_SLICE_MIN_WORDS` (default 1; `VERGC_SWEEP_MIN_WORDS` is an alias)
-words.  `VERGC_SLICE_WORDS=n` replaces the computed budget by `n` (testing).
-`VERGC_SWEEP_K`, the incremental sweep's multiplier, and
-`VERGC_TRIGGER_MIN_WORDS`, the least allocation between two cycles of the
-old idle trigger, are gone.
+**Work units.**  `major_slice` takes its budget in words: while marking, a
+header for each object popped or block rescanned and a word for each field
+scanned (an object larger than what is left is scanned in parts); while
+sweeping, the words of the blocks swept (at most one block over).  4.14's
+`mark_slice` and `sweep_slice` count the same way.  On the model's heap the
+model's size cancels, as in 4.14: each allocated word buys `750 / (2 o)`
+words of marking and `5 (100 + o) / (2 o)` of sweeping (`o` =
+`space_overhead`), whatever the heap's size or free space.  Both sweeps count
+a free block's words too, so a large free block costs one step and, on a
+heap with much free space, the sweep ends before `P` sums to 0.6 -- in 4.14
+as here (on `tests/no_scan.ml`'s churn loops 4.14's cycles end after about
+0.07).  When our fixed heap runs short, the allocation fallbacks (finish the
+cycle, then a full collection) stand in for 4.14's heap growth.  A slice with
+work to do does at least `VERGC_SLICE_MIN_WORDS` (default 1;
+`VERGC_SWEEP_MIN_WORDS` is an alias) words; `VERGC_SLICE_WORDS=n` replaces
+the computed budget by `n` (testing).
 
 ### What still differs from 4.14
 
@@ -1089,18 +1088,14 @@ old idle trigger, are gone.
   about 12M allocation-loop spins for 4 cycles, the incremental mode 18M,
   stw about 67M (its safety cap was raised from 50M to 200M).  The
   half-heap safety net (`full_room`) has no 4.14 counterpart.
-- **One slice per minor collection.**  4.14 also runs a slice when the minor
-  heap is half full (`caml_gc_dispatch` at `young_alloc_mid`); the runtime
-  never sets that trigger, so the same work comes in half as many slices.
-- **A requested slice waits.**  `caml_adjust_gc_speed` and `caml_alloc_shr`
-  request a slice (`caml_request_major_slice`); the patched
-  `caml_check_urgent_gc` clears the request, and the bridge takes the
-  slice's `P` (including `caml_extra_heap_resources`) at the next minor
-  collection or direct major allocation that reaches a nursery's worth.
-- **The work units.**  Our mark and sweep budgets count words as described
-  above; 4.14's slices lose what is left of a slice's budget at each phase
-  change in the same way, but where a phase ends inside a slice differs, so
-  per-cycle `P` differs (4.14's own kb cycles range from 0.4 to 0.95).
+- **Where a phase ends.**  Our mark and sweep budgets count words as 4.14's
+  do, and both lose what is left of a slice's budget at a phase change, but
+  where a phase ends inside a slice differs, so per-cycle `P` differs
+  (4.14's own kb cycles range from 0.4 to 0.95).
+- **Allocation can collect.**  4.14's `caml_alloc_shr` never collects; ours
+  falls back to finishing the cycle and to a full collection when the fixed
+  heap has no room (above), so the patched interpreter saves its state
+  around `caml_alloc_shr` (`Setup_for_gc`).
 - **Custom blocks in the minor heap** do not feed `caml_extra_heap_resources`
   when promoted (the verified minor collection does not walk
   `custom_table`; finalisers are not implemented), and nothing is compacted.
@@ -1143,9 +1138,7 @@ finishing only the marking frees nothing.
 than one slice; words marked and swept; cycles finished early by reason
 (`finish_full`, `finish_alloc`, `finish_promote`, and of those
 `finish_mid_mark`); whole collections by reason (`full_explicit`,
-`full_alloc`, `full_paced`, `full_room`, `full_other`); cycles started, by
-cause (`trigger_minor`, `trigger_alloc`, `trigger_heap`,
-`trigger_explicit`); the program's
+`full_alloc`, `full_paced`, `full_room`, `full_other`); the program's
 steps while marking (minor collections, major allocations, barrier calls on
 major slots) and major allocations while sweeping; barrier darkenings (the
 mark stack grew or its overflow flag went up); overflows of the mark stack and
@@ -1415,21 +1408,30 @@ if (result == 0) → caml_fatal_error("out of memory after collection")
 ### Proactive Prevention
 
 To avoid hitting promotion failure (which is fatal), stop-the-world runs a
-proactive full GC (`full_room`) when the words promoted since the last one,
-plus the nursery (an upper bound on what the next minor collection
-promotes), would exceed half the heap:
+proactive full GC (`full_room`) when the words in use -- at most what the
+last collection marked (`stw_live`) plus what was promoted or allocated
+directly since (`stw_since`) -- would not leave room for two promotions:
+this minor collection's (at most the nursery used, `bump`) and the next
+one's (at most a whole nursery, `minor_size`):
 
 ```c
-if (stw_since * 8 + bump > major_size / 2)
+if ((stw_live + stw_since) * 8 + bump + minor_size > major_size)
     do_full_gc(&stat_full_room);
 ```
+
+The next one counts because, if the next check calls for a full
+collection, that collection's own minor collection promotes before it frees
+anything: the room for it has to be left now.  The live data counts for
+the same reason: a check against half the heap, without the live data, failed on
+programs whose live data is more than about half the heap (`binarytrees 16`
+needed 452 MB with it, 268 MB without, its live data being about 266 MB).
 
 `stw_since` counts the words each minor collection actually promoted (it
 used to count each nursery's whole size, which made this the trigger of
 almost every major collection: see "The Major Mode").  Direct major
 allocations (`verified_allocate`, blocks larger than `Max_young_wosize`) add
-their size to it, and `verified_allocate` checks the same threshold against
-the requested size before allocating. Without this, a heap filled by large
+their size to it, and `verified_allocate` collects first when the words in use and
+the requested block would not leave room for the next promotion. Without this, a heap filled by large
 blocks that are then dropped never triggered a full collection, and the next
 minor collection failed to promote (issue #34). This is a safety net for a
 heap of fixed size; the collections 4.14's pacing calls for come first
