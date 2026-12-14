@@ -36,6 +36,8 @@
  *       with their values.
  *)
 
+[@@@alert "-old_ephemeron_api"]
+
 let section name = Printf.printf "== %s\n%!" name
 
 let opt_sum = function
