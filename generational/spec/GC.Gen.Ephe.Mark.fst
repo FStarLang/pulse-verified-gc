@@ -39,6 +39,7 @@ module MP = GC.Spec.MarkPhase
 module MPC = GC.Spec.MarkPhase.Completeness
 module S = GC.Spec.MarkPhase.Slice
 module Mark = GC.Spec.Mark
+module Ph = GC.Spec.Phase
 
 /// Same blocks, recoloured: no infix block either.
 let recoloured_no_infix (g g': heap)
@@ -206,3 +207,25 @@ let mark_steps_weight (g g': heap) (sp sp': MP.scan_pos)
         S.mark_move_darker h h' q q'
     in
     S.mark_steps_ind p step g sp g' sp'
+
+/// ---------------------------------------------------------------------------
+/// A mark slice with the ephemeron marking
+/// ---------------------------------------------------------------------------
+
+/// **What a mark slice with the ephemeron marking does**
+/// (`GC.Gen.Impl.Ephe.ephe_mark_slice`), from `(g, sp)`: mark moves to some
+/// `(g1, sp1)` (`GI.mark_slice_post`'s), then, if they emptied the mark
+/// stack, a pass (`darken_go`, which leaves the scan position); marking
+/// goes on if the pass darkened something, taking the mark weight down, and
+/// otherwise the sweep starts with nothing grey and no listed ephemeron
+/// `to_darken`.  With an unbounded budget, a slice that leaves marking on
+/// takes the weight down: the slices end.
+let ephe_slice_post (hd: U64.t) (fuel: nat) (l: list obj_addr) (g: heap) (sp: MP.scan_pos)
+    (budget: nat) (g': heap) (sp': MP.scan_pos) (ph': Ph.gc_phase) : prop =
+  (exists (g1: heap) (sp1: MP.scan_pos).
+    S.mark_steps g sp g1 sp1 /\ sp' == sp1 /\
+    (g' == g1 \/ (g' == fst (darken_go g1 hd fuel) /\ S.mark_weight g' < S.mark_weight g1)) /\
+    (ph' == Ph.Marking \/
+     (ph' == Ph.Sweeping zero_addr /\ g' == g1 /\ Mark.noGreyObjects g' /\ sp' == MP.scan_none /\
+      (forall (x: obj_addr). L.memP x l ==> not (to_darken g' x))))) /\
+  (GC.Gen.Incremental.unbounded budget /\ ph' == Ph.Marking ==> S.mark_weight g' < S.mark_weight g)

@@ -945,23 +945,6 @@ let marking_heap_ok (minor: GC.Gen.MinorHeap.minor_state) (g: heap_state) (fp: U
     GenInv.collection_shape_with_elim Ph.Marking SpecFields.free_stw minor g fp;
     GenInv.major_shape_with_elim Ph.Marking SpecFields.free_stw g fp
 
-/// **What a mark slice with the ephemeron marking does**, from `(g, sp)`:
-/// mark moves to some `(g1, sp1)` (`GI.mark_slice_post`'s), then, if they
-/// emptied the mark stack, a pass (`E.darken_go`); marking goes on if the
-/// pass darkened something, taking the mark weight down, and otherwise
-/// the sweep starts with nothing grey and no listed ephemeron
-/// `to_darken`.  With an unbounded budget, a slice that leaves marking on
-/// takes the weight down: the slices end.
-let ephe_slice_post (hd: U64.t) (fuel: nat) (l: list obj_addr) (g: heap) (sp: MP.scan_pos)
-    (budget: nat) (g': heap) (sp': MP.scan_pos) (ph': Ph.gc_phase) : prop =
-  (exists (g1: heap) (sp1: MP.scan_pos).
-    S.mark_steps g sp g1 sp1 /\
-    (g' == g1 \/ (g' == fst (E.darken_go g1 hd fuel) /\ S.mark_weight g' < S.mark_weight g1)) /\
-    (ph' == Ph.Marking \/
-     (ph' == Ph.Sweeping zero_addr /\ g' == g1 /\ Mark.noGreyObjects g' /\ sp' == MP.scan_none /\
-      (forall (x: obj_addr). L.memP x l ==> not (E.to_darken g' x))))) /\
-  (GI.unbounded budget /\ ph' == Ph.Marking ==> S.mark_weight g' < S.mark_weight g)
-
 /// **A mark slice, with the ephemeron marking** (4.14's `mark_slice` with
 /// `Phase_mark` / `Subphase_mark_main` then the ephemeron passes of
 /// `mark_ephe_aux`): a mark slice (`GC.Gen.Impl.MarkSlice.mark_slice`);
@@ -979,7 +962,7 @@ fn ephe_mark_slice (gh: GImpl.gen_heap_t) (hd: U64.t) (fuel: U64.t) (budget: U64
   ensures exists* s2 ph2 sp2.
     GImpl.gc_state gh 'd 'b s2 'fp ph2 sp2 **
     pure (EP.ephe_ok none SpecFields.free_stw (ms_of 'd 'b) s2 hd l /\ SpecFields.no_infix_block s2 /\
-          ephe_slice_post hd (U64.v fuel) l 's 'sp (U64.v budget) s2 sp2 ph2 /\
+          EM.ephe_slice_post hd (U64.v fuel) l 's 'sp (U64.v budget) s2 sp2 ph2 /\
           marking == Ph.Marking? ph2)
 {
   let minor : erased GC.Gen.MinorHeap.minor_state = hide (ms_of 'd 'b);
