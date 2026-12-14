@@ -150,21 +150,24 @@ let slot_delta (ms: minor_state) (g: heap) (s: U64.t) : GTot U64.t =
     let v = read_word g (s <: hp_addr) in
     if GB.is_young v then key_delta ms v else 0UL
 
-/// One remembered key slot, with `d` its delta: a nursery pointer gets the
-/// forwarded address of its block plus `d` (an interior pointer is re-applied
-/// to its closure's promoted copy, as the minor collection does) if the
-/// minor collection promoted the block, `none` otherwise; any other word
-/// stays.
+/// What a nursery key `v` with delta `d` becomes: the forwarded address of
+/// its block plus `d` (an interior pointer is re-applied to its closure's
+/// promoted copy, as the minor collection does) if the minor collection
+/// promoted the block, `none` otherwise.
+let fixed_key (none: U64.t) (fwd: Promote.forwarding_map) (v: U64.t) (d: U64.t) : GTot U64.t =
+  let off = GBase.to_minor_offset v in
+  let p = U64.uint_to_t ((U64.v off - U64.v d) % pow2 64) in
+  let f = if U64.v d <= U64.v off && Promote.is_minor_pointer p then fwd p else 0UL in
+  if f <> 0UL then U64.add_mod f d else none
+
+/// One remembered key slot, with `d` its delta: a nursery pointer becomes
+/// `fixed_key`; any other word stays.
 let fix_one (none: U64.t) (fwd: Promote.forwarding_map) (g: heap) (s: U64.t) (d: U64.t) : GTot heap =
   if U64.v s >= heap_size || U64.v s % 8 <> 0 then g
   else
     let a : hp_addr = s in
     let v = read_word g a in
-    if GB.is_young v then
-      let off = GBase.to_minor_offset v in
-      let p = U64.uint_to_t ((U64.v off - U64.v d) % pow2 64) in
-      let f = if U64.v d <= U64.v off && Promote.is_minor_pointer p then fwd p else 0UL in
-      write_word g a (if f <> 0UL then U64.add_mod f d else none)
+    if GB.is_young v then write_word g a (fixed_key none fwd v d)
     else g
 
 /// The slots `i .. n-1`, with their deltas.
