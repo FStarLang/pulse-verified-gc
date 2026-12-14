@@ -88,7 +88,7 @@ checked = $(addprefix $(CACHE_DIR)/,$(addsuffix .checked,$(notdir $(1))))
 # as are GC.Gen.SweepPhase.Cycle, GC.Gen.MarkPhase.Cycle and GC.Gen.Cycle
 # (runs of the sweep, of marking and of the cycle, which the page
 # allocator's cycle proofs build on).
-ROOT_SRC = impl/GC.Gen.Impl.fsti impl/GC.Gen.Impl.fst impl/GC.Gen.Impl.Barrier.fsti impl/GC.Gen.Impl.Barrier.fst spec/GC.Gen.SweepPhase.fst spec/GC.Gen.SweepPhase.Minor.fst spec/GC.Gen.SweepPhase.Safety.fst spec/GC.Gen.SweepPhase.Completeness.fst spec/GC.Gen.MarkPhase.Alloc.fst spec/GC.Gen.MarkPhase.Completeness.fst spec/GC.Gen.MarkPhase.Safety.fst spec/GC.Gen.Run.Simulation.fsti spec/GC.Gen.Run.Simulation.fst spec/GC.Gen.Run.Simulation.Enabled.fsti spec/GC.Gen.Run.Simulation.Enabled.fst spec/GC.Gen.Run.Simulation.Frame.fst spec/GC.Gen.Run.Simulation.Alloc.fst spec/GC.Gen.Run.Simulation.Steps.fst spec/GC.Gen.Run.Simulation.Collector.fsti spec/GC.Gen.Run.Simulation.Collector.fst spec/GC.Gen.Run.Simulation.Minor.fsti spec/GC.Gen.Run.Simulation.Minor.fst spec/GC.Gen.Cheney.Soundness.fsti spec/GC.Gen.Cheney.Soundness.fst spec/GC.Gen.Run.Hoisted.fsti spec/GC.Gen.Run.Hoisted.fst spec/GC.Gen.Run.Observation.fsti spec/GC.Gen.Run.Observation.fst spec/GC.Gen.Run.FloatingGarbage.fsti spec/GC.Gen.Run.FloatingGarbage.fst spec/GC.Gen.Run.Snapshot.fsti spec/GC.Gen.Run.Snapshot.fst spec/GC.Gen.SweepPhase.Cycle.fst spec/GC.Gen.MarkPhase.Cycle.fst spec/GC.Gen.Cycle.fst
+ROOT_SRC = impl/GC.Gen.Impl.fsti impl/GC.Gen.Impl.fst impl/GC.Gen.Impl.Barrier.fsti impl/GC.Gen.Impl.Barrier.fst impl/GC.Gen.Impl.Ephe.fst spec/GC.Gen.SweepPhase.fst spec/GC.Gen.SweepPhase.Minor.fst spec/GC.Gen.SweepPhase.Safety.fst spec/GC.Gen.SweepPhase.Completeness.fst spec/GC.Gen.MarkPhase.Alloc.fst spec/GC.Gen.MarkPhase.Completeness.fst spec/GC.Gen.MarkPhase.Safety.fst spec/GC.Gen.Run.Simulation.fsti spec/GC.Gen.Run.Simulation.fst spec/GC.Gen.Run.Simulation.Enabled.fsti spec/GC.Gen.Run.Simulation.Enabled.fst spec/GC.Gen.Run.Simulation.Frame.fst spec/GC.Gen.Run.Simulation.Alloc.fst spec/GC.Gen.Run.Simulation.Steps.fst spec/GC.Gen.Run.Simulation.Collector.fsti spec/GC.Gen.Run.Simulation.Collector.fst spec/GC.Gen.Run.Simulation.Minor.fsti spec/GC.Gen.Run.Simulation.Minor.fst spec/GC.Gen.Cheney.Soundness.fsti spec/GC.Gen.Cheney.Soundness.fst spec/GC.Gen.Run.Hoisted.fsti spec/GC.Gen.Run.Hoisted.fst spec/GC.Gen.Run.Observation.fsti spec/GC.Gen.Run.Observation.fst spec/GC.Gen.Run.FloatingGarbage.fsti spec/GC.Gen.Run.FloatingGarbage.fst spec/GC.Gen.Run.Snapshot.fsti spec/GC.Gen.Run.Snapshot.fst spec/GC.Gen.SweepPhase.Cycle.fst spec/GC.Gen.MarkPhase.Cycle.fst spec/GC.Gen.Cycle.fst spec/GC.Gen.Run.Weak.fst
 ROOT_CHECKED = $(call checked,$(ROOT_SRC))
 ALL_CHECKED  = $(call checked,$(ALL_SRC))
 
@@ -199,9 +199,9 @@ verify: check-orphans $(VERIFY_CHECKED)
 # below still name F* modules.  The entry modules are the API modules of the
 # C bundle; Custard roots the values their interfaces declare.
 #
-# The file named is GC.Gen.Impl.Barrier.fst: it depends on GC.Gen.Impl, which
-# depends on every other entry module, so it loads them all (F* takes one
-# file here).
+# The file named is GC.Gen.Impl.Ephe.fst: it depends on GC.Gen.Impl.Barrier,
+# which depends on GC.Gen.Impl, which depends on every other entry module, so
+# it loads them all (F* takes one file here).
 #
 # Prerequisites: M&S and common .checked files must already exist
 # (run `make -C ../mark-and-sweep verify` first if needed).
@@ -209,11 +209,11 @@ verify: check-orphans $(VERIFY_CHECKED)
 # --- Modules to extract -----------------------------------------------------
 
 CUSTARD_ENTRY_MODS = \
-  GC.Gen.Impl GC.Gen.Impl.Barrier GC.Gen.Impl.MinorHeap GC.Gen.Impl.Cheney GC.Gen.Impl.UpdatePtrs \
+  GC.Gen.Impl GC.Gen.Impl.Barrier GC.Gen.Impl.Ephe GC.Gen.Impl.MinorHeap GC.Gen.Impl.Cheney GC.Gen.Impl.UpdatePtrs \
   GC.Impl GC.Impl.Allocator GC.Impl.MarkBounded
 
 ALL_KRML_MODS = \
-  GC.Gen.Impl GC.Gen.Impl.Barrier GC.Gen.Impl.MarkSlice GC.Gen.Impl.MinorHeap GC.Gen.Impl.Cheney \
+  GC.Gen.Impl GC.Gen.Impl.Barrier GC.Gen.Impl.Ephe GC.Gen.Impl.MarkSlice GC.Gen.Impl.MinorHeap GC.Gen.Impl.Cheney \
   GC.Gen.Impl.Promote GC.Gen.Impl.UpdatePtrs \
   GC.Gen.Base \
   GC.Impl GC.Impl.Fields \
@@ -230,7 +230,7 @@ CUSTARD_KRML = $(OUTPUT_DIR)/Custard.krml
 $(CUSTARD_KRML): verify | $(OUTPUT_DIR)
 	$(FSTAR) --odir $(OUTPUT_DIR) --codegen KrmlC --custard_split \
 	  $(addprefix --custard_entry_module ,$(CUSTARD_ENTRY_MODS)) \
-	  GC.Gen.Impl.Barrier.fst
+	  GC.Gen.Impl.Ephe.fst
 
 # --- KaRaMeL bundling (.krml → C) ------------------------------------------
 #
@@ -249,7 +249,7 @@ $(CUSTARD_KRML): verify | $(OUTPUT_DIR)
 KRML_FLAGS = \
   -tmpdir $(EXTRACT_DIR) \
   -skip-compilation -skip-linking \
-  -bundle 'GC.Gen.Impl+GC.Gen.Impl.Barrier+GC.Gen.Impl.MinorHeap+GC.Gen.Impl.Cheney+GC.Gen.Impl.UpdatePtrs+GC.Impl+GC.Impl.Allocator+GC.Impl.MarkBounded=GC.Gen.Impl.*,GC.Impl.*,Pulse.Lib.Array[rename=GC_Gen_Impl]' \
+  -bundle 'GC.Gen.Impl+GC.Gen.Impl.Barrier+GC.Gen.Impl.Ephe+GC.Gen.Impl.MinorHeap+GC.Gen.Impl.Cheney+GC.Gen.Impl.UpdatePtrs+GC.Impl+GC.Impl.Allocator+GC.Impl.MarkBounded=GC.Gen.Impl.*,GC.Impl.*,Pulse.Lib.Array[rename=GC_Gen_Impl]' \
   -bundle 'GC.Spec.ZeroAddr=GC.Spec.ZeroAddr' \
   -bundle 'GC.Gen.Base,GC.Spec.*,GC.Lib.Header,GC.Lib.Address' \
   $(foreach m,$(ALL_KRML_MODS),-no-prefix $(m)) \
