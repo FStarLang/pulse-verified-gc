@@ -289,6 +289,25 @@ let modify_marking (minor: minor_state) (g: heap) (fp: U64.t) (sp: MP.scan_pos)
     GenInv.collection_shape_with_intro Ph.Marking free_stw minor g' fp
 #pop-options
 
+#push-options "--z3rlimit 30"
+let darken_phase_shape minor g fp sp w =
+  let outside_refs = GMM.nursery_refs minor g in
+  let g1 = MM.darken g w in
+  GI.phase_shape_marking minor g fp sp;
+  GI.phase_shape_marking minor g1 fp sp;
+  free_stw_ok ();
+  free_def_ok_elim free_stw;
+  GenInv.collection_shape_with_elim Ph.Marking free_stw minor g fp;
+  GenInv.major_shape_with_elim Ph.Marking free_stw g fp;
+  MM.darken_inv g outside_refs sp w;
+  darken_facts g fp w;
+  PCS.free_list_shape_of_ascending g1 fp;
+  GenInv.major_shape_with_intro Ph.Marking free_stw g1 fp;
+  darken_keeps_minor minor g fp w;
+  wf_parts ();
+  GenInv.collection_shape_with_intro Ph.Marking free_stw minor g1 fp
+#pop-options
+
 let modify_phase_shape ph minor g fp sp x a v =
   match ph with
   | Ph.Idle ->

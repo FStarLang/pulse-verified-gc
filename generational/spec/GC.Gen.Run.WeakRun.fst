@@ -595,7 +595,9 @@ let clean_keeps_winv (none: U64.t) (w: wstate) (h: H.cycle_history) (w': wstate)
           kept_of_mem g w.el x;
           segment_mem free_stw g w.hd w.el 0UL;
           eblock_of_ephe free_stw g x;
-          same_heads_obj g g' x
+          same_heads_obj g g' x;
+          if i = 1 then assert (field g' x 1 == field g x 1 \/ field g' x 1 == none)
+          else assert (field g' x i == field g x i \/ field g' x i == none)
         end
     in
     FStar.Classical.forall_intro_2 ny;

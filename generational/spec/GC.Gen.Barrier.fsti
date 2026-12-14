@@ -87,6 +87,13 @@ let modify_heap (ph: Ph.gc_phase) (g: heap) (a: hp_addr) (v: U64.t) : GTot heap 
 let modify_records (g: heap) (a: hp_addr) (v: U64.t) : GTot bool =
   is_young v && not (is_young (read_word g a))
 
+/// **Darkening while marking keeps the collector's state** (4.14's
+/// `caml_darken` outside the barrier: the ephemeron marking darkens the
+/// data of a live ephemeron).
+val darken_phase_shape (minor: minor_state) (g: heap) (fp: U64.t) (sp: MP.scan_pos) (w: U64.t)
+  : Lemma (requires GI.phase_shape minor g fp Ph.Marking sp)
+          (ensures GI.phase_shape minor (MM.darken g w) fp Ph.Marking sp)
+
 /// **The barrier keeps the collector's state**, at every phase.
 val modify_phase_shape (ph: Ph.gc_phase) (minor: minor_state) (g: heap) (fp: U64.t) (sp: MP.scan_pos)
   (x: obj_addr) (a: hp_addr) (v: U64.t)

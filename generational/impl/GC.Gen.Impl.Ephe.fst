@@ -180,21 +180,21 @@ let big_index (x: obj_addr) (iv: U64.t)
   = assert_norm (0x40000000000000 * 8 == pow2 57);
     assert_norm (pow2 57 < pow2 64)
 
-/// Erase the fields `1 .. n-1` of `x` that name white blocks.
+/// Erase the fields `start .. n-1` of `x` that name white blocks.
 #push-options "--z3rlimit 40 --fuel 0 --ifuel 0"
-fn clear_fields (heap: heap_t) (none: U64.t) (x: obj_addr) (n: U64.t)
-  requires is_heap heap 's
-  ensures is_heap heap (E.clear_from none 's x 1 (U64.v n))
+fn clear_fields (heap: heap_t) (none: U64.t) (x: obj_addr) (start: U64.t) (n: U64.t)
+  requires is_heap heap 's ** pure (U64.v start >= 1)
+  ensures is_heap heap (E.clear_from none 's x (U64.v start) (U64.v n))
 {
-  let mut i = 1UL;
+  let mut i = start;
   let mut go = true;
   while (!go)
     invariant exists* g iv b.
       is_heap heap g ** R.pts_to i iv ** R.pts_to go b **
-      pure (U64.v iv >= 1 /\ (b ==> U64.v iv <= U64.v n + 1) /\
-            E.clear_from none g x (U64.v iv) (U64.v n) == E.clear_from none 's x 1 (U64.v n) /\
+      pure (U64.v iv >= 1 /\ (b ==> U64.v iv <= U64.v n + U64.v start) /\
+            E.clear_from none g x (U64.v iv) (U64.v n) == E.clear_from none 's x (U64.v start) (U64.v n) /\
             (not b ==> E.clear_from none g x (U64.v iv) (U64.v n) == g))
-    decreases (if !go then U64.v n + 2 - U64.v !i else 0)
+    decreases (if !go then U64.v n + U64.v start + 1 - U64.v !i else 0)
   {
     let iv = !i;
     with g. assert (is_heap heap g);
@@ -227,7 +227,104 @@ fn clear_fields (heap: heap_t) (none: U64.t) (x: obj_addr) (n: U64.t)
     }
   };
   with g. assert (is_heap heap g);
-  rewrite (is_heap heap g) as (is_heap heap (E.clear_from none 's x 1 (U64.v n)))
+  rewrite (is_heap heap g) as (is_heap heap (E.clear_from none 's x (U64.v start) (U64.v n)))
+}
+#pop-options
+
+let any_dead_unfold (g: heap_state) (x: obj_addr) (i n: nat)
+  : Lemma (E.any_dead g x i n ==
+           (if i >= n then false
+            else let p = U64.v x + i * 8 in
+              if p + 8 > heap_size then false
+              else E.dead_target g (SpecHeap.read_word g (U64.uint_to_t p)) || E.any_dead g x (i + 1) n))
+  = ()
+
+/// **Does a field `start .. n-1` of `x` name a white block** (`E.any_dead`).
+#push-options "--z3rlimit 40 --fuel 0 --ifuel 0"
+fn any_dead (heap: heap_t) (x: obj_addr) (start: U64.t) (n: U64.t)
+  requires is_heap heap 's
+  returns b: bool
+  ensures is_heap heap 's ** pure (b == E.any_dead 's x (U64.v start) (U64.v n))
+{
+  let mut i = start;
+  let mut go = true;
+  let mut res = false;
+  while (!go)
+    invariant exists* iv b r.
+      is_heap heap 's ** R.pts_to i iv ** R.pts_to go b ** R.pts_to res r **
+      pure ((b ==> U64.v iv <= U64.v n + U64.v start) /\
+            (b ==> (r || E.any_dead 's x (U64.v iv) (U64.v n)) == E.any_dead 's x (U64.v start) (U64.v n)) /\
+            (not b ==> r == E.any_dead 's x (U64.v start) (U64.v n)))
+    decreases (if !go then U64.v n + U64.v start + 1 - U64.v !i else 0)
+  {
+    let iv = !i;
+    any_dead_unfold 's x (U64.v iv) (U64.v n);
+    if (U64.gte iv n) {
+      go := false
+    } else {
+      big_index x iv;
+      if (U64.gte iv 0x40000000000000UL) {
+        go := false
+      } else if (U64.gt (U64.mul iv 8UL) (U64.sub heap_size_u64 x)) {
+        go := false
+      } else {
+        let p = U64.add x (U64.mul iv 8UL);
+        if (U64.gt p (U64.sub heap_size_u64 8UL)) {
+          go := false
+        } else {
+          let a : hp_addr = p;
+          let v = read_word heap a;
+          let d = dead_target heap v;
+          if d {
+            res := true;
+            go := false
+          } else {
+            i := U64.add iv 1UL
+          }
+        }
+      }
+    }
+  };
+  !res
+}
+#pop-options
+
+/// The data of `x` set to `none` when `rel` holds or it names a white block
+/// (`E.clear_data`).
+#push-options "--z3rlimit 40 --fuel 0 --ifuel 0"
+fn clear_data (heap: heap_t) (none: U64.t) (rel: bool) (x: obj_addr)
+  requires is_heap heap 's
+  ensures is_heap heap (E.clear_data none rel 's x)
+{
+  if (U64.gt x (U64.sub heap_size_u64 16UL)) {
+    rewrite (is_heap heap 's) as (is_heap heap (E.clear_data none rel 's x))
+  } else {
+    let a : hp_addr = U64.add x 8UL;
+    let v = read_word heap a;
+    let d = dead_target heap v;
+    if (rel || d) {
+      write_word heap a none;
+      rewrite (is_heap heap (SpecHeap.write_word 's a none)) as (is_heap heap (E.clear_data none rel 's x))
+    } else {
+      rewrite (is_heap heap 's) as (is_heap heap (E.clear_data none rel 's x))
+    }
+  }
+}
+#pop-options
+
+/// **The clean of one non-white ephemeron** `x` of `n` fields
+/// (`E.clean_one`): its keys naming white blocks erased, and its data when
+/// one was.
+#push-options "--z3rlimit 40 --fuel 0 --ifuel 0"
+fn clean_one (heap: heap_t) (none: U64.t) (x: obj_addr) (n: U64.t)
+  requires is_heap heap 's
+  ensures is_heap heap (E.clean_one none 's x (U64.v n))
+{
+  let rel = any_dead heap x 2UL n;
+  clear_fields heap none x 2UL n;
+  clear_data heap none rel x;
+  rewrite (is_heap heap (E.clear_data none rel (E.clear_from none 's x 2 (U64.v n)) x))
+       as (is_heap heap (E.clean_one none 's x (U64.v n)))
 }
 #pop-options
 
@@ -245,7 +342,7 @@ let clean_go_unfold (none: U64.t) (g: heap_state) (hd prev cur: U64.t) (fuel: na
                 let (g', hd') = E.set_link g hd prev nx in
                 E.clean_go none g' hd' prev nx (fuel - 1)
               else
-                let g' = E.clear_from none g x 1 (U64.v (SpecObject.wosize_of_object x g)) in
+                let g' = E.clean_one none g x (U64.v (SpecObject.wosize_of_object x g)) in
                 E.clean_go none g' hd cur nx (fuel - 1)))
   = ()
 
@@ -309,7 +406,7 @@ fn clean_ephemerons (heap: heap_t) (head: R.ref U64.t) (none: U64.t) (fuel: U64.
         getWosize_eq hdr;
         SpecObject.wosize_of_object_spec x g;
         let wz = getWosize hdr;
-        clear_fields heap none x wz;
+        clean_one heap none x wz;
         prev := c;
         cur := nx;
         fl := U64.sub f 1UL
