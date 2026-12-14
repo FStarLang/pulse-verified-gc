@@ -548,7 +548,7 @@ fn allocg (c: gcs) (wz: U64.t{U64.v wz >= 1}) (tag: U64.t{U64.v tag < 256}) (fs:
         let vk = !k;
         with tvk nk. assert (A.pts_to c.tb tvk ** R.pts_to c.tn nk);
         let w = fs.(SZ.uint64_to_sizet vk);
-        if (sc && TM.young_u64 w) {
+        if (sc && TM.young_tr w) {
           let nk' = !c.tn;
           TM.slot_at o m (U64.v vk) (U64.v wz);
           let a = U64.add o (U64.mul 8UL vk);
@@ -814,7 +814,7 @@ fn writeg (c: gcs) (obj: obj_addr) (i: U64.t) (w: U64.t) (#sty: erased style) (#
     let old = read_word c.gh.GI.major a;
     FMi.young_eq w;
     FMi.young_eq old;
-    let rc = scn && TM.young_u64 w && not (TM.young_u64 old);
+    let rc = scn && TM.young_tr w && not (TM.young_tr old);
     darken_if c.gh.GI.major c.gh.GI.mark_stack c.gh.GI.mark_overflow (marking && scn) old;
     with s1 st1 ov1. assert (is_heap c.gh.GI.major s1 ** is_gray_stack c.gh.GI.mark_stack st1 **
       R.pts_to c.gh.GI.mark_overflow ov1);

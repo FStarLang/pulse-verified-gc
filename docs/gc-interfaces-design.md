@@ -5029,7 +5029,8 @@ unchanged, and `alloc2`'s and `alloc3`'s Fill still use them.
 **Latent in first-fit.**  `GC.Impl.FFGen.writeg` (its remember test) and
 `allocg`'s Fill still test the raw word with `TM.young_u64`.  No runtime
 calls `GC.Impl.FFGen` today, so this is latent; it is to be fixed when
-FFGen is connected to a runtime.
+FFGen is connected to a runtime.  **Fixed** on 2026-12-14 (§18.21, D1):
+both now test `TM.young_tr`.
 
 **Ported from pgc-pinc 0e02a2f5: `field_addr` only.**  `alloc2` and
 `alloc3` were at 86% and 76% of their rlimit (figures below).  pgc-pinc's
@@ -5094,3 +5095,264 @@ run with `VERGC_MAJOR=stw` and with `VERGC_MAJOR=incremental`: each mode
 considered 3141 tests, with 2929 passed, 54 failed and 6 errors.  No failure
 was new; all 66 expected failures are listed, and 6 of them now pass.  The
 smoke tests passed, and no known gaps were reported.
+
+### 18.21 Plan: the first-fit runtime on `FFGen` (route D, 2026-12-14)
+
+This section is a plan; checkpoint D1 below is the only part built.
+Route D is from the scoping note (`unify-notes/scoping.md`, option (D)).
+In first-fit mode, the runtime stops calling akhil's composed entry points
+`major_slice`, `minor_collect`, `full_gc`, `start_cycle` (on `gc_state`),
+`modify_field` and `initialize_field`.  Instead it drives the major heap
+only through the wrappers of `GC.Impl.FFGen`, each going from `crepg` to
+`crepg`.  So every first-fit event the runtime performs is a run of the
+top model, and `CodeEnd.ff_gen_end` gives `end_ok`.
+
+The precedent is pgc-pinc's pages mode: `GC.Impl.Pages.TopRt` (pinc
+§18.22), the stw bridge (pinc §18.23) and incremental mode (pinc §18.24).
+No incremental-GC module changes (`GC.Gen.*`, `MarkSlice`,
+`FusedSweepCoalesce`, `Allocator`, `MarkBounded`): `FFGen` already calls
+them as they are.
+
+**What `FFGen` offers, and what the runtime needs in addition.**
+`initg`, `allocg`, `writeg`, `minorg`/`minor_run`, `startg`, `sliceg` and
+`sweepg` exist.  Four gaps stand between them and the runtime.
+
+1. *Allocation.*  `allocg` asks the table for room for every field
+   (`tcap - n >= wz`), and returns 1 with no event when the table lacks it.
+   The runtime allocates a major block of any size (`Array.make` of a
+   million), and fills its fields afterwards through `caml_initialize`.
+2. *Growth.*  `writeg` returns false when the table is full.
+   `caml_modify` cannot run a minor collection (its C callers hold
+   unrooted values), so the table must grow, as 4.14's does.
+3. *Roots back.*  `minorg` frees the rewritten roots.  `minor_run` returns
+   them in a vector (`Gl.roots_after`), but the runtime needs the young
+   roots written back in place, in order.
+4. *Start-up.*  `initg` calls `FFTop.initf`, which starts with
+   `Pages.Top.zero_heap`: it zeroes the spec heap `[0, heap_size)`.  Under
+   the bridge's NULL-base trick (`major.data = NULL`, every offset an
+   absolute address) that is every byte of the process below the end of the
+   major heap, as pinc found for `init3` (pinc §18.22).
+
+**The adapter, `GC.Impl.FFRt` [new].**  Each function keeps `crepg`; it is
+`TopRt`'s list, with first-fit's pieces:
+- `alloc_rt c wz tag w v`: `EAlloc wz tag [v; ...; v]` with a constant
+  Fill.  The word `w = concv v` is not young (the bridge passes
+  `Val_unit`), so the Fill remembers nothing and the table is not touched.
+  The function is `allocg`'s body with a constant Fill (TopRt's
+  `fill_const`, `ynew_const`) and no room test.  It returns the block, or 0
+  when the heap has no room (no event).
+  - **Risk:** `Gl.alloc_g` and the Fill lemmas may be stated for
+    `allocg`'s table-room case.  If they need room, a constant-Fill variant
+    of the glue lemma goes into a new spec module, not into `CodeFFGlue`.
+- `grow_rt c nt ncap`: the table copied into the caller's array `nt`
+  (`ncap >= tcap`).  It returns `{ c with tb = nt; tcap = ncap }`, and the
+  old array goes back to the caller (TopRt's `with_tbl`, `tbl_prefix`).
+- `minor_rt c fa q yr k0 mr`: `minor_run`, then its first `k0` words (the
+  rewritten young roots) copied back into `yr` (TopRt's `roots_back`), and
+  the vector freed.  False means the model's `OutOfRoom` (`stoppedg`): the
+  bridge stops with `Out_of_memory`, as it does today when a promotion
+  fails.
+- `start_rt`: `startg` with `k0 = 0`, called after `minor_rt` (as pinc's
+  `start3`).  On the empty nursery its own collection cannot fail
+  (`cyng == ms0 ==> ok`).  The major roots are the bridge's, under
+  `Gl.mr_ok`.
+- `sweep_rt c budget`: `sweepg`, passed on as is.  `full_rt`: `start_rt`,
+  one unbounded `sliceg` (`GI.unbounded`), then `sweepg` in a loop until
+  `fin`.  Termination is trusted (§18.13 item 6), so a Pulse `while`
+  suffices.  An alternative is a budget that provably ends the sweep, like
+  TopRt's `sweep_moves`; it is needed only if the loop proves awkward.
+- `init_rt`: `initg` without the zeroing.  It requires that the heap is
+  zero (`is_heap heap (Seq.create heap_size 0uy)`), and then calls
+  `FFTop.initf`'s own steps after `zero_heap` (`init_words`, `init_hdr`,
+  the blue block, `fp`, the phase).  So the start-up code is proved, and
+  the only trusted part is its precondition: `calloc` zeroes
+  `[zero_addr, end)`, and nothing reads below `zero_addr`.  This is better
+  than pinc's hooked C (option 1 there), which trusts the C itself.
+  - **Risk:** `initf`'s steps may not be reachable from outside `FFTop`.
+    The fallback is pinc's option 1, a hooked `nozero` copy of the C.
+- `phase_rt`: not needed.  FFGen keeps akhil's `phase_ref`, so the bridge
+  reads `ps_kind` exactly as today (0 idle, 1 sweeping, 2 marking).
+
+`FFRt` depends only on `FFGen`, `FFTop` and the spec glue.  Like TopRt, it
+copies the helpers it needs and does not depend on the witness modules.
+
+**Witness (vacuity rule).**  `GC.Impl.FFRtExample`, with a spec-side
+`GC.Spec.Top.FFRtExample`.  From a fresh state (`init_rt` on a zero heap):
+- three blocks by `alloc_rt`;
+- the table grown by `grow_rt`;
+- a major-to-young store by `writeg` (which must now remember it);
+- `minor_rt` with one young root, written back;
+- `full_rt`;
+- a cycle step by step, with a minor collection in each phase (marking,
+  sweeping, idle).
+
+The model side gives `allowed` for each event, as `PagesRtExample` does.
+The existing first-fit witness runs (`CodeExample`, FF runs f876b0b2) are
+reused where they fit.
+
+**Extraction.**  As pinc checkpoint 1 (pinc §18.22) and pgc-promo §18.21:
+- `GC.Gen.Impl.Extract` names `GC.Impl.FFRt`.  It goes into
+  `CUSTARD_ENTRY_MODS`.
+- The bundle's API list gets `FFRt`, `FFGen`, `FFMinor` and `FFForward`,
+  plus `Pages.Cheney`, `Pages.Forward` and `Pages.TopMinor`.  Without them:
+  - akhil's `minor_collect`, `scan_loop`, `scan_one` and
+    `forward_if_minor` become `*0`;
+  - `TopMinor.fsz`, the forwarding array's length, is folded to a static
+    from the spec's 2048-byte nursery.  As the public
+    `GC_Impl_Pages_TopMinor_fsz`, `krmlinit.c` resets it from the
+    runtime's nursery.
+- `-no-prefix GC.Spec.Heap` is dropped, if `FFTop` or `FFRt` call its
+  `hd_address`.
+- Check: every old block of `generational/snapshot` stays byte-identical
+  (KaRaMeL path line apart); only functions are added; the C compiles with
+  the runtime's flags.
+- `TM.young_tr`, which `FFGen` uses after D1, is already not
+  `inline_for_extraction` with its body bound by `let x`, as KaRaMeL
+  needed for pinc's `write3` (pinc §18.23).
+- **Risk:** `writeg` takes `gcs` by value.  `gcs` holds akhil's
+  `gen_heap_t` record (about a dozen words) plus three more.  On the
+  `caml_modify` path that is a struct copy per write, as `write3`'s 160
+  bytes were (pinc §18.27: about 40 cycles per write).  If the barrier
+  breaks the 5% rule, `writeg` needs a by-reference form like pinc's
+  `write3r`.  That is a change to FFGen's code (not its statement), so it
+  needs the user's approval.
+
+**The bridge mode and switch.**  First-fit mode gets a driver switch,
+`VERGC_FF=gen` (the new route) against `akhil` (today's path, the
+default until the testsuite and the bench pass).  The name is open.  In
+`gen` mode, in `alloc_gen.c`:
+- *Start-up:* the arrays as today, the table from `calloc` (1024 entries),
+  then `init_rt` in place of the hand-written blue block.
+- *Major allocation:* `alloc_rt` with `Val_unit`.  0 takes the usual
+  failure path (a full collection, a retry, then `Out_of_memory`).
+- *`caml_modify` and `caml_initialize`* on a major field: `writeg` on the
+  field's block.
+  - First-fit has no page records, so the block comes from the field's
+    address by a header walk, or from the caller.  Today's
+    `modify_field` takes only the field address.  **To measure:** the cost
+    of finding the block; `caml_modify`'s callers do not pass it.
+  - When the table is full: `grow_rt` (doubling), and `writeg` is retried.
+- *Minor collection:* `minor_rt` on the young roots, which are
+  `caml_do_roots`' young values plus the young targets of the static
+  slots that `caml_ref_table` holds.  They are written back in order.
+- *Full collection (stw):* `minor_rt`, then `full_rt` on the major roots,
+  with no young root.
+- *Incremental:* the cycle starts as `minor_rt`, then `start_rt` inside
+  `nursery_begin`/`nursery_end` (native code resets `young_ptr` first).
+  - A slice is `sliceg` (its budget in words of marking work; a finish
+    passes `UINT64_MAX`) or `sweepg` (its budget as akhil's sweep takes it
+    today).
+  - A minor collection in any phase is `minor_rt`.
+  - Pacing, triggers and `ensure_room_for_promotion` (a free-list walk,
+    read only) stay as they are: policy (§18.5).
+- *Weak references, ephemerons and finalisers:* refused at creation, as
+  pgc-promo's 14bbb655 does (§18.5).  FFGen's model has none.  That commit
+  is not on this branch, so it is ported.
+- *Compare (test only, optional):* akhil's path and FFGen's on copies, in
+  the spirit of pgc-promo's `VERGC_MINOR=compare`.  It is worth building
+  only if a test fails in a way the checks do not explain.
+
+**The remembered set.**  In `gen` mode the verified table `c.tb` holds
+every remembered slot in the major heap: `writeg` remembers by `young_tr`
+(D1), and `side` ties the table to the model's `crem`.  `caml_ref_table`
+holds only slots outside both heaps (static data), as in pinc's pages mode,
+where the same audit applies (pinc §18.23):
+- `vergc_modify` and `vergc_initialize` return 0 for a major field;
+- `caml_alloc_table` and `caml_realloc_ref_table` grow only for static
+  slots;
+- the bridge reads `caml_ref_table` as extra young roots and empties it
+  after each collection.
+
+That audit is redone on this branch's runtime patch.
+
+**The runtime patch.**
+- `runtime_gen.patch`: the weak/finaliser refusal.  Nothing else is
+  expected, because the hooks `vergc_modify`, `vergc_initialize` and the
+  minor and major entry points exist already.
+- `krmlinit.c`: `fsz` from the nursery.
+- Base: this branch is PR #66's head, whose bridge has neither pgc-promo's
+  stw split of `full_gc` nor pinc's pages mode.  Route D's mode is
+  written fresh here, taking pinc's code as the template, without merging
+  either branch.  **Decision for the user:** this, or rebasing onto
+  `sheera/pages-promotion-runtime`.
+
+**What stays trusted** (§18.5, §18.13):
+- the program's obligations (items 1-2);
+- the Fill's words: raw stores of non-young values into a new block;
+- the C roots (item 3): the young roots equal the model's `yroots`, and
+  the major roots satisfy `mr_ok`;
+- termination (item 6);
+- the C bridge itself and the young fast path (the native nursery window,
+  §18.16);
+- the platform (`ArrayWord`, `ZeroAddr`, `to_minor_offset_stable_above_minor`);
+- start-up's zero heap (`init_rt`'s precondition).
+
+The two nursery conditions of `gc_state` no longer appear on the runtime's
+path.  Neither does pgc-promo's `fshape` trust (FFMinorGen, its B+), because
+`crepg` carries the model's invariant.
+
+**What it does not do.**  akhil's composed `major_slice`, `start_cycle`
+(except as `startg` calls it, at the empty nursery) and `modify_field` are
+no longer run in `gen` mode, rather than proved instances.  Options B2, C1
+and E1 of the scoping note can bring them back later.
+
+**Checkpoints.**
+- **D1 (this checkpoint, 2026-12-14):** the young-address fix in
+  `GC.Impl.FFGen`, and this plan.
+- **D2:** `GC.Impl.FFRt` and its witness (`FFRtExample`, spec and
+  impl).  Seeds 0, 1 and 2, no `--retry`, rlimit 40 or below, each proof
+  below 75% of its limit; added to `ROOT_MODULES`.
+- **D3:** extraction.  `Extract.fst`, the Makefile bundle, and the
+  snapshot, where only additions are allowed; the C compiles with the
+  runtime's flags.
+- **D4:** the bridge, stw `gen` mode.
+  - Start-up, allocation, the barrier with growth, minor and full
+    collection, the weak refusal, and the `caml_ref_table` audit.
+  - `make test` and `make test-native` with `VERGC_CHECK_NURSERY=1`.
+  - A quick measure of the barrier and the minor collection against akhil's
+    path.
+- **D5:** incremental `gen` mode: start, slices, minor collections in
+  every phase, and the room check.
+  - The tests, including tiny-slice runs (`VERGC_SLICE_WORDS`).
+- **D6 (only on request):** the OCaml testsuite in both modes, and the
+  bench against akhil's path under the 5% rule.  Fixes it calls for (such
+  as `write3r`'s by-reference form, or `gather_roots`' single pass from
+  pinc §18.28, since FFGen's `minor_run` still makes two passes,
+  `count_young` and `fill_roots`) need approval first.
+
+**D1 done (2026-12-14).**  In `GC.Impl.FFGen`, `allocg`'s Fill (`sc &&
+TM.young_tr w`) and `writeg`'s remember test (`scn && TM.young_tr w &&
+not (TM.young_tr old)`) now test the word as the runtime stores it, as
+`TopMark.write3` does.  No statement, specification or other module
+changed, and nothing new is trusted: `young_tr` has `young_u64`'s
+refinement, through `tmo_id`.  The pages Fills (`TopMinor.alloc2`,
+`TopMark.alloc3`) still test `young_u64`.  pinc's runtime does not rely on
+them, because its `alloc_rt` fills with `Val_unit`; they are left as they
+are.
+
+Checks:
+- **Full verify.**  `gmake -k -j6 verify` from an empty cache, under
+  `caffeinate -i`, with the fix in place: 654 files and 499 `Verified
+  module` lines, `FFGen`, `CodeEnd` and `CodeExample` among them.  The
+  only error is the known Darwin timeout in `GC.Gen.Run.NurseryFrame`
+  line 185.
+- **`FFGen` at seeds 0, 1 and 2**, one at a time, without `--retry`, with
+  `--z3refresh` and `--query_stats`: 239, 228 and 238 s, with no failed
+  query.  The largest share of the rlimit:
+
+  | Function | Seed 0 | Seed 1 | Seed 2 |
+  |---|---|---|---|
+  | `allocg` | 22.6/40 (57%) | 23.2/40 (58%) | 23.2/40 (58%) |
+  | `writeg` | 3.5/40 (9%) | 3.4/40 (9%) | 3.8/40 (10%) |
+
+  Next largest: `yallocg`, at 18% at most.  `allocg` was 22.3/40 before
+  the fix (pinc §18.22).
+- **Dependents** (`GC.Impl.CodeEnd` and `GC.Impl.CodeExample`), at seed
+  0, without `--retry`: 23 and 27 s, with no failed query, and none above
+  2% of its rlimit.
+- **The scoping witnesses**, read in place in `unify-notes/witness`
+  (nothing copied into the repo), checked against this cache:
+  - `NurseryFactsWitness` verified in 8.2 s;
+  - `NurseryShapeWitness` (`¬ minor_heap_shape` on both nurseries)
+    verified in 0.5 s, against the first witness's `.checked` file in a
+    throwaway copy of the cache.
