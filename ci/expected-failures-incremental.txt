@@ -13,5 +13,25 @@
 #         --expected ci/expected-failures.txt \
 #         --expected ci/expected-failures-incremental.txt --update-expected
 #
-# Why these fail: (none at present -- every failure of the incremental run is
-# also a failure stop-the-world)
+# Why these fail:
+#   - weak arrays are supported stop-the-world only: under
+#     VERGC_MAJOR=incremental, Weak.create (caml_ephemeron_create) is a fatal
+#     error by design (runtime_gen.patch, weak.c), as 4.14's incremental
+#     protocol for them (Weak.get darkening while marking) is not
+#     implemented.  Every test creating a weak array: basic/opt_variants,
+#     lib-bigarray/weak_bigarray, misc/weaklifetime, weaklifetime2, weaktest,
+#     regression/pr5233, tool-ocaml/t340-weak, t350-heapcheck.
+tests/basic/'opt_variants.ml' with 1 (native)
+tests/basic/'opt_variants.ml' with 2 (bytecode)
+tests/lib-bigarray/'weak_bigarray.ml' with 1 (native)
+tests/lib-bigarray/'weak_bigarray.ml' with 2 (bytecode)
+tests/misc/'weaklifetime.ml' with 1 (native)
+tests/misc/'weaklifetime.ml' with 2 (bytecode)
+tests/misc/'weaklifetime2.ml' with 1 (native)
+tests/misc/'weaklifetime2.ml' with 2 (bytecode)
+tests/misc/'weaktest.ml' with 1 (native)
+tests/misc/'weaktest.ml' with 2 (bytecode)
+tests/regression/pr5233/'pr5233.ml' with 1 (native)
+tests/regression/pr5233/'pr5233.ml' with 2 (bytecode)
+tests/tool-ocaml/'t340-weak.ml' with 1.1 (ocaml)
+tests/tool-ocaml/'t350-heapcheck.ml' with 1.1 (ocaml)
