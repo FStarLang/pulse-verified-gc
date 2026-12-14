@@ -528,6 +528,8 @@ let upd_word_nursery_core (r: real_state) (roots: seq U64.t) (r': real_state) (i
     end
 #pop-options
 
+let closure_tag_v () : Lemma (U64.v closure_tag == 247) = closure_tag_val ()
+
 #push-options "--ifuel 1 --z3rlimit 30"
 let upd_word_nursery_rep (r: real_state) (roots: seq U64.t) (r': real_state) (im: I.ideal_memory)
     (ids: block_id_map) (o: U64.t) (hd: I.obj_id) (k: nat)
@@ -555,7 +557,7 @@ let upd_word_nursery_rep (r: real_state) (roots: seq U64.t) (r': real_state) (im
       assert (block_tag r.memory (Nursery o) == minor_tag ms o);
       assert (ob.I.tag == closure_tag /\ k >= 2);
       closure_tag_val ();
-      assert (U64.v closure_tag == 247);
+      closure_tag_v ();
       nursery_infix ms o k hdr;
       upd_word_nursery_core r roots r' ids o hd k
     end
