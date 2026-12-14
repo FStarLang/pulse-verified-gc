@@ -59,7 +59,8 @@ let to_minor_offset_id (w: U64.t) : Lemma (GBase.to_minor_offset w == w) =
 let nursery_infix (ms: minor_state) (o: U64.t) (k: pos) (wd: U64.t) (w: U64.t)
   : Lemma (requires U64.v o >= 8 /\ U64.v o % 8 == 0 /\ U64.v o + 8 * k < GBase.minor_heap_size /\
                     U64.v w == U64.v o + 8 * k /\
-                    minor_read_field ms o (k - 1) == wd /\ getTag wd == infix_tag /\ U64.v (getWosize wd) == k)
+                    minor_read_field ms o (k - 1) == wd /\ getTag wd == infix_tag /\ U64.v (getWosize wd) == k /\
+                    Seq.mem o (minor_objects ms) /\ minor_tag ms o == 247 /\ k >= 2 /\ k < minor_wosize ms o)
           (ensures is_infix_in_minor ms w /\ infix_parent ms w == o)
   = getTag_spec wd;
     getWosize_spec wd;
@@ -69,7 +70,12 @@ let nursery_infix (ms: minor_state) (o: U64.t) (k: pos) (wd: U64.t) (w: U64.t)
     assert (U64.uint_to_t (U64.v w - 8) == U64.uint_to_t (U64.v o + (k - 1) * 8));
     assert (minor_read_word ms.data (U64.uint_to_t (U64.v w - 8)) == wd);
     assert (minor_tag ms w == 249);
-    assert (minor_wosize ms w == k)
+    assert (minor_wosize ms w == k);
+    assert (minor_infix_header ms w);
+    assert (U64.v (infix_parent ms w) == U64.v o);
+    U64.v_inj (infix_parent ms w) o;
+    assert (minor_infix_conds ms w);
+    is_infix_in_minor_intro ms w
 #pop-options
 
 #push-options "--z3rlimit 30 --fuel 0 --ifuel 1"
@@ -79,7 +85,9 @@ let infix_branch (ms: minor_state) (ids: block_id_map) (o: U64.t) (ob: I.ideal_o
                     (forall (i: nat). i < ob.I.size ==> content_rep ids (I.field_at ob i) (minor_read_field ms o i)) /\
                     (match I.field_at ob (k - 1) with
                      | I.FValue (I.Word wd) -> getTag wd == infix_tag /\ U64.v (getWosize wd) == k
-                     | _ -> False))
+                     | _ -> False) /\
+                    Seq.mem o (minor_objects ms) /\ minor_tag ms o == 247 /\ k >= 2 /\
+                    minor_wosize ms o == ob.I.size)
           (ensures resolve_minor ms w == o)
   = match I.field_at ob (k - 1) with
     | I.FValue (I.Word wd) ->
@@ -110,6 +118,8 @@ let nursery_resolve (m: real_memory) (h: cycle_history) (im: I.ideal_memory) (id
       assert (w == o)
     end else begin
       assert (block_size m (Nursery o) == ob.I.size);
+      assert (minor_tag ms o == U64.v ob.I.tag);
+      closure_tag_val ();
       infix_branch ms ids o ob k (ptr_value (Nursery o) k)
     end
 #pop-options

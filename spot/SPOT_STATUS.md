@@ -303,7 +303,7 @@ containing an infix header, and `GC.Gen.MinorHeap` exposed no other way to build
 a minor state.
 
 That was a limitation of the *spec-level* constructors, not of the collector.
-Nursery infix headers are supported: `minor_infix_wf` constrains them and
+Nursery infix headers are supported: `is_infix_in_minor` recognises them and
 `resolve_minor` interprets them. `minor_alloc_spec`'s `tag <> 249` only rules
 out allocating a block whose own header is `Infix_tag`, which mirrors OCaml
 exactly — `CLOSUREREC` (`runtime/interp.c:575`) makes one
@@ -368,6 +368,32 @@ out-of-memory event, and ruling that out for a nursery with live content is a
 separate and much larger obligation (`GC.SPOT.ConcreteForwarding` spends 600
 lines on it for the two-object nursery) that is orthogonal to the question this
 SPOT answers.
+
+## `GC.SPOT.NurseryIntFields` — integer fields that read as headers
+
+`GC.Gen.HeapInvariant.minor_heap_shape`, the nursery half of the minor
+collection's precondition, asks only that every *scanned field* the collection
+follows be followed safely (`GC.Gen.MinorHeap.minor_fields_follow`): if it
+passes the run-time guards it is an object, and if its header word reads
+`Infix_tag` it is an infix address. The whole-nursery conditions
+`minor_guards_complete` and `minor_infix_wf` ask the same of *every* address,
+and ordinary integer fields break them. The nursery is the block `(512, 124)`:
+
+```
+byte  0   header       wosize 2, tag 0
+byte  8   field 0      = 1025 (Val_int 512)   <- size 1, tag 1, as a header
+byte 16   field 1      =  249 (Val_int 124)   <- Infix_tag, as a header
+byte 24   bump
+```
+
+- `spot_int_nursery_guards_pass` — byte 16 passes every guard and is no object;
+- `spot_int_nursery_infix_test_passes` — byte 24 passes the run-time infix test
+  and is no infix address;
+- `spot_int_nursery_not_guards_complete`, `spot_int_nursery_not_infix_wf`,
+  `spot_int_nursery_not_shape_complete` — so both whole-nursery conditions
+  (and the pages instance's `minor_heap_shape_complete`) are false of it;
+- `spot_int_nursery_heap_shape` — `minor_heap_shape` holds: its fields are odd,
+  and the collection does not follow them.
 
 ## `GC.SPOT.NoScanMajor` — a no-scan object whose bytes spell a heap address
 
@@ -436,10 +462,7 @@ byte 24   bump
 (`8 <= v < minor_heap_size && v % 8 = 0`) — that predicate is the *whole* of the
 runtime test the Cheney scan applies to a body word, so before the fix the
 collector would have forwarded this word — and its upper 54 bits are zero, so it
-has wosize 0 and cannot pose as an object header. That keeps the two surviving
-mutator assumptions, `minor_guards_complete` and `minor_infix_wf`, true of the
-same heap: nothing here masquerades as an object start, and no address carries
-`Infix_tag`.
+has wosize 0 and cannot pose as an object header.
 
 - `spot_ns_minor_was_forbidden` — the nursery refutes the deleted clause
   (restated verbatim in the interface as `deleted_minor_no_scan_invariant`), so

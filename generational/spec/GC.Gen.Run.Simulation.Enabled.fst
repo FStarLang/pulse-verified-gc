@@ -256,6 +256,12 @@ let usable_storable r h im ids v w =
         | Nursery n ->
             nursery_ptr_word ms n k;
             let a = GBase.to_minor_offset w in
+            // The ideal value names a closure's infix: tag and offset.
+            assert (block_tag r.memory b == U64.v o.I.tag);
+            assert (block_tag r.memory (Nursery n) == minor_tag ms n);
+            assert (k > 0 ==> o.I.tag == closure_tag /\ k >= 2);
+            assert (U64.v closure_tag == 247);
+            assert (k > 0 ==> minor_tag ms n == 247 /\ k >= 2);
             nursery_ptr_resolves ms n k a hw;
             assert (storable_value r w)
       end

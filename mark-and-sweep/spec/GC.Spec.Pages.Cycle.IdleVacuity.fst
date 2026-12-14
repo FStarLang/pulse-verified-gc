@@ -186,7 +186,7 @@ let ends (g: heap)
 /// Its hypotheses: the nursery's shape, and its major pointers (none).
 let ipre_ok (g: heap)
   : Lemma (requires V.roomy)
-          (ensures GenInv.minor_heap_shape NW.nur /\ GenInv.minor_major_fields_not_free free_stw NW.nur (gF g))
+          (ensures GenInv.minor_heap_shape_complete NW.nur /\ GenInv.minor_major_fields_not_free free_stw NW.nur (gF g))
   = NW.nur_shape ();
     NW.nur_fields free_stw (gF g)
 
@@ -275,7 +275,7 @@ let run_idle_promotes (g: heap)
     ipre_ok g;
     NW.nur_facts ();
     PId.idle_contract ();
-    GenInv.minor_heap_shape_elim NW.nur;
+    GenInv.minor_heap_shape_complete_elim NW.nur;
     let cs0 : P.gstate pstate = { P.major = gF g; P.st = sF g; P.fwd = Promote.empty_forwarding;
                                  P.queue = Seq.empty } in
     roots_fwd g;

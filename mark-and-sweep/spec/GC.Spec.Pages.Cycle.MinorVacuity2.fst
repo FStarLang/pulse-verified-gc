@@ -105,7 +105,7 @@ let roots_ok (g: heap)
 let mpre_ok2 (g: heap)
   : Lemma (requires V.roomy)
           (ensures PM.pmark_ok N2.nur2 (D.gd g) (D.st g) MP.scan_none /\
-                   GenInv.minor_heap_shape N2.nur2 /\
+                   GenInv.minor_heap_shape_complete N2.nur2 /\
                    MCFH.roots_valid_for_minor_collection N2.nur2 (D.gd g) N2.roots2 /\
                    MP.outside_refs_reached (D.gd g) MP.scan_none (GMM.root_refs (D.gd g) N2.roots2) /\
                    GenInv.minor_major_fields_not_free

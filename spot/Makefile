@@ -105,6 +105,8 @@ SPOT_SRC = \
   GC.SPOT.ConcreteMajorGen.fst \
   GC.SPOT.MinorInfixHeap.fsti \
   GC.SPOT.MinorInfixHeap.fst \
+  GC.SPOT.NurseryIntFields.fsti \
+  GC.SPOT.NurseryIntFields.fst \
   GC.SPOT.ConcreteMajorInfix.fsti \
   GC.SPOT.ConcreteMajorInfix.fst \
   GC.SPOT.MinorInfixPre.fsti \

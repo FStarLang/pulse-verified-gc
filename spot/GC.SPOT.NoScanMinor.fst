@@ -205,8 +205,6 @@ let nursery_block_header_fields ()
 
 /// Every address other than the block itself has wosize 0: the words at bytes 8
 /// and 16 are `8`, whose upper 54 bits are zero, and everything else is zero.
-/// This is what keeps `minor_guards_complete` true of a nursery whose body is
-/// full of pointer-shaped garbage.
 #push-options "--z3rlimit 30 --fuel 0 --ifuel 1"
 let nursery_other_addr_wosize_zero (addr: U64.t)
   : Lemma (requires U64.v addr >= 8 /\ U64.v addr < minor_heap_size /\
@@ -392,59 +390,17 @@ let spot_ns_nursery_scan_window_empty ()
 /// ---------------------------------------------------------------------------
 
 #push-options "--z3rlimit 30 --fuel 1 --ifuel 1"
-private let nursery_guards_complete ()
-  : Lemma (ensures minor_guards_complete spot_ns_nursery)
-  =
-  nursery_state_facts ();
-  nursery_wf_and_objects ();
-  nursery_block_header_fields ();
-  Seq.mem_cons (Layout.a_minor <: U64.t) (Seq.empty #U64.t);
-  reveal_opaque (`%minor_guards_complete) (minor_guards_complete spot_ns_nursery);
-  let aux (addr: U64.t)
-    : Lemma (requires U64.v addr >= 8 /\
-                      U64.v addr < minor_heap_size /\
-                      U64.v addr % 8 == 0 /\
-                      minor_wosize spot_ns_nursery addr > 0 /\
-                      U64.v addr + minor_wosize spot_ns_nursery addr * 8 <= minor_heap_size /\
-                      minor_tag spot_ns_nursery addr <> 249)
-            (ensures Seq.mem addr (minor_objects spot_ns_nursery))
-    =
-    if U64.v addr = 8 then
-      assert (addr == (Layout.a_minor <: U64.t))
-    else
-      nursery_other_addr_wosize_zero addr
-  in
-  FStar.Classical.forall_intro (FStar.Classical.move_requires aux)
-#pop-options
-
-/// No nursery address carries `Infix_tag`, so `minor_infix_wf` holds vacuously.
-#push-options "--z3rlimit 30 --fuel 1 --ifuel 1"
-private let nursery_infix_wf ()
-  : Lemma (ensures minor_infix_wf spot_ns_nursery)
-  =
-  nursery_state_facts ();
-  nursery_wf_and_objects ();
-  nursery_block_header_fields ();
-  reveal_opaque (`%minor_infix_wf) (minor_infix_wf spot_ns_nursery);
-  let aux (addr: U64.t)
-    : Lemma (requires is_infix_in_minor spot_ns_nursery addr)
-            (ensures False)
-    =
-    if U64.v addr = 8 then
-      assert (minor_tag spot_ns_nursery addr == 251)
-    else
-      nursery_other_addr_wosize_zero addr
-  in
-  FStar.Classical.forall_intro (FStar.Classical.move_requires aux)
-#pop-options
-
 let spot_ns_minor_heap_shape ()
   =
   nursery_state_facts ();
   nursery_wf_and_objects ();
-  nursery_guards_complete ();
-  nursery_infix_wf ();
+  spot_ns_nursery_scan_window_empty ();
+  Seq.mem_cons (Layout.a_minor <: U64.t) (Seq.empty #U64.t);
+  // The block is the only object, and its scan window is empty: the
+  // collection reads none of its words, so it follows none.
+  minor_fields_follow_intro spot_ns_nursery (fun obj j -> ());
   GenInv.minor_heap_shape_intro spot_ns_nursery
+#pop-options
 
 /// The scan window is empty, so `minor_major_fields_no_blue` — which after the
 /// narrowing quantifies over `minor_scan_wosize` — is vacuous, *even though*

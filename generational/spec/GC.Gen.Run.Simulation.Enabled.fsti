@@ -58,9 +58,8 @@ let nursery_after_store (r: real_state) (o: U64.t) (i: nat) (v: U64.t) : minor_s
 /// the nursery pointer), not obligations on the program: nothing is asked of
 /// the stored word.  A hypothesis of
 /// `GC.Gen.Run.Simulation.program_step_enabled`: the nursery steps are on the
-/// trusted boundary.  (A major interior pointer may be
-/// stored into a scannable nursery object; Phase H.4 of
-/// `docs/minor-infix-support-plan.md` lifted that restriction.)
+/// trusted boundary.  (A major interior pointer may be stored into a
+/// scannable nursery object.)
 let nursery_trusted (r: real_state) (e: event) : prop =
   match e with
   | Alloc InNursery tag size init _ ->

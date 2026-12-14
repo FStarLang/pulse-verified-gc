@@ -238,7 +238,7 @@ let run_minor_promotes (g: heap)
     pre_ok g;
     NW.nur_facts ();
     PI.sw_contract (D.s1 g).pm;
-    GC.Gen.HeapInvariant.minor_heap_shape_elim NW.nur;
+    GC.Gen.HeapInvariant.minor_heap_shape_complete_elim NW.nur;
     let cs0 : P.gstate pstate = { P.major = D.g1 g; P.st = D.s1 g; P.fwd = Promote.empty_forwarding;
                                  P.queue = Seq.empty } in
     roots_fwd g;
@@ -309,7 +309,7 @@ let nur_empty (h: heap) (w: obj_addr) : Lemma (~(GMM.nursery_refs NW.nur h w))
 let mpre_ok (g: heap)
   : Lemma (requires V.roomy)
           (ensures PM.pmark_ok NW.nur (D.gd g) (D.st g) MP.scan_none /\
-                   GenInv.minor_heap_shape NW.nur /\
+                   GenInv.minor_heap_shape_complete NW.nur /\
                    MCFH.roots_valid_for_minor_collection NW.nur (D.gd g) NW.nroots /\
                    MP.outside_refs_reached (D.gd g) MP.scan_none (GMM.root_refs (D.gd g) NW.nroots) /\
                    GenInv.minor_major_fields_not_free
@@ -323,7 +323,7 @@ let mpre_ok (g: heap)
     MP.marking_inv_start (D.gd g) (GMM.nursery_refs NW.nur (D.gd g));
     NW.nur_shape ();
     NW.nur_facts ();
-    GenInv.minor_heap_shape_elim NW.nur;
+    GenInv.minor_heap_shape_complete_elim NW.nur;
     resolve_minor_non_infix NW.nur NW.nobj;
     NW.nroots_facts ();
     NW.nur_fields (MPC.outside_snapshot (MC.snapshot (D.h g) (D.rs g) SPC.nothing_new)) (D.gd g)
@@ -390,7 +390,7 @@ let run_mark_minor_promotes (g: heap)
     NW.nur_facts ();
     NW.nur_fields free_stw (D.gd g);
     PI.mark_contract ();
-    GenInv.minor_heap_shape_elim NW.nur;
+    GenInv.minor_heap_shape_complete_elim NW.nur;
     let cs0 : P.gstate pstate = { P.major = D.gd g; P.st = D.st g; P.fwd = Promote.empty_forwarding;
                                  P.queue = Seq.empty } in
     roots_fwd_mark g;

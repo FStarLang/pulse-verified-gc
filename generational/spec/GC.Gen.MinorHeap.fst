@@ -584,6 +584,13 @@ let minor_fields_follow_intro (ms: minor_state) h
       = FStar.Classical.move_requires (h obj) j in
     FStar.Classical.forall_intro_2 one
 
+let minor_roots_follow_elim (ms: minor_state) (roots: Seq.seq U64.t) (r: U64.t)
+  = reveal_opaque (`%minor_roots_follow) (minor_roots_follow ms roots)
+
+let minor_roots_follow_intro (ms: minor_state) (roots: Seq.seq U64.t) h
+  = reveal_opaque (`%minor_roots_follow) (minor_roots_follow ms roots);
+    FStar.Classical.forall_intro (FStar.Classical.move_requires h)
+
 let minor_follow_ok_outside (ms: minor_state) (addr: U64.t) = ()
 
 let minor_follow_ok_of_complete (ms: minor_state) (addr: U64.t)

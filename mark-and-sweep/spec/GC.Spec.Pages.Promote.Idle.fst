@@ -194,7 +194,7 @@ let icollect (minor: minor_state) (g: heap) (st: pstate) (roots: seq U64.t) : GT
 /// What it starts from: the `Idle` invariant, the nursery's shape, and its
 /// major pointers to blocks in use.
 let ipre (minor: minor_state) (g: heap) (st: pstate) : prop =
-  PA.inv I.Idle g st /\ GenInv.minor_heap_shape minor /\
+  PA.inv I.Idle g st /\ GenInv.minor_heap_shape_complete minor /\
   GenInv.minor_major_fields_not_free free_stw minor g
 
 /// The blocks a change made: in use after, not before.
@@ -217,7 +217,7 @@ let i_facts (minor: minor_state) (g: heap) (st: pstate) (roots: seq U64.t)
                     (forall (y: obj_addr). made g r.rmajor y ==> color_of_object y r.rmajor == White)))
   = let a = idle_tal in
     idle_contract ();
-    GenInv.minor_heap_shape_elim minor;
+    GenInv.minor_heap_shape_complete_elim minor;
     assert (cpre a minor g st);
     collect_inv a minor g st roots;
     let r = icollect minor g st roots in

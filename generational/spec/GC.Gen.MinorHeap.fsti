@@ -404,8 +404,17 @@ val minor_fields_follow_intro (ms: minor_state)
   : Lemma (minor_fields_follow ms)
 
 /// Every root is followed safely.
+[@@"opaque_to_smt"]
 let minor_roots_follow (ms: minor_state) (roots: Seq.seq U64.t) : prop =
   forall (r: U64.t). Seq.mem r roots ==> minor_follow_ok ms r
+
+val minor_roots_follow_elim (ms: minor_state) (roots: Seq.seq U64.t) (r: U64.t)
+  : Lemma (requires minor_roots_follow ms roots /\ Seq.mem r roots)
+          (ensures minor_follow_ok ms r)
+
+val minor_roots_follow_intro (ms: minor_state) (roots: Seq.seq U64.t)
+  (h: (r: U64.t) -> Lemma (requires Seq.mem r roots) (ensures minor_follow_ok ms r))
+  : Lemma (minor_roots_follow ms roots)
 
 /// A word outside the nursery's aligned range is followed safely: every guard
 /// asks for an aligned nursery address.

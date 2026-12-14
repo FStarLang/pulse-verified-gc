@@ -154,12 +154,10 @@ let remembered_targets_in_roots_intro_by_slots major roots slots n
 #pop-options
 
 let roots_valid_follow minor major roots =
-  let one (r: U64.t) : Lemma (Seq.mem r roots ==> minor_follow_ok minor r)
-    = if Seq.mem r roots then begin
-        if is_minor_pointer r then minor_resolve_follow minor r
-        else minor_follow_ok_outside minor r
-      end in
-  FStar.Classical.forall_intro one
+  let one (r: U64.t) : Lemma (requires Seq.mem r roots) (ensures minor_follow_ok minor r)
+    = if is_minor_pointer r then minor_resolve_follow minor r
+      else minor_follow_ok_outside minor r in
+  minor_roots_follow_intro minor roots one
 
 let roots_valid_with_stw minor major roots = ()
 

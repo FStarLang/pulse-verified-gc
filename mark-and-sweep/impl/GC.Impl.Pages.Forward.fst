@@ -319,6 +319,7 @@ fn forward_if_minor (minor: minor_heap_t) (major: heap_t) (t: pstate_t) (marking
     } else {
       let tag = read_minor_tag minor addr;
       if (U64.eq tag 249UL) {
+        minor_infix_ok_of_wf (mst 'md 'mb) addr;
         fwd_infix minor major t marking fwd_arr queue back oom_ref addr #a #ph #g0 #cs
       } else {
         let wz = read_minor_wosize minor addr;

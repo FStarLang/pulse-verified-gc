@@ -581,6 +581,7 @@ fn forward_roots
     let oom_before = !oom_ref;
     // The root is followed safely.
     assert (pure (Seq.mem r 'rs));
+    minor_roots_follow_elim ({data='md; bump='mb} <: minor_state) 'rs r;
     // Forward this root — postcondition gives cs_post = cheney_forward_one minor_st cs_cur r
     forward_if_minor minor major fp_ref phase fwd_arr queue back oom_ref r #cs_cur;
     let oom_after = !oom_ref;
