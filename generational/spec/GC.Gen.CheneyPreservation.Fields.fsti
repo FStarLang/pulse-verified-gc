@@ -31,7 +31,6 @@ val cheney_promote_fwd_target_fields_match (ph: gc_phase)
               AllocLemmas.fl_chain_terminates major fp heap_words /\
               chain_objects_blue major fp /\
               minor_wf minor /\
-              minor_infix_wf minor /\
               (let prom = cheney_promote ph minor major fp roots in
                prom.fwd_map x <> 0UL /\
                Seq.mem x (minor_objects minor) /\
@@ -58,7 +57,6 @@ val cheney_promote_fwd_target_no_scan_iff_minor_tag (ph: gc_phase)
               AllocLemmas.fl_chain_terminates major fp heap_words /\
               chain_objects_blue major fp /\
               minor_wf minor /\
-              minor_infix_wf minor /\
               (let prom = cheney_promote ph minor major fp roots in
                prom.fwd_map x <> 0UL /\
                Seq.mem x (minor_objects minor) /\
@@ -91,7 +89,6 @@ val cheney_promote_fwd_target_not_free (ph: gc_phase)
               AllocLemmas.fl_chain_terminates major fp heap_words /\
               chain_objects_blue major fp /\
               minor_wf minor /\
-              minor_infix_wf minor /\
               free_def_ok free /\ allocations_not_free ph free /\
               (let prom = cheney_promote ph minor major fp roots in
                prom.fwd_map x <> 0UL /\
@@ -113,7 +110,6 @@ val cheney_promote_fwd_target_tag (ph: gc_phase)
               AllocLemmas.fl_chain_terminates major fp heap_words /\
               chain_objects_blue major fp /\
               minor_wf minor /\
-              minor_infix_wf minor /\
               (let prom = cheney_promote ph minor major fp roots in
                prom.fwd_map x <> 0UL /\
                Seq.mem x (minor_objects minor)))

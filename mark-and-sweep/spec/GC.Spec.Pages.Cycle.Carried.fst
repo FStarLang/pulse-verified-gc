@@ -301,7 +301,7 @@ noeq type cmarking (g0: heap) (rs: seq U64.t) : heap -> pstate -> MP.scan_pos ->
       #g: heap -> #st: pstate -> #sp: MP.scan_pos -> #since: (obj_addr -> prop) ->
       cmarking g0 rs g st sp since ->
       minor: minor_state -> roots: seq U64.t ->
-      squash (MP.marking_inv g (GMM.nursery_refs minor g) sp /\ GenInv.minor_heap_shape minor /\
+      squash (MP.marking_inv g (GMM.nursery_refs minor g) sp /\ GenInv.minor_heap_shape_complete minor /\
               MCFH.roots_valid_for_minor_collection minor g roots /\
               MP.outside_refs_reached g sp (GMM.root_refs g roots) /\
               GenInv.minor_major_fields_not_free (MPC.outside_snapshot (MC.snapshot g0 rs since)) minor g) ->
@@ -351,7 +351,7 @@ noeq type csweep (g0: heap) : heap -> pstate -> I.phase -> (obj_addr -> prop) ->
       #g: heap -> #st: pstate -> #since: (obj_addr -> prop) ->
       csweep g0 g st I.Sweeping since ->
       minor: minor_state -> roots: seq U64.t ->
-      squash (GenInv.minor_heap_shape minor /\ GenInv.minor_major_fields_not_free (MS.free_sw st.pm) minor g) ->
+      squash (GenInv.minor_heap_shape_complete minor /\ GenInv.minor_major_fields_not_free (MS.free_sw st.pm) minor g) ->
       csweep g0 (PSw.scollect minor g st roots).Promote.rmajor (PSw.scollect minor g st roots).Promote.rst
              I.Sweeping (PSw.with_made st.pm since g (PSw.scollect minor g st roots).Promote.rmajor)
   // Every page swept: the cycle is idle again.
@@ -366,7 +366,7 @@ noeq type csweep (g0: heap) : heap -> pstate -> I.phase -> (obj_addr -> prop) ->
       #g: heap -> #st: pstate -> #since: (obj_addr -> prop) ->
       csweep g0 g st I.Idle since ->
       minor: minor_state -> roots: seq U64.t ->
-      squash (GenInv.minor_heap_shape minor /\ GenInv.minor_major_fields_not_free free_stw minor g) ->
+      squash (GenInv.minor_heap_shape_complete minor /\ GenInv.minor_major_fields_not_free free_stw minor g) ->
       csweep g0 (PId.icollect minor g st roots).Promote.rmajor (PId.icollect minor g st roots).Promote.rst
              I.Idle (PId.with_made since g (PId.icollect minor g st roots).Promote.rmajor)
 

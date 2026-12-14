@@ -352,7 +352,7 @@ let fwd_one_preserves_bfs_inv
   if cs.cs_fwd addr <> 0UL then
     CheneySpec.cheney_forward_one_noop minor cs addr
   else if is_infix_in_minor minor addr then begin
-    reveal_opaque (`%minor_infix_wf) (minor_infix_wf minor);
+    is_infix_in_minor_conds minor;
     assert (U64.v addr >= U64.v (infix_parent minor addr));
     let parent = infix_parent minor addr in
     // parent < addr since wosize > 0 implies delta > 0

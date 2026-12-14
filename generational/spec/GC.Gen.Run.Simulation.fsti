@@ -251,9 +251,9 @@ let room_for (r: real_state) (e: event) : prop =
 /// **Trusted, for the nursery steps** (`GC.Gen.Run.Simulation.Enabled.nursery_trusted`):
 /// nursery allocation and nursery stores are modelled steps on the trusted
 /// boundary, so what they leave is assumed rather than derived: the
-/// nursery's frame and shape (`GenInv.minor_heap_shape`: a stored word does
-/// not read as a nursery header -- the mutator obligation of
-/// `GC.Gen.MinorHeap`).  A value stored into a scannable nursery object may
+/// nursery's frame (it stays well formed, and keeps its objects, their
+/// headers and the fields not written).  Nothing is asked of the stored word
+/// beyond `nursery_storable`.  A value stored into a scannable nursery object may
 /// be a major interior (infix) pointer, as in real OCaml (a pointer to one of
 /// several mutually recursive closures): `Step.nursery_storable` is
 /// `storable_value`.  It says nothing about the other steps.

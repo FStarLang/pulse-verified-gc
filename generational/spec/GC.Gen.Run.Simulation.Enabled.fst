@@ -131,7 +131,8 @@ let arith_k (o a k: nat)
 let nursery_ptr_resolves (ms: minor_state) (o: U64.t) (k: nat) (a: U64.t) (hw: U64.t)
   : Lemma (requires minor_wf ms /\ Seq.mem o (minor_objects ms) /\ k < minor_wosize ms o /\
                     U64.v a == U64.v o + 8 * k /\
-                    (k > 0 ==> minor_read_field ms o (k - 1) == hw /\
+                    (k > 0 ==> minor_tag ms o == 247 /\ k >= 2 /\
+                               minor_read_field ms o (k - 1) == hw /\
                                getTag hw == infix_tag /\ U64.v (getWosize hw) == k))
           (ensures Seq.mem (resolve_minor ms a) (minor_objects ms))
   = minor_objects_valid ms o;
@@ -154,13 +155,16 @@ let nursery_ptr_resolves (ms: minor_state) (o: U64.t) (k: nat) (a: U64.t) (hw: U
       assert (minor_tag ms a == 249);
       assert (minor_wosize ms a == U64.v (U64.shift_right hw 10ul));
       assert (minor_wosize ms a == k);
-      assert (is_infix_in_minor ms a);
+      assert (minor_infix_header ms a);
       FStar.Math.Lemmas.swap_mul (minor_wosize ms a) 8;
       assert (minor_wosize ms a * 8 == 8 * k);
       assert (minor_wosize ms a * 8 <= U64.v a);
       assert (infix_parent ms a == U64.uint_to_t (U64.v a - minor_wosize ms a * 8));
       assert (U64.v (infix_parent ms a) == U64.v o);
-      assert (infix_parent ms a == o)
+      assert (infix_parent ms a == o);
+      // The header is a closure's infix header: `a` is an infix address.
+      assert (minor_infix_conds ms a);
+      is_infix_in_minor_intro ms a
     end
 #pop-options
 
@@ -216,6 +220,8 @@ let kept_target_ok (r: real_state) (h: cycle_history) (x: obj_addr)
   = is_white_iff x r.memory.major;
     is_black_iff x r.memory.major
 
+let closure_tag_v () : Lemma (U64.v closure_tag == 247) = closure_tag_val ()
+
 #push-options "--z3rlimit 60"
 let usable_storable r h im ids v w =
   let g = r.memory.major in
@@ -252,6 +258,12 @@ let usable_storable r h im ids v w =
         | Nursery n ->
             nursery_ptr_word ms n k;
             let a = GBase.to_minor_offset w in
+            // The ideal value names a closure's infix: tag and offset.
+            assert (block_tag r.memory b == U64.v o.I.tag);
+            assert (block_tag r.memory (Nursery n) == minor_tag ms n);
+            assert (k > 0 ==> o.I.tag == closure_tag /\ k >= 2);
+            closure_tag_v ();
+            assert (k > 0 ==> minor_tag ms n == 247 /\ k >= 2);
             nursery_ptr_resolves ms n k a hw;
             assert (storable_value r w)
       end

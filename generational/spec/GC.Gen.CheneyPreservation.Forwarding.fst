@@ -433,7 +433,7 @@ let cheney_forward_normal_preserves_fwd_classified
 /// context discharges it reliably.
 #push-options "--fuel 0 --ifuel 0 --z3rlimit 20"
 private let infix_delta_is_wosize (ms: minor_state) (a: U64.t)
-  : Lemma (requires is_infix_in_minor ms a /\ minor_infix_wf ms)
+  : Lemma (requires is_infix_in_minor ms a)
           (ensures U64.v a - U64.v (infix_parent ms a) == minor_wosize ms a * 8)
   = infix_parent_value ms a
 #pop-options
@@ -445,7 +445,6 @@ let cfn_success_pre (minor: minor_state) (cs: cheney_state) (addr: U64.t) : prop
   AllocLemmas.fl_valid cs.cs_major cs.cs_fp heap_words /\
   AllocLemmas.fl_chain_terminates cs.cs_major cs.cs_fp heap_words /\
   chain_objects_blue cs.cs_major cs.cs_fp /\
-  minor_infix_wf minor /\
   Seq.mem addr (minor_objects minor) /\
   cs.cs_fwd addr == 0UL /\
   minor_wosize minor addr > 0 /\
@@ -495,7 +494,7 @@ let cheney_forward_normal_infix_ready_one
     assert (sv % U64.v mword == 0);
     assert (sv >= U64.v mword);
     let j = (d - 8) / 8 in
-    reveal_opaque (`%minor_infix_wf) (minor_infix_wf minor);
+    is_infix_in_minor_conds minor;
     assert (wz_infix > 0);
     pos_words_ge8 wz_infix d;
     infix_index_nonneg d;
@@ -742,7 +741,7 @@ let cheney_forward_one_preserves_infix_fwd_ready
     assert (infix_fwd_ready minor (cheney_forward_one minor cs addr))
   end
   else if is_infix_in_minor minor addr then begin
-    reveal_opaque (`%minor_infix_wf) (minor_infix_wf minor);
+    is_infix_in_minor_conds minor;
     cheney_forward_one_infix minor cs addr;
     let parent = infix_parent minor addr in
     cheney_forward_normal_preserves_infix_fwd_ready minor cs parent;
@@ -811,7 +810,7 @@ let cheney_forward_one_preserves_fwd_classified
   if cs.cs_fwd addr <> 0UL then
     cheney_forward_one_noop minor cs addr
   else if is_infix_in_minor minor addr then begin
-    reveal_opaque (`%minor_infix_wf) (minor_infix_wf minor);
+    is_infix_in_minor_conds minor;
     cheney_forward_one_infix minor cs addr;
     let parent = infix_parent minor addr in
     cheney_forward_normal_preserves_fwd_classified minor cs parent;
@@ -882,7 +881,6 @@ let classified_inv (minor: minor_state) (cs: cheney_state) : prop =
   fwd_classified cs /\
   infix_fwd_ready minor cs /\
   chain_objects_blue cs.cs_major cs.cs_fp /\
-  minor_infix_wf minor /\
   minor_wf minor
 
 #push-options "--z3rlimit 20 --fuel 0 --ifuel 0"
@@ -897,7 +895,6 @@ private let classified_run (ph: gc_phase) (minor: minor_state) (major: heap) (fp
                     AllocLemmas.fl_valid major fp heap_words /\
                     AllocLemmas.fl_chain_terminates major fp heap_words /\
                     chain_objects_blue major fp /\
-                    minor_infix_wf minor /\
                     minor_wf minor)
           (ensures (let cs = cheney_run ph minor major fp roots in
                     let prom = cheney_promote ph minor major fp roots in
@@ -995,7 +992,6 @@ let cheney_forward_one_preserves_fwd_noninfix_targets_valid
                     AllocLemmas.fl_valid cs.cs_major cs.cs_fp heap_words /\
                     AllocLemmas.fl_chain_terminates cs.cs_major cs.cs_fp heap_words /\
                     chain_objects_blue cs.cs_major cs.cs_fp /\
-                    minor_infix_wf minor /\
                     minor_wf minor)
           (ensures fwd_noninfix_targets_valid_state minor
             (cheney_forward_one minor cs addr))
@@ -1004,7 +1000,7 @@ let cheney_forward_one_preserves_fwd_noninfix_targets_valid
     cheney_forward_one_noop minor cs addr;
     assert (cheney_forward_one minor cs addr == cs)
   end else if is_infix_in_minor minor addr then begin
-    reveal_opaque (`%minor_infix_wf) (minor_infix_wf minor);
+    is_infix_in_minor_conds minor;
     cheney_forward_one_infix minor cs addr;
     let parent = infix_parent minor addr in
     cheney_forward_normal_preserves_fwd_noninfix_targets_valid minor cs parent;
@@ -1140,12 +1136,12 @@ private let cheney_forward_normal_preserves_fwd_infix_delta
 private let cheney_forward_one_preserves_fwd_infix_delta
   (minor: minor_state) (cs: cheney_state) (addr: U64.t)
   : Lemma (requires fwd_infix_delta_state minor cs /\
-                    minor_infix_wf minor /\ minor_wf minor)
+                    minor_wf minor)
           (ensures fwd_infix_delta_state minor (cheney_forward_one minor cs addr))
   =
   if cs.cs_fwd addr <> 0UL then cheney_forward_one_noop minor cs addr
   else if is_infix_in_minor minor addr then begin
-    reveal_opaque (`%minor_infix_wf) (minor_infix_wf minor);
+    is_infix_in_minor_conds minor;
     cheney_forward_one_infix minor cs addr;
     let parent = infix_parent minor addr in
     cheney_forward_normal_preserves_fwd_infix_delta minor cs parent;
@@ -1186,7 +1182,7 @@ private let cheney_forward_one_preserves_fwd_infix_delta
 #pop-options
 
 private let infix_delta_inv (minor: minor_state) (cs: cheney_state) : prop =
-  fwd_infix_delta_state minor cs /\ minor_infix_wf minor /\ minor_wf minor
+  fwd_infix_delta_state minor cs /\ minor_wf minor
 
 #push-options "--z3rlimit 20 --fuel 0 --ifuel 0"
 private let infix_delta_one (minor: minor_state) : one_keeps_plain minor (infix_delta_inv minor) =
@@ -1202,7 +1198,6 @@ let cheney_promote_fwd_infix_delta (ph: gc_phase)
 private let noninfix_inv (minor: minor_state) (cs: cheney_state) : prop =
   fwd_noninfix_targets_valid_state minor cs /\
   chain_objects_blue cs.cs_major cs.cs_fp /\
-  minor_infix_wf minor /\
   minor_wf minor
 
 #push-options "--z3rlimit 20 --fuel 0 --ifuel 0"
@@ -1270,7 +1265,7 @@ let cheney_promote_fwd_infix_targets_wf (ph: gc_phase)
     assert (U64.uint_to_t sum_v == t);
     assert (is_infix t g);
     // `infix_addr_conds` reads the offset off the *copied* infix header, which
-    // still encodes the minor-side wosize; combined with `minor_infix_wf`'s
+    // still encodes the minor-side wosize; combined with `is_infix_in_minor`'s
     // `d == wosize * 8` this pins the parent to `fwd_parent`.
     infix_delta_is_wosize minor x;
     assert (d == minor_wosize minor x * 8);

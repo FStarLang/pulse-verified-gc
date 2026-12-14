@@ -5,9 +5,10 @@
 /// A write into the major heap (the barrier into a scannable block, a raw
 /// store into a no-scan one) or into the nursery keeps `run_invariant`
 /// (`GC.Gen.Run.Invariant.Defs`), and so does a nursery allocation.  For the
-/// nursery, the frames (`nursery_store_frame`, `nursery_alloc_frame`, with the
-/// trusted nursery shape) are what `nursery_write_step` / `nursery_alloc_step`
-/// state.  A value stored into the nursery may be an interior pointer into a
+/// nursery, the frames (`nursery_store_frame`, `nursery_alloc_frame`) are
+/// what `nursery_write_step` / `nursery_alloc_step` state; the nursery's shape
+/// afterwards (`GenInv.minor_heap_shape`) follows from its pointers naming
+/// objects (`nursery_fields_valid`, `fields_valid_shape`).  A value stored into the nursery may be an interior pointer into a
 /// major closure: the cross-generation condition is stated on what it names.
 
 module GC.Gen.Run.Invariant.Write
@@ -366,35 +367,56 @@ let rt_transfer (h: cycle_history) (m: real_memory) (g': heap) (rt rt': seq U64.
 /// Nursery resolution across a nursery change
 /// ---------------------------------------------------------------------------
 
-/// A change of the nursery that keeps every old object (and the fields of
-/// every old closure, which hold the infix headers) keeps every resolution
-/// to an old object an object.
+/// A change of the nursery that keeps every old object and its header (and
+/// the fields of every old closure, which hold the infix headers) keeps every
+/// resolution to an old object an object.
 #push-options "--z3rlimit 40"
 let resolve_kept (ms ms': minor_state) (t: U64.t)
-  : Lemma (requires GenInv.minor_heap_shape ms /\ GenInv.minor_heap_shape ms' /\
-                    (forall (y: U64.t). Seq.mem y (minor_objects ms) ==> Seq.mem y (minor_objects ms')) /\
+  : Lemma (requires minor_wf ms /\
+                    (forall (y: U64.t). Seq.mem y (minor_objects ms) ==>
+                       Seq.mem y (minor_objects ms') /\
+                       minor_wosize ms' y == minor_wosize ms y /\ minor_tag ms' y == minor_tag ms y) /\
                     (forall (y: U64.t) (j: nat). Seq.mem y (minor_objects ms) /\ minor_tag ms y == 247 /\
                        j < minor_wosize ms y ==> minor_read_field ms' y j == minor_read_field ms y j) /\
                     Seq.mem (resolve_minor ms t) (minor_objects ms))
           (ensures Seq.mem (resolve_minor ms' t) (minor_objects ms'))
-  = GenInv.minor_heap_shape_elim ms;
-    GenInv.minor_heap_shape_elim ms';
-    if is_infix_in_minor ms' t then resolve_minor_in_objects ms' t
+  = if is_infix_in_minor ms t then begin
+      infix_parent_in_minor_objects ms t;
+      infix_parent_value ms t;
+      is_infix_in_minor_conds ms;
+      let p = infix_parent ms t in
+      let wz = minor_wosize ms t in
+      let j : nat = wz - 1 in
+      assert (U64.v p + j * 8 == U64.v t - 8);
+      assert (minor_read_field ms' p j == minor_read_field ms p j);
+      assert (minor_tag ms' t == minor_tag ms t);
+      assert (minor_wosize ms' t == minor_wosize ms t);
+      assert (infix_parent ms' t == p);
+      is_infix_in_minor_intro ms' t
+    end
     else begin
-      resolve_minor_non_infix ms' t;
-      if is_infix_in_minor ms t then begin
-        infix_parent_in_minor_objects ms t;
-        infix_parent_value ms t;
-        let p = infix_parent ms t in
-        let wz = minor_wosize ms t in
-        let j : nat = wz - 1 in
-        assert (U64.v p + j * 8 == U64.v t - 8);
-        assert (minor_read_field ms' p j == minor_read_field ms p j);
-        assert (minor_tag ms' t == minor_tag ms t)
-      end
-      else resolve_minor_non_infix ms t
+      resolve_minor_non_infix ms t;
+      minor_objects_not_infix ms t;
+      assert (minor_tag ms' t == minor_tag ms t);
+      resolve_minor_non_infix ms' t
     end
 #pop-options
+
+/// The nursery's pointers naming objects is what the collection needs of its
+/// fields: a young field resolves to an object, any other word is outside the
+/// nursery.
+let fields_valid_shape (ms: minor_state)
+  : Lemma (requires minor_wf ms /\ D.nursery_fields_valid ms)
+          (ensures GenInv.minor_heap_shape ms)
+  = let one (obj: U64.t) (j: nat)
+      : Lemma (requires Seq.mem obj (minor_objects ms) /\ j < minor_scan_wosize ms obj)
+              (ensures minor_follow_ok ms (GBase.to_minor_offset (minor_read_field ms obj j)))
+      = let v = minor_read_field ms obj j in
+        if is_young v then minor_resolve_follow ms (GBase.to_minor_offset v)
+        else minor_follow_ok_outside ms (GBase.to_minor_offset v)
+    in
+    minor_fields_follow_intro ms one;
+    GenInv.minor_heap_shape_intro ms
 
 /// ---------------------------------------------------------------------------
 /// The barrier keeps every block
@@ -983,6 +1005,7 @@ let nursery_refs_store (ms ms': minor_state) (g: heap) (o: U64.t) (i: nat) (v: U
 let nursery_shape (ph: Ph.gc_phase) (ms ms': minor_state) (g: heap) (fp: U64.t) (sp: MP.scan_pos)
     (o: U64.t) (i: nat) (v: U64.t)
   : Lemma (requires GI.phase_shape ms g fp ph sp /\ nursery_store_frame ms ms' o i v /\
+                    GenInv.minor_heap_shape ms' /\
                     (minor_tag ms o < 251 ==>
                        SPI.storable (GI.phase_free ph) g v /\
                        (Ph.Marking? ph ==> MM.target_ok g (fun _ -> False) sp v)))
@@ -1035,7 +1058,8 @@ let store_fields_valid (ms ms': minor_state) (o: U64.t) (i: nat) (v: U64.t)
                     (minor_tag ms o < 251 /\ is_young v ==>
                        Seq.mem (resolve_minor ms (GBase.to_minor_offset v)) (minor_objects ms)))
           (ensures D.nursery_fields_valid ms')
-  = let one (y: U64.t) (j: nat)
+  = GenInv.minor_heap_shape_elim ms;
+    let one (y: U64.t) (j: nat)
       : Lemma (requires Seq.mem y (minor_objects ms') /\ j < minor_scan_wosize ms' y /\
                         is_young (minor_read_field ms' y j))
               (ensures Seq.mem (resolve_minor ms' (GBase.to_minor_offset (minor_read_field ms' y j)))
@@ -1069,9 +1093,10 @@ let nursery_keeps (r: real_state) (h: cycle_history) (o: U64.t) (i: nat) (v: U64
        in_use_outside_kept (kept h) g t
      end);
     inv_split r h;
+    store_fields_valid ms ms' o i v;
+    fields_valid_shape ms';
     nursery_shape ph ms ms' g r.free_list r.scan_pos o i v;
     nursery_mmf (MPC.outside_snapshot (kept h)) ms ms' g o i v;
-    store_fields_valid ms ms' o i v;
     inv_split r' h
 #pop-options
 
@@ -1079,8 +1104,8 @@ let nursery_keeps (r: real_state) (h: cycle_history) (o: U64.t) (i: nat) (v: U64
 /// Every write
 /// ---------------------------------------------------------------------------
 
-/// For a nursery write, the frame of the store (trusted shape, and the walk's
-/// facts about a body store that `GC.Gen.MinorHeap` does not export).
+/// For a nursery write, the frame of the store (the walk's facts about a body
+/// store that `GC.Gen.MinorHeap` does not export).
 let nursery_write_frame (r r': real_state) (b: block_addr) (i: nat) (v: U64.t) : prop =
   match b with
   | Nursery o -> nursery_store_frame r.memory.nursery r'.memory.nursery o i v
@@ -1170,6 +1195,7 @@ let alloc_mmf (free: free_def) (ms ms': minor_state) (g: heap) (a: U64.t) (tag: 
 let alloc_nursery_shape (ph: Ph.gc_phase) (ms ms': minor_state) (g: heap) (fp: U64.t) (sp: MP.scan_pos)
     (a: U64.t) (tag: nat) (init: seq U64.t)
   : Lemma (requires GI.phase_shape ms g fp ph sp /\ nursery_alloc_frame ms ms' a tag init /\
+                    GenInv.minor_heap_shape ms' /\
                     (forall (j: nat). tag < 251 /\ j < Seq.length init ==>
                        SPI.storable (GI.phase_free ph) g (Seq.index init j) /\
                        (Ph.Marking? ph ==> MM.target_ok g (fun _ -> False) sp (Seq.index init j))))
@@ -1221,7 +1247,8 @@ let alloc_fields_valid (ms ms': minor_state) (a: U64.t) (tag: nat) (init: seq U6
                     (forall (j: nat). tag < 251 /\ j < Seq.length init /\ is_young (Seq.index init j) ==>
                        Seq.mem (resolve_minor ms (GBase.to_minor_offset (Seq.index init j))) (minor_objects ms)))
           (ensures D.nursery_fields_valid ms')
-  = let one (y: U64.t) (j: nat)
+  = GenInv.minor_heap_shape_elim ms;
+    let one (y: U64.t) (j: nat)
       : Lemma (requires Seq.mem y (minor_objects ms') /\ j < minor_scan_wosize ms' y /\
                         is_young (minor_read_field ms' y j))
               (ensures Seq.mem (resolve_minor ms' (GBase.to_minor_offset (minor_read_field ms' y j)))
@@ -1294,10 +1321,6 @@ let nursery_alloc_keeps (r: real_state) (h: cycle_history) (tag: I.tag_t) (size:
     FStar.Classical.forall_intro ok;
     assert (r'.memory.major == g /\ r'.free_list == r.free_list /\ r'.phase == ph /\
             r'.scan_pos == r.scan_pos /\ r'.ref_table == r.ref_table);
-    alloc_nursery_shape ph ms ms' g r.free_list r.scan_pos a (U64.v tag) init;
-    alloc_mmf (MPC.outside_snapshot (kept h)) ms ms' g a (U64.v tag) init;
-    inv_split r h;
-    nursery_change r r' h;
     shape_facts ph ms g r.free_list r.scan_pos;
     let yg (j: nat)
       : Lemma (U64.v tag < 251 /\ j < Seq.length init /\ is_young (Seq.index init j) ==>
@@ -1306,6 +1329,11 @@ let nursery_alloc_keeps (r: real_state) (h: cycle_history) (tag: I.tag_t) (size:
     in
     FStar.Classical.forall_intro yg;
     alloc_fields_valid ms ms' a (U64.v tag) init;
+    fields_valid_shape ms';
+    alloc_nursery_shape ph ms ms' g r.free_list r.scan_pos a (U64.v tag) init;
+    alloc_mmf (MPC.outside_snapshot (kept h)) ms ms' g a (U64.v tag) init;
+    inv_split r h;
+    nursery_change r r' h;
     FStar.Seq.Properties.mem_index a (minor_objects ms');
     inv_split r' h;
     assert (PD.run_invariant r' h);

@@ -128,7 +128,7 @@ fn minor_collect_idle (minor: minor_heap_t) (major: heap_t) (t: pstate_t)
 {
   Sim.idle_at ();
   PId.idle_contract ();
-  GenInv.minor_heap_shape_elim (mst 'md 'mb);
+  GenInv.minor_heap_shape_complete_elim (mst 'md 'mb);
   contract_wf PId.idle_tal 'g 'st;
   minor_collect minor major t false roots nroots fwd_arr queue slots nslots #PId.idle_tal #I.Idle
 }
@@ -155,7 +155,7 @@ fn minor_collect_marking (minor: minor_heap_t) (major: heap_t) (t: pstate_t)
 {
   Sim.mark_at ();
   PM.mpre_facts (mst 'md 'mb) 'g 'st;
-  GenInv.minor_heap_shape_elim (mst 'md 'mb);
+  GenInv.minor_heap_shape_complete_elim (mst 'md 'mb);
   minor_collect minor major t true roots nroots fwd_arr queue slots nslots #PI.mark_tal #I.Marking
 }
 #pop-options
@@ -181,7 +181,7 @@ fn minor_collect_sweeping (minor: minor_heap_t) (major: heap_t) (t: pstate_t)
 {
   Sim.sw_at (reveal 'st).pm;
   PI.sw_contract (reveal 'st).pm;
-  GenInv.minor_heap_shape_elim (mst 'md 'mb);
+  GenInv.minor_heap_shape_complete_elim (mst 'md 'mb);
   contract_wf (PI.sw_tal (reveal 'st).pm) 'g 'st;
   minor_collect minor major t false roots nroots fwd_arr queue slots nslots
     #(PI.sw_tal (reveal 'st).pm) #I.Sweeping

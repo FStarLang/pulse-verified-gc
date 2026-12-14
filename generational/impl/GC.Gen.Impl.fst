@@ -321,6 +321,7 @@ fn minor_collect_with (gh: gen_heap_t)
   GenInv.collection_shape_with_elim 'ph free ({data = 'd; bump = 'b} <: minor_state) 's 'fp;
   GenInv.major_shape_with_elim 'ph free 's 'fp;
   GenInv.minor_heap_shape_elim ({data = 'd; bump = 'b} <: minor_state);
+  MCFH.roots_valid_follow ({data = 'd; bump = 'b} <: minor_state) 's 'rs;
 
   // Phase 1: Cheney BFS promotion (forward roots + scan), at the collector's
   // phase: every copy is allocated with the colour the phase gives it.

@@ -544,7 +544,7 @@ infix_val_addr = infix_hdr_addr + 8       (e.g., 24 + 8 = 32)
 parent_val_addr = infix_val_addr - wosize * 8  (e.g., 32 - 3*8 = 8)
 ```
 
-Key invariant (`minor_infix_wf`): the infix lies within the parent's body:
+An infix address (`is_infix_in_minor`) lies within its parent's body:
 ```
 addr - parent < minor_wosize(parent) * 8
 ```

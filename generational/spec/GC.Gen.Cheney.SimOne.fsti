@@ -82,7 +82,7 @@ val cheney_bfs_inv_infix_closed (minor: minor_state) (cs: CheneySpec.cheney_stat
 ///
 /// This is what makes the bounded guard in `cheney_forward_one`'s interior
 /// branch unreachable.  Interior forwarding lands at `fwd parent + delta`, and
-/// `minor_infix_wf` bounds `delta` by `minor_wosize minor parent * 8`, so the
+/// `is_infix_in_minor` bounds `delta` by `minor_wosize minor parent * 8`, so the
 /// target stays below `heap_size`.  Stating it as an invariant rather than
 /// re-deriving it is forced by the *already forwarded* branch, where the entry
 /// comes from an earlier traversal step rather than a fresh allocation.
@@ -96,7 +96,7 @@ val cheney_bfs_inv_has_room (minor: minor_state) (cs: CheneySpec.cheney_state)
 /// Forward_one preserves the BFS invariant
 val fwd_one_preserves_bfs_inv
   (minor: minor_state) (cs: CheneySpec.cheney_state) (addr: U64.t)
-  : Lemma (requires cheney_bfs_inv minor cs /\ minor_infix_wf minor /\ minor_wf minor /\
+  : Lemma (requires cheney_bfs_inv minor cs /\ minor_wf minor /\
                     blocks_fit cs.CheneySpec.cs_major /\
                     AllocLemmas.fl_valid cs.CheneySpec.cs_major cs.CheneySpec.cs_fp heap_words /\
                     AllocLemmas.fl_chain_terminates cs.CheneySpec.cs_major

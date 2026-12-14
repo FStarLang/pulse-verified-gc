@@ -153,6 +153,12 @@ let remembered_targets_in_roots_intro_by_slots major roots slots n
   remembered_slot_targets_from_all_in_roots major roots slots n 0
 #pop-options
 
+let roots_valid_follow minor major roots =
+  let one (r: U64.t) : Lemma (requires Seq.mem r roots) (ensures minor_follow_ok minor r)
+    = if is_minor_pointer r then minor_resolve_follow minor r
+      else minor_follow_ok_outside minor r in
+  minor_roots_follow_intro minor roots one
+
 let roots_valid_with_stw minor major roots = ()
 
 let roots_valid_with_implies_not_free free minor major roots = ()

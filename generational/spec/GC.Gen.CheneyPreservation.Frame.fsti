@@ -68,8 +68,7 @@ val cheney_promote_frame_old_fields (ph: gc_phase)
                     Seq.mem obj (objects zero_addr major) /\
                     is_blue obj major = false /\
                     j < U64.v (wosize_of_object obj major) /\
-                    U64.v obj + j * 8 + 8 <= heap_size /\
-                    minor_infix_wf minor)
+                    U64.v obj + j * 8 + 8 <= heap_size)
           (ensures (let res = cheney_promote ph minor major fp roots in
                     read_word res.major_final (U64.uint_to_t (U64.v obj + j * 8))
                     == read_word major (U64.uint_to_t (U64.v obj + j * 8))))
@@ -82,8 +81,7 @@ val cheney_promote_frame_old_header (ph: gc_phase)
                     AllocLemmas.fl_chain_terminates major fp heap_words /\
                     chain_objects_blue major fp /\
                     Seq.mem obj (objects zero_addr major) /\
-                    is_blue obj major = false /\
-                    minor_infix_wf minor)
+                    is_blue obj major = false)
           (ensures (let res = cheney_promote ph minor major fp roots in
                     read_word res.major_final (hd_address obj)
                     == read_word major (hd_address obj)))
@@ -103,7 +101,6 @@ val cheney_promote_frame_target_header (ph: gc_phase)
               AllocLemmas.fl_valid major fp heap_words /\
               AllocLemmas.fl_chain_terminates major fp heap_words /\
               chain_objects_blue major fp /\
-              minor_infix_wf minor /\
               GC.Spec.Object.infix_addr_wf major (objects zero_addr major) h /\
               Seq.mem (GC.Spec.Object.resolve_object h major) (objects zero_addr major) /\
               is_blue (GC.Spec.Object.resolve_object h major) major = false)

@@ -466,7 +466,7 @@ let nursery_infix (ms: minor_state) (o: U64.t) (k: pos) (hdr: U64.t)
   : Lemma (requires minor_wf ms /\ Seq.mem o (minor_objects ms) /\ k < minor_wosize ms o /\
                     U64.v o + 8 * k < GBase.minor_heap_size /\
                     minor_read_field ms o (k - 1) == hdr /\ getTag hdr == infix_tag /\
-                    U64.v (getWosize hdr) == k)
+                    U64.v (getWosize hdr) == k /\ minor_tag ms o == 247 /\ k >= 2)
           (ensures (let w = U64.uint_to_t (U64.v o + 8 * k) in
                     is_infix_in_minor ms w /\ infix_parent ms w == o))
   = nursery_word ms o k;
@@ -477,9 +477,11 @@ let nursery_infix (ms: minor_state) (o: U64.t) (k: pos) (hdr: U64.t)
     assert (minor_wosize ms w == k);
     FStar.Math.Lemmas.lemma_mod_plus (U64.v o) k 8;
     assert (U64.v w % 8 == 0);
-    assert (is_infix_in_minor ms w);
+    assert (minor_infix_header ms w);
     assert (U64.v (infix_parent ms w) == U64.v o);
-    U64.v_inj (infix_parent ms w) o
+    U64.v_inj (infix_parent ms w) o;
+    assert (minor_infix_conds ms w);
+    is_infix_in_minor_intro ms w
 #pop-options
 
 /// A pointer to a nursery object that was forwarded: its copy.
@@ -526,6 +528,8 @@ let upd_word_nursery_core (r: real_state) (roots: seq U64.t) (r': real_state) (i
     end
 #pop-options
 
+let closure_tag_v () : Lemma (U64.v closure_tag == 247) = closure_tag_val ()
+
 #push-options "--ifuel 1 --z3rlimit 30"
 let upd_word_nursery_rep (r: real_state) (roots: seq U64.t) (r': real_state) (im: I.ideal_memory)
     (ids: block_id_map) (o: U64.t) (hd: I.obj_id) (k: nat)
@@ -548,6 +552,12 @@ let upd_word_nursery_rep (r: real_state) (roots: seq U64.t) (r': real_state) (im
       assert (content_rep ids (I.field_at ob k1) (block_field r.memory (Nursery o) k1));
       let I.FValue (I.Word hdr) = I.field_at ob k1 in
       nursery_word ms o k;
+      // The ideal pointer names a closure's infix, and the block has its tag.
+      assert (block_tag r.memory (Nursery o) == U64.v ob.I.tag);
+      assert (block_tag r.memory (Nursery o) == minor_tag ms o);
+      assert (ob.I.tag == closure_tag /\ k >= 2);
+      closure_tag_val ();
+      closure_tag_v ();
       nursery_infix ms o k hdr;
       upd_word_nursery_core r roots r' ids o hd k
     end

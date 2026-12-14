@@ -37,9 +37,7 @@
 /// --- which is the whole of the runtime test the Cheney scan applies to a body
 /// word, `8 <= v < minor_heap_size && v % 8 = 0` --- so the collector, absent
 /// the guard, would have forwarded it.  At the same time its upper 54 bits are
-/// zero, so it has wosize 0, cannot be mistaken for an object header, and the
-/// surviving mutator assumptions `minor_guards_complete` and `minor_infix_wf`
-/// are untouched.  It is exactly the bit pattern a length-prefixed binary
+/// zero, so it has wosize 0 and cannot be mistaken for an object header.  It is exactly the bit pattern a length-prefixed binary
 /// format writes into a young `Bytes.t` by accident.
 ///
 /// It is *not* `GC.Spec.HeapGraph.is_pointer_field`, and no word can be both:

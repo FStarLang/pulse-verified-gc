@@ -322,7 +322,7 @@ private let fwd_target_not_free (ph: gc_phase)
     let t : obj_addr = prom.fwd_map m in
     if is_infix_in_minor minor m then begin
       Fwd.cheney_promote_fwd_infix_targets_wf ph minor major fp roots;
-      reveal_opaque (`%minor_infix_wf) (minor_infix_wf minor);
+      is_infix_in_minor_conds minor;
       let parent = infix_parent minor m in
       assert (Seq.mem parent (minor_objects minor));
       assert (resolve_object t g == prom.fwd_map parent);

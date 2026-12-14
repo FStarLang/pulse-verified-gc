@@ -51,13 +51,15 @@ let nursery_after_store (r: real_state) (o: U64.t) (i: nat) (v: U64.t) : minor_s
   let ms = r.memory.nursery in
   { ms with data = minor_write_word_t ms.data (nursery_slot o i) v }
 
-/// **What the nursery steps trust**, which a well-formed program does
-/// not give: the nursery after the step has the frame -- in particular its
-/// shape, `GenInv.minor_heap_shape`, the trusted mutator obligation.  A
-/// hypothesis of `GC.Gen.Run.Simulation.program_step_enabled`: the nursery
-/// steps are on the trusted boundary.  (A major interior pointer may be
-/// stored into a scannable nursery object; Phase H.4 of
-/// `docs/minor-infix-support-plan.md` lifted that restriction.)
+/// **What the nursery steps trust**: the nursery after the step has the
+/// frame (`nursery_alloc_frame`, `nursery_store_frame`) -- it stays well
+/// formed, and keeps its objects, their headers and the fields not written.
+/// These are facts about writing a word into an object's body (or bumping
+/// the nursery pointer), not obligations on the program: nothing is asked of
+/// the stored word.  A hypothesis of
+/// `GC.Gen.Run.Simulation.program_step_enabled`: the nursery steps are on the
+/// trusted boundary.  (A major interior pointer may be stored into a
+/// scannable nursery object.)
 let nursery_trusted (r: real_state) (e: event) : prop =
   match e with
   | Alloc InNursery tag size init _ ->

@@ -2118,8 +2118,7 @@ let major_heap_shape (major: heap) (fp: U64.t) : prop =
 
 let minor_heap_shape (minor: minor_state) : prop =
   minor_wf minor /\
-  minor_guards_complete minor /\
-  minor_infix_wf minor
+  minor_fields_follow minor
 
 let collection_heap_shape (minor: minor_state) (major: heap) (fp: U64.t) : prop =
   major_heap_shape major fp /\
@@ -2136,6 +2135,17 @@ address to the corresponding interior address of the promoted closure
 (`GC.Gen.CheneyBFS.fwd_covers_infix_fields`).  There is no no-scan clause:
 the nursery scan window (`minor_scan_wosize`) is 0 on a no-scan block, and a
 no-scan major block is not `scannable`, so nothing is assumed about raw data.
+
+`minor_fields_follow` says the collection follows every scanned field of a
+nursery object safely (`GC.Gen.MinorHeap.minor_follow_ok`): a value that
+passes the run-time guards is an object, and one whose header word reads
+`Infix_tag` is an infix address.  Nothing is said of addresses the collection
+never follows, so an integer field whose word happens to look like a header
+(`ref 512`, `ref 124`: `spot/GC.SPOT.NurseryIntFields`) is allowed.  The
+roots' half, `minor_roots_follow`, comes from
+`roots_valid_for_minor_collection`.  The pages instance states its minor
+collection with the stronger whole-nursery conditions
+(`minor_heap_shape_complete`: `minor_guards_complete`, `minor_infix_wf`).
 
 ### Remembered slots
 

@@ -345,10 +345,13 @@ let spot_infix_nursery_infix ()
   nursery_infix_header_fields ();
   assert (U64.v Layout.b_minor == 24);
   assert (U64.v Layout.b_minor < minor_heap_size);
-  assert (is_infix_in_minor spot_infix_nursery Layout.b_minor);
+  assert (minor_infix_header spot_infix_nursery Layout.b_minor);
   assert (minor_wosize spot_infix_nursery Layout.b_minor * 8 == 16);
   assert (U64.v (infix_parent spot_infix_nursery Layout.b_minor) == 8);
-  assert (infix_parent spot_infix_nursery Layout.b_minor == (Layout.a_minor <: U64.t))
+  assert (infix_parent spot_infix_nursery Layout.b_minor == (Layout.a_minor <: U64.t));
+  spot_infix_nursery_closure ();
+  assert (minor_infix_conds spot_infix_nursery Layout.b_minor);
+  is_infix_in_minor_intro spot_infix_nursery Layout.b_minor
 #pop-options
 
 #push-options "--z3rlimit 20 --fuel 1 --ifuel 0"
@@ -404,78 +407,25 @@ let spot_infix_nursery_fields (j: nat)
 /// The nursery half of `full_gc`'s precondition
 /// ---------------------------------------------------------------------------
 
-#push-options "--z3rlimit 30 --fuel 1 --ifuel 1"
-let nursery_guards_complete ()
-  : Lemma (ensures minor_guards_complete spot_infix_nursery)
+/// No field of the closure is followed into the nursery: none is a nursery
+/// pointer (`spot_infix_nursery_fields`).
+#push-options "--z3rlimit 20 --fuel 0 --ifuel 0"
+let nursery_field_followed (obj: U64.t) (j: nat)
+  : Lemma (requires Seq.mem obj (minor_objects spot_infix_nursery) /\
+                    j < minor_scan_wosize spot_infix_nursery obj)
+          (ensures minor_follow_ok spot_infix_nursery
+                     (to_minor_offset (minor_read_field spot_infix_nursery obj j)))
   =
-  nursery_state_facts ();
-  nursery_wf_and_objects ();
+  spot_infix_nursery_object_cases obj;
   nursery_closure_header_fields ();
-  Seq.mem_cons (Layout.a_minor <: U64.t) (Seq.empty #U64.t);
-  reveal_opaque (`%minor_guards_complete) (minor_guards_complete spot_infix_nursery);
-  let aux (addr: U64.t)
-    : Lemma (requires U64.v addr >= 8 /\
-                      U64.v addr < minor_heap_size /\
-                      U64.v addr % 8 == 0 /\
-                      minor_wosize spot_infix_nursery addr > 0 /\
-                      U64.v addr + minor_wosize spot_infix_nursery addr * 8 <= minor_heap_size /\
-                      minor_tag spot_infix_nursery addr <> 249)
-            (ensures Seq.mem addr (minor_objects spot_infix_nursery))
-    =
-    if U64.v addr = 8 then
-      assert (addr == (Layout.a_minor <: U64.t))
-    else if U64.v addr = 24 then begin
-      // the infix sub-object, excluded by the `tag <> 249` guard
-      nursery_infix_header_fields ();
-      assert (addr == (Layout.b_minor <: U64.t));
-      assert (minor_tag spot_infix_nursery addr == 249)
-    end else begin
-      nursery_other_addr_header_zero addr;
-      assert (minor_wosize spot_infix_nursery addr == 0)
-    end
-  in
-  FStar.Classical.forall_intro (FStar.Classical.move_requires aux)
+  minor_scan_wosize_cases spot_infix_nursery obj;
+  spot_infix_nursery_fields j;
+  minor_follow_ok_outside spot_infix_nursery
+    (to_minor_offset (minor_read_field spot_infix_nursery obj j))
 #pop-options
-
-#push-options "--z3rlimit 30 --fuel 1 --ifuel 1"
-let nursery_infix_wf ()
-  : Lemma (ensures minor_infix_wf spot_infix_nursery)
-  =
-  nursery_state_facts ();
-  nursery_wf_and_objects ();
-  nursery_closure_header_fields ();
-  nursery_infix_header_fields ();
-  Seq.mem_cons (Layout.a_minor <: U64.t) (Seq.empty #U64.t);
-  reveal_opaque (`%minor_infix_wf) (minor_infix_wf spot_infix_nursery);
-  let aux (addr: U64.t)
-    : Lemma (requires is_infix_in_minor spot_infix_nursery addr)
-            (ensures
-              (let wz = minor_wosize spot_infix_nursery addr in
-               let parent = infix_parent spot_infix_nursery addr in
-               wz >= 2 /\
-               wz * 8 <= U64.v addr - 8 /\
-               U64.v parent >= 8 /\
-               U64.v parent % 8 == 0 /\
-               Seq.mem parent (minor_objects spot_infix_nursery) /\
-               minor_tag spot_infix_nursery parent == 247 /\
-               U64.v addr - U64.v parent < minor_wosize spot_infix_nursery parent * 8))
-    =
-    nursery_tag_cases addr;
-    // tag 249 pins `addr` to `b_minor`
-    assert (U64.v addr == 24);
-    assert (addr == (Layout.b_minor <: U64.t));
-    assert (minor_wosize spot_infix_nursery addr == 2);
-    assert (U64.v (infix_parent spot_infix_nursery addr) == 8);
-    assert (infix_parent spot_infix_nursery addr == (Layout.a_minor <: U64.t))
-  in
-  FStar.Classical.forall_intro (FStar.Classical.move_requires aux)
-#pop-options
-
 
 let spot_infix_nursery_heap_shape ()
   =
-  nursery_state_facts ();
   nursery_wf_and_objects ();
-  nursery_guards_complete ();
-  nursery_infix_wf ();
+  minor_fields_follow_intro spot_infix_nursery nursery_field_followed;
   GenInv.minor_heap_shape_intro spot_infix_nursery

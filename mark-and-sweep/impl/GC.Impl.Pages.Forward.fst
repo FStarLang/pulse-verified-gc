@@ -319,6 +319,7 @@ fn forward_if_minor (minor: minor_heap_t) (major: heap_t) (t: pstate_t) (marking
     } else {
       let tag = read_minor_tag minor addr;
       if (U64.eq tag 249UL) {
+        minor_infix_ok_of_wf (mst 'md 'mb) addr;
         fwd_infix minor major t marking fwd_arr queue back oom_ref addr #a #ph #g0 #cs
       } else {
         let wz = read_minor_wosize minor addr;
@@ -331,6 +332,7 @@ fn forward_if_minor (minor: minor_heap_t) (major: heap_t) (t: pstate_t) (marking
             CSim.not_minor_if_wosize_bounds_fail (mst 'md 'mb) addr;
             skip major t fwd_arr queue back addr #a #(mst 'md 'mb) #cs
           } else {
+            minor_follow_ok_of_complete (mst 'md 'mb) addr;
             CSim.minor_guards_sufficient (mst 'md 'mb) addr;
             fwd_normal minor major t marking fwd_arr queue back oom_ref addr wz #a #ph #g0 #cs
           }

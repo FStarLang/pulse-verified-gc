@@ -260,8 +260,7 @@ val cheney_promote_fwd_bounded (ph: gc_phase)
   (minor: minor_state) (major: heap) (fp: U64.t) (roots: seq U64.t)
   : Lemma (requires blocks_fit major /\ no_infix_block major /\
                     AllocLemmas.fl_valid major fp heap_words /\
-                    AllocLemmas.fl_chain_terminates major fp heap_words /\
-                    minor_infix_wf minor)
+                    AllocLemmas.fl_chain_terminates major fp heap_words)
           (ensures fwd_bounded (cheney_promote ph minor major fp roots).fwd_map)
 
 
@@ -273,8 +272,7 @@ val cheney_promote_fwd_above_zero_addr (ph: gc_phase)
   (minor: minor_state) (major: heap) (fp: U64.t) (roots: seq U64.t)
   : Lemma (requires blocks_fit major /\ no_infix_block major /\
                     AllocLemmas.fl_valid major fp heap_words /\
-                    AllocLemmas.fl_chain_terminates major fp heap_words /\
-                    minor_infix_wf minor)
+                    AllocLemmas.fl_chain_terminates major fp heap_words)
           (ensures fwd_above_zero_addr (cheney_promote ph minor major fp roots).fwd_map)
 
 
@@ -289,7 +287,6 @@ val cheney_promote_preserves_wfh_part4 (ph: gc_phase)
   : Lemma (requires blocks_fit major /\ no_infix_block major /\
                     AllocLemmas.fl_valid major fp heap_words /\
                     AllocLemmas.fl_chain_terminates major fp heap_words /\
-                    minor_wf minor /\
-                    minor_infix_wf minor)
+                    minor_wf minor)
           (ensures no_infix_block (cheney_promote ph minor major fp roots).major_final)
 

@@ -49,10 +49,11 @@ and within each, a spec/impl split:
 `generational/impl/GC.Gen.Impl.MinorHeap.fst:27`). The trusted base beyond that is two
 `val`-only Pulse primitives, `read_u64_le`/`write_u64_le`
 (`common/impl/GC.Impl.ArrayWord.fsti:64-82`), which are axiomatised against a pure
-byte-sequence codec and extracted as a single machine load/store; and a handful of
-*stated hypotheses* about the mutator that the GC cannot itself establish, chiefly
-`minor_infix_wf` (`generational/spec/GC.Gen.MinorHeap.fsti:257-273`): that any infix
-sub-object in the nursery encodes a real closure parent.
+byte-sequence codec and extracted as a single machine load/store; and the
+collector's entry preconditions, which the C caller does not check: among them
+`minor_heap_shape` (`generational/spec/GC.Gen.HeapInvariant.fsti`), that every
+scanned nursery field the collection follows passes the run-time tests only if it
+names a real object or a real closure's infix address.
 
 ---
 
@@ -406,7 +407,7 @@ shared vocabulary, so the proof surface is doubled.
 ### 4.4 Opacity is necessary and it is a tax
 
 `well_formed_heap`, `full_gc_correctness`, `mark_post`, `gc_postcondition`,
-`minor_infix_wf`, `minor_guards_complete` are all `[@@"opaque_to_smt"]`. Without this,
+`minor_fields_follow`, `minor_infix_at` are all `[@@"opaque_to_smt"]`. Without this,
 Z3 drowns. With it, every consumer needs a one-line elimination lemma:
 `wf_object_size_bound`, `wf_field_target_in_objects`, `mark_post_elim_*`,
 `full_gc_correctness_elim_*`, and dozens of

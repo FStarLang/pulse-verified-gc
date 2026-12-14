@@ -47,7 +47,6 @@ val cheney_promote_nonblue_origin (ph: gc_phase)
                     AllocLemmas.fl_valid major fp heap_words /\
                     AllocLemmas.fl_chain_terminates major fp heap_words /\
                     chain_objects_blue major fp /\
-                    minor_infix_wf minor /\
                     minor_wf minor /\
                     (let res = cheney_promote ph minor major fp roots in
                      Seq.mem obj (objects zero_addr res.major_final) /\

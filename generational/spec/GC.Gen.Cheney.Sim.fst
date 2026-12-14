@@ -152,6 +152,6 @@ let cheney_bfs_inv_strict_room
   SimOne.cheney_bfs_inv_strict_room minor cs addr
 #pop-options
 
-/// Trivial from minor_guards_complete: just instantiate the universal quantifier.
+/// Immediate from `minor_guard_ok`.
 let minor_guards_sufficient (ms: minor_state) (addr: U64.t)
-  = reveal_opaque (`%minor_guards_complete) (minor_guards_complete ms)
+  = ()

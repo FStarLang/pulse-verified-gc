@@ -235,7 +235,6 @@ let post_edge_from_minor_image_reflects_mem_ce (ph: gc_phase)
     GenInv.major_shape_with_elim ph free major fp;
     GenInv.minor_heap_shape_elim minor;
     assert (minor_wf minor);
-    assert (minor_infix_wf minor);
     assert (GenInv.minor_major_fields_not_free free minor major);
     assert (fwd_src <> 0UL);
     assert (is_val_addr fwd_src);
@@ -417,7 +416,6 @@ let post_edge_from_minor_image_reflects_target (ph: gc_phase)
     GenInv.major_shape_with_elim ph free major fp;
     GenInv.minor_heap_shape_elim minor;
     assert (minor_wf minor);
-    assert (minor_infix_wf minor);
     assert (GenInv.minor_major_fields_not_free free minor major);
     RBridge.reachability_bridge minor major free roots;
     minor_reachable_subset minor roots;
