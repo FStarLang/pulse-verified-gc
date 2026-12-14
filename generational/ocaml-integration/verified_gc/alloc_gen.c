@@ -865,7 +865,7 @@ static int run_major_slice(uint64_t budget) {
 /* An automatic slice (4.14's caml_major_collection_slice with howmuch = -1)
  * or a forced one (howmuch = 0: the size of the next bucket; howmuch > 0:
  * the work to free about howmuch words), not idle. */
-static void paced_slice(intnat howmuch) {
+static double slice_share(intnat howmuch) {
     sync_window();
     double p = slice_p((double)pace_words, model_fm());
     p += p_backlog;
@@ -895,6 +895,24 @@ static void paced_slice(intnat howmuch) {
         if (work_credit > 1.0) work_credit = 1.0;
     }
     pace_words = 0;
+    return filt_p;
+}
+
+/* 4.14's `finished:`: the share a slice was given and did not do -- all of
+ * it, for the slice that starts a cycle -- is taken from the work credit,
+ * and what the credit does not cover is spread over the ring, so that the
+ * next slices do it. */
+static void slice_return(double undone) {
+    double spend = undone < work_credit ? undone : work_credit;
+    work_credit -= spend;
+    if (undone > spend) {
+        double r = (undone - spend) / ring_window;
+        for (int i = 0; i < ring_window; i++) ring[i] += r;
+    }
+}
+
+static void paced_slice(intnat howmuch) {
+    double filt_p = slice_share(howmuch);
     uint64_t budget = slice_budget(filt_p);
     if (budget != 0) run_major_slice(budget);
 }
@@ -913,6 +931,10 @@ static void cycle_ended(void) {
     since_end = 0;
     in_cycle = 0;
     cycle_marked = 0;
+    /* 4.14's sweep_slice, at the end of the sweep: a minor collection at the
+     * next poll, after which the collector, idle, starts the next cycle --
+     * cycles run back to back (ocaml/ocaml#7180). */
+    caml_request_minor_gc();
 }
 
 /* Finish the cycle (4.14's caml_finish_major_cycle): major slices with an
@@ -1301,6 +1323,7 @@ static uint64_t do_minor_gc_core(void) {
     PROF_START(minor_gc_total);
 
     nursery_begin();
+    Caml_state->_requested_minor_gc = 0;   /* as 4.14's dispatch: this is the one requested */
 
     /* 1. Collect roots */
     PROF_START(root_scan);
@@ -1389,19 +1412,32 @@ static void start_major_cycle(void) {
     cycle_mark_slices = 0;
     cycle_marked = 0;
     in_cycle = 0;
-    /* What was allocated while idle is not this cycle's work: 4.14 zeroes
-     * caml_allocated_words at every slice, the one that starts the cycle
-     * included. */
-    pace_words = 0;
-    caml_extra_heap_resources = 0.0;
     if (*gc_gen_heap.mark_overflow && !ov_seen) { stat_overflows++; ov_seen = 1; }
+}
+
+/* 4.14's automatic slice at Idle, right after a minor collection: its share
+ * P is taken as any slice's (the words allocated while idle included), the
+ * cycle starts, and none of P is done -- it goes back to the ring
+ * (slice_return), so the cycle's first slices pay for the idle stretch. */
+static void idle_slice(void) {
+    double p = slice_share(-1);
+    start_major_cycle();
+    slice_return(p);
+}
+
+/* 4.14's caml_finish_major_cycle at Idle: start_cycle with the backlog
+ * dropped ("a full major GC cycle, the backlog becomes irrelevant"); the
+ * words allocated are dropped when the cycle has been finished (do_full_gc). */
+static void full_cycle_start(void) {
+    p_backlog = 0.0;
+    start_major_cycle();
 }
 
 /* A minor collection, then the start of a cycle (incremental, Idle): how a
  * cycle starts outside a minor collection (a direct major allocation's
  * slice or the safety net, Gc.major_slice at Idle, a full collection).  The minor collection runs even
  * when the nursery is empty: it gathers the roots start_cycle darkens. */
-static void begin_cycle_now(void) {
+static void begin_cycle_now(int full) {
     ensure_heap();
     in_full_gc = 1;
 #ifdef NATIVE_CODE
@@ -1417,7 +1453,7 @@ static void begin_cycle_now(void) {
     if (stats_enabled) pause_add(&pause_minor, now_ns() - t0);
     account_alloc(promoted);
     gc_clock += (double)bump / (double)minor_heap_size_u64;
-    start_major_cycle();
+    if (full) full_cycle_start(); else idle_slice();
 #ifdef NATIVE_CODE
     vergc_native_reset_young_ptr();
 #endif
@@ -1426,7 +1462,17 @@ static void begin_cycle_now(void) {
 
 static void do_minor_gc(void) {
     ensure_heap();
-    if (*gc_gen_heap.minor.bump_ref == 0) return;  /* nothing to collect */
+    if (*gc_gen_heap.minor.bump_ref == 0) {
+        /* Nothing to collect.  At Idle (incremental) 4.14's dispatch still
+         * runs the slice that starts a cycle -- the minor collection the end
+         * of the sweep requests lands here when the nursery is empty. */
+        Caml_state->_requested_minor_gc = 0;
+        if (major_incremental && !in_full_gc && vergc_idle()) {
+            stat_trigger_minor++;
+            begin_cycle_now(0);
+        }
+        return;
+    }
 
     /* stw: a full GC before the minor collection when the words promoted or
      * allocated directly since the last one, plus the nursery (an upper
@@ -1473,7 +1519,7 @@ static void do_minor_gc(void) {
     if (in_full_gc) return;
     if (vergc_idle()) {
         stat_trigger_minor++;
-        start_major_cycle();
+        idle_slice();
     } else {
         paced_slice(-1);
     }
@@ -1739,8 +1785,9 @@ static void do_full_gc(uint64_t *reason) {
     count_cycle_end = 0;
     finish_cycle_now(&stat_finish_full);
     count_cycle_end = 1;
-    begin_cycle_now();
+    begin_cycle_now(1);
     finish_cycle_now(NULL);
+    pace_words = 0;   /* 4.14's caml_finish_major_cycle zeroes caml_allocated_words */
     if (stats_enabled) pause_add(&pause_full, now_ns() - t0);
 }
 
@@ -1835,7 +1882,7 @@ static void *verified_allocate_incremental(mlsize_t wosize, uint8_t tag) {
             if (why != 0) {
                 if (why == 1) stat_trigger_alloc++;
                 else stat_trigger_heap++;
-                begin_cycle_now();
+                begin_cycle_now(0);
             }
         } else if (pace_words >= minor_heap_size_u64 / 8) {
             paced_slice(-1);
@@ -1971,7 +2018,7 @@ void verified_major_collection_slice(intnat howmuch) {
     if (!major_incremental || in_full_gc) return;
     if (vergc_idle()) {
         stat_trigger_explicit++;
-        begin_cycle_now();
+        begin_cycle_now(0);
         return;
     }
     paced_slice(howmuch < -1 ? -1 : howmuch);
