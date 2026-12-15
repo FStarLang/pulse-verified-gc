@@ -1290,3 +1290,46 @@ let cheney_promote_fwd_infix_targets_wf (ph: gc_phase)
   in
   FStar.Classical.forall_intro (FStar.Classical.move_requires aux)
 #pop-options
+
+#push-options "--z3rlimit 200 --fuel 0 --ifuel 1"
+let cheney_promote_infix_derived (ph: gc_phase)
+  (minor: minor_state) (major: heap) (fp: U64.t) (roots: seq U64.t) (x: U64.t)
+  =
+  classified_run ph minor major fp roots;
+  let cs2 = cheney_run ph minor major fp roots in
+  assert (infix_fwd_ready minor cs2);
+  let g = cs2.cs_major in
+  assert ((cheney_promote ph minor major fp roots).fwd_map == cs2.cs_fwd);
+  assert ((cheney_promote ph minor major fp roots).major_final == g);
+  cheney_promote_fwd_noninfix_targets_valid ph minor major fp roots;
+  let parent = infix_parent minor x in
+  infix_parent_in_minor_objects minor x;
+  minor_objects_not_infix minor parent;
+  infix_parent_value minor x;
+  assert (U64.v x >= U64.v parent);
+  let d = U64.v x - U64.v parent in
+  assert (U64.v (cs2.cs_fwd parent) >= U64.v mword);
+  assert (U64.v (cs2.cs_fwd parent) < heap_size);
+  assert (U64.v (cs2.cs_fwd parent) % U64.v mword == 0);
+  assert (infix_fwd_ready_pre minor cs2 x);
+  infix_fwd_ready_elim minor cs2 x;
+  let fwd_parent : obj_addr = cs2.cs_fwd parent in
+  let sum_v = U64.v fwd_parent + d in
+  let t : obj_addr = U64.uint_to_t sum_v in
+  assert (is_infix t g);
+  infix_delta_is_wosize minor x;
+  assert (d == minor_wosize minor x * 8);
+  assert (U64.v (wosize_of_object t g) == minor_wosize minor x);
+  assert (U64.v (wosize_of_object t g) * 8 == d);
+  assert (U64.v t - U64.v (wosize_of_object t g) * 8 == U64.v fwd_parent);
+  assert (U64.v (wosize_of_object t g) >= 2);
+  assert (Seq.mem fwd_parent (objects zero_addr g));
+  assert (is_closure fwd_parent g);
+  assert (U64.v t < U64.v fwd_parent + U64.v (wosize_of_object fwd_parent g) * 8);
+  assert (U64.uint_to_t (U64.v t - U64.v (wosize_of_object t g) * 8) == fwd_parent);
+  infix_addr_wf_intro g (objects zero_addr g) t;
+  parent_closure_addr_nat_spec t g;
+  assert (parent_closure_addr_nat t g == U64.v fwd_parent);
+  resolve_infix_spec t g;
+  assert (resolve_object t g == fwd_parent)
+#pop-options

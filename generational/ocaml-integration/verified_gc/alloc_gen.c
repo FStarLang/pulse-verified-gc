@@ -20,14 +20,19 @@
  *                     a sweep slice while sweeping; returns whether the
  *                     collector is idle again
  *                     (4.14's caml_major_collection_slice)
- *   full_gc()       — a whole collection: minor_collect, start_cycle, then
- *                     major_slice with an unbounded budget until idle (one
- *                     slice marks, one sweeps)
+ *   clean_ephemerons() — weak arrays, between marking and the sweep: unlink
+ *                     the unmarked ones from caml_ephe_list_head and erase
+ *                     the keys naming unmarked blocks (4.14's Phase_clean;
+ *                     GC.Gen.Impl.Ephe)
+ *   fix_young_keys() — weak arrays, after every minor collection: each key
+ *                     slot in Caml_state->ephe_ref_table gets its target's
+ *                     promoted copy, or caml_ephe_none if it was not promoted
  *
  * Major mode (VERGC_MAJOR, read once at start-up; VERGC_SWEEP is an alias,
  * VERGC_MAJOR wins when both are set):
- *   stw (default) — every major collection is full_gc: the cycle runs to its
- *     end at once.  It runs where 4.14's incremental cycle would have ended:
+ *   stw (default) — every major collection is a whole cycle at once
+ *     (do_full_gc_stw): minor_collect, start_cycle, a slice that marks,
+ *     clean_ephemerons, a slice that sweeps.  It runs where 4.14's incremental cycle would have ended:
  *     the bridge keeps 4.14's pacing sum (P, from the words promoted or
  *     allocated directly, on a model of 4.14's heap size: see "4.14's heap,
  *     modelled" below) and collects once P reaches a whole cycle's work; and,
@@ -117,6 +122,7 @@
 #include "../caml/major_gc.h" /* for caml_allocated_words, caml_major_window,
                                  caml_dependent_*, caml_extra_heap_resources */
 #include "../caml/startup_aux.h" /* for caml_init_heap_wsz */
+#include "../caml/weak.h"   /* for caml_ephe_list_head, caml_ephe_none */
 
 /* 4.14's pacing parameters, which Gc.set and OCAMLRUNPARAM set as usual:
  * caml_percent_free (space_overhead, `o`) and caml_major_window (`w`). */
@@ -140,7 +146,6 @@ static uint8_t     *nursery_data;    /* the whole nursery, as ensure_heap made i
 static uint64_t     nursery_bytes;   /*   (minor_base and minor_heap_size_u64
                                       *    differ only during a native window) */
 static int          heap_initialized = 0;
-static uint64_t    *minor_snapshot;   /* do_full_gc, stw: minor heap before full_gc */
 
 /* Inline minor-allocation fast-path state for Alloc_small_aux (memory.h).
  * The fast path reserves bytes by updating the same verified bump counter;
@@ -838,6 +843,8 @@ static void cycle_ended(void);
  * the collector is idle afterwards. */
 static int ov_seen = 0;   /* the overflow flag as last seen */
 
+static void ephe_clean_now(void);   /* weak arrays: below */
+
 static int run_major_slice(uint64_t budget) {
     if (vergc_idle()) return 1;
     int was_marking = vergc_marking();
@@ -858,6 +865,7 @@ static int run_major_slice(uint64_t budget) {
         if (ov0 && !*gc_gen_heap.mark_overflow) stat_rescans++;
         else if (r0 == 0 && *gc_gen_heap.mark_rescan != 0) stat_rescans++;
         if (!vergc_marking()) {
+            ephe_clean_now();
             /* Marking ended in this slice: the sweep starts at the first block.
              * The words in use peak here (nothing is freed before the sweep),
              * so 4.14's heap would have grown to hold them. */
@@ -1090,19 +1098,17 @@ static void fatal_promotion_failed(void) {
  * whose header is minor word i - 1.  An entry whose header is Infix_tag is an
  * interior pointer into a closure counted under its parent: skip it.
  *
- * The minor heap is zeroized by the collection, so headers come either from
- * the major copies (snapshot == NULL: valid only when nothing has swept
- * the major heap since promotion) or from a pre-collection copy of the minor
- * heap. */
-static uint64_t promoted_words(const uint64_t *snapshot) {
+ * The minor heap is zeroized by the collection, so the headers are read from
+ * the major copies: valid as long as nothing has swept the major heap since
+ * the promotion. */
+static uint64_t promoted_words(void) {
     uint64_t words = 0;
     size_t i;
     for (i = 1; i < queue_size_sz; i++) {
         uint64_t fwd = gc_fwd_arr[i];
         header_t hd;
         if (fwd == 0) continue;
-        hd = snapshot != NULL ? (header_t)snapshot[i - 1]
-                              : Hd_val((value)(uintptr_t)fwd);
+        hd = Hd_val((value)(uintptr_t)fwd);
         if (Tag_hd(hd) == Infix_tag) continue;
         words += Whsize_hd(hd);
     }
@@ -1133,28 +1139,81 @@ static void write_back_rewritten_roots(const uint64_t *rewritten_roots) {
     }
 }
 
-static uint64_t rewrite_root_from_forwarding(uint64_t root) {
-    if (root >= 8 && root < minor_heap_size_u64 && root % 8 == 0) {
-        size_t idx = (size_t)(root / 8);
-        uint64_t rewritten = gc_fwd_arr[idx];
-        if (rewritten == 0 || rewritten < minor_heap_size_u64) {
-            caml_fatal_error(
-                "verified gen GC: internal error — unpromoted root after full collection");
-        }
-        return rewritten;
+/* --- Weak arrays --- */
+
+/* 4.14's weak arrays (runtime/weak.c, unchanged but for the guards of
+ * runtime_gen.patch): ephemerons with no data, major blocks of Abstract_tag
+ * threaded through field 0 from caml_ephe_list_head.  Their tag is no-scan,
+ * so the collector never follows a key; the bridge runs the two verified
+ * passes over them (GC.Gen.Impl.Ephe):
+ *   - after every minor collection, the key slots weak.c's do_set recorded in
+ *     Caml_state->ephe_ref_table (a nursery value stored into a key) get the
+ *     promoted copy of their target's block (plus the offset of an interior
+ *     pointer, read before the collection), or caml_ephe_none if the minor
+ *     collection did not promote it, through the forwarding array it left;
+ *     the table is then emptied (prepare_young_weak_keys,
+ *     fix_young_weak_keys);
+ *   - when marking ends, before any sweeping, the unmarked ephemerons are
+ *     unlinked and every key naming an unmarked block is set to
+ *     caml_ephe_none (ephe_clean_now).
+ * Weak arrays are stop-the-world only: weak.c refuses to create one under
+ * VERGC_MAJOR=incremental (vergc_weak_allowed), where Weak.get would need
+ * 4.14's darkening while marking. */
+static uint64_t *ephe_slots = NULL;   /* the key slots of ephe_ref_table */
+static uint64_t *ephe_deltas = NULL;  /* their offsets to their blocks */
+static size_t    ephe_slots_cap = 0;
+static size_t    ephe_slots_n = 0;
+
+/* Before the minor collection (which clears the nursery): the key slots of
+ * ephe_ref_table, and for each the offset from its nursery value to the
+ * start of its block -- for an interior (infix) pointer into a closure, the
+ * offset back to the closure, read in the infix header (young_key_deltas,
+ * GC.Gen.Ephe.Defs.slot_delta).  Values not young get 0. */
+static void prepare_young_weak_keys(void) {
+    struct caml_ephe_ref_table *t = Caml_state->_ephe_ref_table;
+    size_t n = (size_t)(t->ptr - t->base);
+    ephe_slots_n = n;
+    if (n == 0) return;
+    if (n > ephe_slots_cap) {
+        size_t cap = ephe_slots_cap == 0 ? 256 : ephe_slots_cap;
+        while (cap < n) cap *= 2;
+        uint64_t *p = (uint64_t *)realloc(ephe_slots, cap * sizeof(uint64_t));
+        uint64_t *q = p == NULL ? NULL
+                    : (uint64_t *)realloc(ephe_deltas, cap * sizeof(uint64_t));
+        if (p == NULL || q == NULL)
+            caml_fatal_error("verified gen GC: cannot allocate the weak key slots");
+        ephe_slots = p;
+        ephe_deltas = q;
+        ephe_slots_cap = cap;
     }
-    return root;
+    for (size_t i = 0; i < n; i++)
+        ephe_slots[i] =
+            (uint64_t)(uintptr_t)&Field(t->base[i].ephe, t->base[i].offset);
+    young_key_deltas(gc_gen_heap.minor, gc_gen_heap.major, ephe_slots,
+                     ephe_deltas, n);
 }
 
-static void write_back_forwarded_roots(void) {
-    size_t i;
-    for (i = 0; i < root_count; i++) {
-        if (root_locs[i] != NULL) {
-            uint64_t rewritten = rewrite_root_from_forwarding(root_values[i]);
-            if (rewritten != 0)
-                *root_locs[i] = (value)(uintptr_t)rewritten;
-        }
-    }
+/* After it: each slot gets the promoted copy of its block plus the delta,
+ * or caml_ephe_none if the block was not promoted (fix_young_keys); the
+ * table is emptied. */
+static void fix_young_weak_keys(void) {
+    if (ephe_slots_n > 0)
+        fix_young_keys(gc_gen_heap.major, gc_fwd_arr, ephe_slots, ephe_deltas,
+                       ephe_slots_n, (uint64_t)caml_ephe_none);
+    ephe_slots_n = 0;
+    Caml_state->_ephe_ref_table->ptr = Caml_state->_ephe_ref_table->base;
+}
+
+static void ephe_clean_now(void) {
+    if (caml_ephe_list_head == 0) return;
+    clean_ephemerons(gc_gen_heap.major, (uint64_t *)&caml_ephe_list_head,
+                     (uint64_t)caml_ephe_none, UINT64_MAX);
+}
+
+/* runtime/weak.c: weak arrays and ephemerons exist only stop-the-world. */
+int vergc_weak_allowed(void) {
+    ensure_heap();
+    return !major_incremental;
 }
 
 /* --- Minor collection --- */
@@ -1345,6 +1404,8 @@ static uint64_t do_minor_gc_core(void) {
      * encounters an infix address, it promotes the parent closure and
      * derives the infix forwarding inline. */
     bool promote_ok;
+    /* The weak key slots and their deltas, while the nursery is intact. */
+    prepare_young_weak_keys();
     PROF_START(cheney);
     {
         struct caml_ref_table *tbl = Caml_state->_ref_table;
@@ -1363,9 +1424,13 @@ static uint64_t do_minor_gc_core(void) {
         fatal_promotion_failed();
     }
 
+    /* The young keys of weak arrays, through the forwarding array the
+     * collection left. */
+    fix_young_weak_keys();
+
     /* No sweep has run since promotion, so the major copies' headers are
      * intact. */
-    uint64_t promoted = promoted_words(NULL);
+    uint64_t promoted = promoted_words();
     count_promoted_words(promoted);
 
     /* 6. Write back rewritten roots to OCaml stack/globals.
@@ -1642,69 +1707,24 @@ static void do_full_gc_stw(void) {
     stat_cycles_done++;
 
     if (*gc_gen_heap.minor.bump_ref != 0) {
-        PROF_INC(minor_gc_count);
         Caml_state->_stat_minor_collections++;
         Caml_state->_stat_minor_words +=
             (double)(*gc_gen_heap.minor.bump_ref / sizeof(value));
     }
 
-    nursery_begin();
+    /* The cycle, in its pieces: a minor collection (which also rewrites the
+     * young keys of weak arrays, counts the promoted words and writes the
+     * roots back), start_cycle on the roots it rewrote (the program's and
+     * the remembered slots' targets), a slice that marks, the clean of the
+     * weak arrays, a slice that sweeps.  (The verified full_gc is the same
+     * collection without the clean: it promises that every field of a
+     * reachable object is kept, which erasing a weak key is not.) */
+    uint64_t promoted_full = do_minor_gc_core();
+    start_cycle(gc_gen_heap, root_values, (size_t)root_count);
+    while (vergc_marking()) (void)major_slice(gc_gen_heap, UINT64_MAX);
+    ephe_clean_now();
+    while (!vergc_idle()) (void)major_slice(gc_gen_heap, UINT64_MAX);
 
-    /* Build the minor-collection root set: OCaml roots plus remembered slots. */
-    PROF_START(root_scan);
-    collect_minor_roots_and_refs();
-    PROF_END(root_scan);
-
-    PROF_START(fwd_arr_zero);
-    memset(gc_fwd_arr, 0, (size_t)queue_size_sz * sizeof(uint64_t));
-    PROF_END(fwd_arr_zero);
-
-    /* full_gc's minor collection rewrites this roots array in place, then
-     * start_cycle darkens those post-minor roots onto the collector's
-     * persistent mark stack (raising its overflow flag if they do not fit). */
-    uint64_t *roots_for_gc =
-        (uint64_t *)calloc(root_count == 0 ? 1 : root_count, sizeof(uint64_t));
-    if (!roots_for_gc)
-        caml_fatal_error("verified gen GC: cannot allocate root buffer");
-    if (root_count > 0)
-        memcpy(roots_for_gc, root_values, root_count * sizeof(uint64_t));
-
-    /* full_gc sweeps right after promoting, and a promoted copy reachable only
-     * through a dead remembered slot can be swept and coalesced, so its major
-     * header cannot be read afterwards.  It also zeroizes the minor heap, so
-     * keep a copy of the minor headers for promoted_words. */
-    if (minor_snapshot == NULL) {
-        /* The whole nursery: a native window is at most that. */
-        minor_snapshot = (uint64_t *)malloc((size_t)nursery_bytes);
-        if (!minor_snapshot)
-            caml_fatal_error("verified gen GC: cannot allocate minor snapshot");
-    }
-    memcpy(minor_snapshot, minor_base, (size_t)minor_heap_size_u64);
-
-    uint64_t promoted_full;
-    {
-        struct caml_ref_table *tbl = Caml_state->_ref_table;
-        size_t n_slots = (size_t)(tbl->ptr - tbl->base);
-        _Static_assert(sizeof(value *) == sizeof(uint64_t),
-            "ref_table optimization requires LP64 (sizeof(value*)==8)");
-        bool ok = full_gc(gc_gen_heap, roots_for_gc, (size_t)root_count,
-                          gc_fwd_arr, gc_queue, (uint64_t *)tbl->base, n_slots);
-        if (!ok) {
-            free(roots_for_gc);
-            in_full_gc = 0;
-            fatal_promotion_failed();
-        }
-        promoted_full = promoted_words(minor_snapshot);
-        count_promoted_words(promoted_full);
-    }
-
-    PROF_START(writeback);
-    write_back_forwarded_roots();
-    PROF_END(writeback);
-
-    nursery_end();
-
-    Caml_state->_ref_table->ptr = Caml_state->_ref_table->base;
     /* The cycle has ended: the heap is the live data, the words the mark
      * counted (start_cycle zeroed it).  4.14's pacing starts a new cycle
      * (stw_slice): what it would still hold of the garbage freed now is the
@@ -1723,7 +1743,6 @@ static void do_full_gc_stw(void) {
         caml_dependent_allocated = 0;
     }
 
-    free(roots_for_gc);
     PROF_END(major_gc);
 
     #ifdef NATIVE_CODE

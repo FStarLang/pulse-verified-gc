@@ -59,7 +59,7 @@ BT18_MAJOR_WORDS      ?= 536870912
 CORRECTNESS_TESTS = infix_closures no_scan make_vect_barrier nursery_no_scan_interior \
                     alloc_exact_promotion tiny_globals gc_explicit large_alloc_garbage \
                     gray_overflow explicit_major incremental_sweep obj_truncate \
-                    write_barrier incremental_mark mark_scanned_writes
+                    write_barrier incremental_mark mark_scanned_writes weak_arrays
 
 # infix_closures needs a small major heap so that real major collections
 # (mark & sweep) happen; it checks Gc.quick_stat to confirm they did.
@@ -142,9 +142,19 @@ LARGE_ALLOC_LEAVE_FREE  ?= 100000
 # skipped after an overflow.
 GRAY_OVERFLOW_MAJOR_WORDS ?= 2000000
 
+# weak_arrays: weak arrays (ephemerons without data), stop-the-world: young
+# keys across minor collections (a Weak.Make hash-consing set, the shape of
+# issue #43), dead keys emptied by full and minor collections, dead weak
+# arrays unlinked.  Differential against stock; under VERGC_MAJOR=incremental
+# Weak.create must be refused (run_weak.sh).  A small heap, so that full
+# collections happen on their own too.
+WEAK_MAJOR_WORDS ?= 2000000
+WEAK = ./run_weak.sh
+
 BYTE_FILES = $(addsuffix .byte, $(BENCHMARKS)) $(addsuffix .byte, $(CORRECTNESS_TESTS)) \
              $(addsuffix .byte, $(KNOWN_GAP_TESTS)) $(addsuffix .byte, $(MARK_BENCHMARKS))
-NATIVE_DIFF_TESTS = explicit_major incremental_sweep write_barrier incremental_mark mark_scanned_writes
+NATIVE_DIFF_TESTS = explicit_major incremental_sweep write_barrier incremental_mark mark_scanned_writes \
+                    weak_arrays
 NATIVE_FILES = $(addsuffix .native, $(BENCHMARKS)) gc_explicit.native large_alloc_garbage.native \
                gray_overflow.native obj_truncate.native $(addsuffix .native, $(NATIVE_DIFF_TESTS))
 BENCH_TARGETS = $(addsuffix .bench, $(BENCHMARKS))
@@ -274,6 +284,8 @@ correctness: $(addsuffix .byte, $(CORRECTNESS_TESTS))
 	  'MIN_EXPANSION_WORDSIZE=$(INCREMENTAL_MARK_MAJOR_WORDS) $(VERIFIED_GEN_OCAMLRUN) incremental_mark.byte $(INCREMENTAL_MARK_REPS)'
 	REQUIRE_MID_MARK=1 REQUIRE_MARKS_ENDED=1 $(DIFF) mark_scanned_writes '$(UNCHANGED_OCAMLRUN) mark_scanned_writes.byte' \
 	  'MIN_EXPANSION_WORDSIZE=$(MARK_SCANNED_WRITES_MAJOR_WORDS) $(VERIFIED_GEN_OCAMLRUN) mark_scanned_writes.byte'
+	$(WEAK) weak_arrays '$(UNCHANGED_OCAMLRUN) weak_arrays.byte' \
+	  'MIN_EXPANSION_WORDSIZE=$(WEAK_MAJOR_WORDS) $(VERIFIED_GEN_OCAMLRUN) weak_arrays.byte'
 	@echo "=== Correctness tests passed ==="
 
 # ---- Known-gap reproducers (expected to FAIL under the verified GC) ----
@@ -339,6 +351,8 @@ test-native: $(NATIVE_FILES) $(addsuffix .byte, $(NATIVE_DIFF_TESTS))
 	  'MIN_EXPANSION_WORDSIZE=$(INCREMENTAL_MARK_MAJOR_WORDS) ./incremental_mark.native $(INCREMENTAL_MARK_REPS)'
 	REQUIRE_MID_MARK=1 REQUIRE_MARKS_ENDED=1 $(DIFF) mark_scanned_writes.native '$(UNCHANGED_OCAMLRUN) mark_scanned_writes.byte' \
 	  'MIN_EXPANSION_WORDSIZE=$(MARK_SCANNED_WRITES_MAJOR_WORDS) ./mark_scanned_writes.native'
+	$(WEAK) weak_arrays.native '$(UNCHANGED_OCAMLRUN) weak_arrays.byte' \
+	  'MIN_EXPANSION_WORDSIZE=$(WEAK_MAJOR_WORDS) ./weak_arrays.native'
 	@echo "=== All native smoke tests passed ==="
 
 # ---- Benchmarks with hyperfine (3-way comparison) ----

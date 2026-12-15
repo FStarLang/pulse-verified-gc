@@ -85,13 +85,12 @@ the reason given, but none is covered by a proof:
   chunk outside the verified heap.
 - **Infix headers** (`CLOSUREREC`, `caml_alloc_dummy_infix`) are written inside
   a closure block; their colour is irrelevant.
-- **Weak arrays and ephemerons** are `Abstract_tag` blocks that nothing cleans
-  (see "finalisers and weak pointers are not run"). `Weak.get` can return a
-  block that marking did not reach: stop-the-world a freed one, mid-sweep a
-  one *pending free* (white, in front of the cursor), whose resurrection breaks the
-  sweep phase's invariant. Same class of bug in both modes; the weak and
-  ephemeron tests are expected failures (`regression/pr5233` among them since
-  `Gc.full_major` runs the verified collector).
+- **Weak arrays** are cleaned stop-the-world (the verified clean and young-key
+  passes, `GC.Gen.Impl.Ephe`; OCAML_INTEGRATION.md, "Weak Arrays"). Under
+  `VERGC_MAJOR=incremental` `Weak.create` is a fatal error (4.14's
+  incremental protocol, darkening on `Weak.get` while marking, is not
+  implemented), and in both modes so is every operation on an ephemeron's
+  *data* (`Ephemeron.K1` & co.): the data's liveness depends on the keys'.
 - **Stock's major collector, compaction, and heap finalisation** never run:
   `Gc.major`, `Gc.full_major` and `Gc.compact` call the verified collector
   directly, `caml_major_collection_slice` and `caml_finish_major_cycle` forward
@@ -160,13 +159,13 @@ from the extracted C).
 
 ---
 
-## Open: finalisers and weak pointers are not run
+## Open: finalisers are not run
 
 **Observed by:** `tests/no_scan.ml` section 4 (which skips its liveness
 assertion when the control finaliser does not fire)
 
-`Gc.finalise` registers callbacks but the verified runtime never runs them,
-and `Weak.get` does not track liveness. `no_scan.ml` therefore compares
+`Gc.finalise` registers callbacks but the verified runtime never runs them.
+(Weak arrays are cleaned stop-the-world: `tests/weak_arrays.ml`.) `no_scan.ml` therefore compares
 against a *control* — a second doomed block with no forged reference — and
 only asserts collection when the control's finaliser fires, so the test
 carries no information on a runtime without finalisers rather than failing

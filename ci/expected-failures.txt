@@ -12,20 +12,17 @@
 # below.
 #
 # Why these fail:
-#   - weak pointers, ephemerons, finalisers: not implemented (tests/misc/ephe*,
-#     weak*, finaliser; ephe-c-api; tool-ocaml/t340-weak, t350-heapcheck; and
-#     three whose names hide it: lib-sys/opaque, backtrace/callstack and
-#     c-api/alloc_async all assert on Gc.finalise; regression/pr5233 reads a
-#     weak entry after Gc.full_major has collected its value -- the verified
-#     collector does not erase weak entries)
+#   - ephemerons with data, finalisers: not implemented.  Weak arrays are
+#     (stop-the-world); every ephemeron-data primitive (Ephemeron.K1/K2/Kn,
+#     the hashtables built on them) is a fatal error by design
+#     (runtime_gen.patch, weak.c): tests/misc/ephe*, ephe-c-api,
+#     lib-hashtbl/htbl (Ephemeron.K1.Make), misc/ephe_infix and
+#     misc/ephe_issue9391 (which passed before only because nothing was
+#     cleaned); and three whose names hide finalisers: lib-sys/opaque,
+#     backtrace/callstack and c-api/alloc_async all assert on Gc.finalise
 #   - Gc.Memprof sampling: not implemented (every tests/statmemprof entry,
 #     including the timeouts)
 #   - custom-block finalisers: not run (regression/pr3612)
-#   - weak arrays are not cleaned, so Weak.get returns a dangling pointer once
-#     the collector frees its target (regression/pr5233). It started failing
-#     when Gc.full_major began running the verified collector (it used to run
-#     stock's, which freed nothing in the verified heap); the same commit made
-#     misc/ephe_infix, misc/ephe_issue9391 and misc/finaliser pass
 #   - signal handlers are not run at allocation safe points: the verified
 #     allocator does not consult young_limit (callback/signals_alloc,
 #     lib-systhreads/eintr)
@@ -39,11 +36,9 @@
 #     large compiler runs ("verified gen GC: root overflow":
 #     typing-modules/merge_constraint, unboxed-primitive-args)
 #
-# Do NOT add tests/misc/'weaktest.ml': it is slow here (~108s native against
-# 0.2s on stock, no weak table) but passes within TIMEOUT=300. If it times
-# out, the collector or the runner got slower -- investigate rather than
-# baseline it. The same goes for lib-systhreads/eintr's timing-sensitive
-# variants.
+# Do NOT add tests/misc/'weaktest.ml': it passes now that weak arrays are
+# cleaned. A timing-sensitive test that times out (lib-systhreads/eintr's
+# variants): investigate rather than baseline it.
 tests/backtrace/'callstack.ml' with 1.1.1 (native)
 tests/backtrace/'callstack.ml' with 1.1.2 (bytecode)
 tests/c-api/'alloc_async.ml' with 1 (native)
@@ -52,12 +47,18 @@ tests/callback/'signals_alloc.ml' with 1.1 (bytecode)
 tests/ephe-c-api/'test.ml' with 1 (native)
 tests/ephe-c-api/'test.ml' with 2 (bytecode)
 tests/instrumented-runtime/'main.ml' with 1.1 (native)
+tests/lib-hashtbl/'htbl.ml' with 1 (native)
+tests/lib-hashtbl/'htbl.ml' with 2 (bytecode)
 tests/lib-sys/'opaque.ml' with 1 (native)
 tests/lib-sys/'opaque.ml' with 2 (bytecode)
 tests/lib-systhreads/'eintr.ml' with 1.1.1 (bytecode)
 tests/lib-systhreads/'eintr.ml' with 1.1.2 (native)
+tests/misc/'ephe_infix.ml' with 1 (native)
+tests/misc/'ephe_infix.ml' with 2 (bytecode)
 tests/misc/'ephe_infix_new.ml' with 1 (native)
 tests/misc/'ephe_infix_new.ml' with 2 (bytecode)
+tests/misc/'ephe_issue9391.ml' with 1 (native)
+tests/misc/'ephe_issue9391.ml' with 2 (bytecode)
 tests/misc/'ephetest.ml' with 1 (native)
 tests/misc/'ephetest.ml' with 2 (bytecode)
 tests/misc/'ephetest2.ml' with 1 (native)
@@ -68,16 +69,10 @@ tests/misc/'ephetest3.ml' with 1 (native)
 tests/misc/'ephetest3.ml' with 2 (bytecode)
 tests/misc/'ephetest_new.ml' with 1 (native)
 tests/misc/'ephetest_new.ml' with 2 (bytecode)
-tests/misc/'weaklifetime.ml' with 1 (native)
-tests/misc/'weaklifetime.ml' with 2 (bytecode)
-tests/misc/'weaklifetime2.ml' with 1 (native)
-tests/misc/'weaklifetime2.ml' with 2 (bytecode)
 tests/output-complete-obj/'test.ml' with 1.1.1 (script)
 tests/output-complete-obj/'test.ml' with 2.1.1 (script)
 tests/regression/pr3612/'pr3612.ml' with 1 (native)
 tests/regression/pr3612/'pr3612.ml' with 2 (bytecode)
-tests/regression/pr5233/'pr5233.ml' with 1 (native)
-tests/regression/pr5233/'pr5233.ml' with 2 (bytecode)
 tests/regression/pr9292/'pr9292.ml' with 1 (native)
 tests/regression/pr9292/'pr9292.ml' with 2 (bytecode)
 tests/regression/pr9326/'gc_set.ml' with 1 (native)
@@ -106,7 +101,5 @@ tests/statmemprof/'minor_no_postpone.ml' with 2 (bytecode)
 tests/statmemprof/'moved_while_blocking.ml' with 1.1 (bytecode)
 tests/statmemprof/'moved_while_blocking.ml' with 1.2 (native)
 tests/statmemprof/'thread_exit_in_callback.ml' with 1.1 (bytecode)
-tests/tool-ocaml/'t340-weak.ml' with 1.1 (ocaml)
-tests/tool-ocaml/'t350-heapcheck.ml' with 1.1 (ocaml)
 tests/typing-modules/'merge_constraint.ml' with 1 (expect)
 tests/unboxed-primitive-args/'test.ml' with 1.1.1.1 (ocamlopt.byte)
