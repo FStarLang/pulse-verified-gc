@@ -691,3 +691,238 @@ let ephe_mark_keeps (none: U64.t) (w: wstate) (fuel budget: nat) (w': wstate)
     in
     FStar.Classical.forall_intro_2 (fun g1 sp1 -> FStar.Classical.move_requires (aux g1) sp1)
 #pop-options
+
+/// ---------------------------------------------------------------------------
+/// Along ephemeron runs
+/// ---------------------------------------------------------------------------
+
+/// **Every step keeps the invariant.**
+#push-options "--z3rlimit 60 --fuel 0 --ifuel 2"
+let estep_keeps (none: U64.t) (w: wstate) (e: eevent) (w': wstate)
+  : Lemma (requires einv none w /\ estores_ok w e /\ estep none w e w')
+          (ensures einv none w')
+  = match e with
+    | W (Ev (Slice b)) ->
+      if Ph.Marking? w.rs.phase then mark_slice_keeps none w b w'
+      else wevent_keeps none w (Ev (Slice b)) w'
+    | W e' -> wevent_keeps none w e' w'
+    | EMinor roots es drs -> eminor_keeps none w roots es drs w'
+    | EpheMark fuel budget -> ephe_mark_keeps none w fuel budget w'
+    | _ -> data_keeps none w e w'
+#pop-options
+
+/// **The safety theorem of ephemerons with data**: along an ephemeron run
+/// whose program stores only values naming blocks in use, the collector's
+/// shape, the invariant of the ephemerons (data included) and the
+/// remembered slots hold at every state (and idle and mid-sweep, the whole
+/// run invariant against the anchored history: `to_winv`).
+#push-options "--z3rlimit 40 --fuel 1 --ifuel 1"
+let rec einv_along (none: U64.t) (#w0: wstate) (#es: list eevent) (#w1: wstate) (rn: erun none w0 es w1)
+  : Lemma (requires einv none w0 /\ estores_along none rn)
+          (ensures einv none w1)
+          (decreases rn)
+  = match rn with
+    | EDone _ -> ()
+    | EStep #_ #_ #_ #w1' rn' e w2 _ ->
+      einv_along none rn';
+      estep_keeps none w1' e w2
+#pop-options
+
+/// The initial state (`winv_initial`).
+let einv_initial (none: U64.t)
+  : Lemma (requires none_ok none)
+          (ensures einv none (wstart (initial_state ())))
+  = winv_initial none;
+    of_winv none (wstart (initial_state ())) (H.initial_history ())
+
+/// ---------------------------------------------------------------------------
+/// The bridge's obligations
+/// ---------------------------------------------------------------------------
+
+/// Removing a value from a list without repeats.
+let rec remove_one (v: U64.t) (l: list obj_addr) : list obj_addr =
+  match l with
+  | [] -> []
+  | x :: t -> if x = v then t else x :: remove_one v t
+
+let rec remove_one_facts (v: U64.t) (l: list obj_addr)
+  : Lemma (requires L.noRepeats l)
+          (ensures L.noRepeats (remove_one v l) /\
+                   L.length (remove_one v l) + (if L.existsb (fun (y: obj_addr) -> y = v) l then 1 else 0) == L.length l /\
+                   (forall (y: obj_addr). L.mem y (remove_one v l) <==> (L.mem y l /\ y <> v)))
+  = match l with
+    | [] -> ()
+    | x :: t -> remove_one_facts v t
+
+/// **A list without repeats of words below `n` has at most `n` of them.**
+let rec distinct_bound (l: list obj_addr) (n: nat)
+  : Lemma (requires n < pow2 64 /\ L.noRepeats l /\ (forall (y: obj_addr). L.mem y l ==> U64.v y < n))
+          (ensures L.length l <= n)
+          (decreases n)
+  = if n = 0 then (match l with [] -> () | _ :: _ -> ())
+    else begin
+      let v = U64.uint_to_t (n - 1) in
+      remove_one_facts v l;
+      distinct_bound (remove_one v l) (n - 1)
+    end
+
+/// **What `ephe_mark_slice` asks of the state** (bridge obligation (a)):
+/// the list is well formed stop-the-world, no block is infix, and it is
+/// shorter than any fuel the bridge passes (`UINT64_MAX`).
+let mark_pre (none: U64.t) (w: wstate)
+  : Lemma (requires einv none w /\ w.rs.phase == Ph.Marking /\ ~w.clean_due)
+          (ensures ephe_ok none free_stw w.rs.memory.nursery w.rs.memory.major w.hd w.el /\
+                   no_infix_block w.rs.memory.major /\
+                   L.length w.el <= heap_size /\ L.length w.el <= pow2 64 - 1 /\
+                   GI.phase_shape w.rs.memory.nursery w.rs.memory.major w.rs.free_list Ph.Marking w.rs.scan_pos)
+  = shape_facts w.rs;
+    GI.phase_free_marking ();
+    distinct_bound w.el heap_size
+
+/// **What the release asks** (bridge obligation (b)): data slots `es` of
+/// the remembered slots exist (`data_of`), and each is the data address of
+/// a listed ephemeron (`release_listed`), so `WD.release_ok` applies.
+let data_of_exists (g: heap) (el: list obj_addr) (sl: seq U64.t)
+  : Lemma (requires WM.slots_ok g el sl)
+          (ensures exists (es: seq U64.t). data_of g el sl es)
+  = let p (j: nat{j < Seq.length sl}) (x: obj_addr) : prop =
+      exists (i: nat). L.memP x el /\ 1 <= i /\ i < U64.v (wosize_of_object x g) /\
+        U64.v (Seq.index sl j) == U64.v x + i * 8 in
+    let pick (j: nat{j < Seq.length sl}) : GTot U64.t =
+      assert (WM.key_slot_of g el (Seq.index sl j));
+      let x = FStar.IndefiniteDescription.indefinite_description_ghost obj_addr (p j) in
+      U64.uint_to_t (U64.v x + 8)
+    in
+    let es = Seq.init_ghost (Seq.length sl) pick in
+    Seq.init_ghost_index (Seq.length sl) pick;
+    assert (data_of g el sl es)
+
+/// The data slot of a key slot is unique: two blocks of the walk whose
+/// bodies hold the same word are the same block.
+let same_slot (g: heap) (x y: obj_addr) (i j: nat)
+  : Lemma (requires Seq.mem x (objects zero_addr g) /\ Seq.mem y (objects zero_addr g) /\
+                    i < U64.v (wosize_of_object x g) /\ j < U64.v (wosize_of_object y g) /\
+                    U64.v x + i * 8 == U64.v y + j * 8)
+          (ensures x == y)
+  = hd_address_spec x; hd_address_spec y;
+    let p = U64.v x + i * 8 in
+    assert (LL.in_extent g x p /\ LL.in_extent g y p);
+    if x <> y then SPC.extents_disjoint g x y p
+
+/// ... so `data_of` determines the data slots: the bridge's `ephe + 8`,
+/// for the entry `{ephe, offset}` of a listed `ephe` with `ephe + offset`
+/// the remembered slot, is the one `data_of` names.
+let data_of_unique (none: U64.t) (free: free_def) (ms: minor_state) (g: heap) (hd: U64.t)
+                   (el: list obj_addr) (sl es: seq U64.t) (j: nat) (y: obj_addr) (k: nat)
+  : Lemma (requires free_def_ok free /\ ephe_ok none free ms g hd el /\ data_of g el sl es /\
+                    j < Seq.length sl /\ L.memP y el /\ k < U64.v (wosize_of_object y g) /\
+                    U64.v (Seq.index sl j) == U64.v y + k * 8)
+          (ensures U64.v (Seq.index es j) == U64.v y + 8)
+  = segment_mem free g hd el 0UL;
+    let aux (x: obj_addr) (i: nat)
+      : Lemma (requires L.memP x el /\ 1 <= i /\ i < U64.v (wosize_of_object x g) /\
+                        U64.v (Seq.index sl j) == U64.v x + i * 8 /\ U64.v (Seq.index es j) == U64.v x + 8)
+              (ensures U64.v (Seq.index es j) == U64.v y + 8)
+      = eblock_of_ephe free g x; eblock_of_ephe free g y;
+        same_slot g x y i k
+    in
+    FStar.Classical.forall_intro_2 (fun x i -> FStar.Classical.move_requires (aux x) i)
+
+/// ---------------------------------------------------------------------------
+/// Ephemeron-free runs are base runs
+/// ---------------------------------------------------------------------------
+
+/// No ephemeron event: base events, cleans, minor collections and mark
+/// slices with the ephemeron marking (with no ephemeron they are a minor
+/// collection and a mark slice).
+let rec ephe_free_events (es: list eevent) : bool =
+  match es with
+  | [] -> true
+  | W (Ev _) :: tl | W Clean :: tl | EMinor _ _ _ :: tl | EpheMark _ _ :: tl -> ephe_free_events tl
+  | _ -> false
+
+let base_of (e: eevent) : list event =
+  match e with
+  | W (Ev e') -> [e']
+  | EMinor roots _ _ -> [Minor roots]
+  | EpheMark _ _ -> [Slice 0]
+  | _ -> []
+
+let rec ebase_events (es: list eevent) : list event =
+  match es with
+  | [] -> []
+  | e :: tl -> L.append (base_of e) (ebase_events tl)
+
+let rec ephe_free_append (es1 es2: list eevent)
+  : Lemma (ephe_free_events (L.append es1 es2) == (ephe_free_events es1 && ephe_free_events es2) /\
+           ebase_events (L.append es1 es2) == L.append (ebase_events es1) (ebase_events es2))
+  = match es1 with
+    | [] -> ()
+    | e :: tl -> ephe_free_append tl es2; L.append_assoc (base_of e) (ebase_events tl) (ebase_events es2)
+
+/// With no ephemeron, the pass darkens nothing.
+let darken_go_nil (g: heap) (fuel: nat)
+  : Lemma (darken_go g 0UL fuel == (g, false))
+  = ()
+
+/// One ephemeron-free step is a base step, or none.
+#push-options "--z3rlimit 60 --fuel 1 --ifuel 2"
+let base_step (none: U64.t) (w: wstate) (e: eevent) (w': wstate)
+  : Lemma (requires w.el == [] /\ w.hd == 0UL /\ Seq.length w.eslots == 0 /\
+                    ephe_free_events [e] /\ estep none w e w')
+          (ensures w'.el == [] /\ w'.hd == 0UL /\ Seq.length w'.eslots == 0 /\
+                   (match base_of e with
+                    | [] -> w'.rs == w.rs
+                    | [e'] -> step w.rs e' w'.rs
+                    | _ -> False))
+  = match e with
+    | W (Ev _) -> ()
+    | W Clean ->
+      clean_nil none w.rs.memory.major (pow2 64 - 1);
+      with_major_same w.rs
+    | EMinor roots es drs ->
+      minor_fix_nil none w.rs roots w.eslots
+    | EpheMark fuel budget ->
+      darken_go_nil w.rs.memory.major fuel;
+      let r = w.rs in
+      let r' = w'.rs in
+      let aux (g1: heap) (sp1: MP.scan_pos)
+        : Lemma (requires S.mark_steps r.memory.major r.scan_pos g1 sp1 /\ r'.scan_pos == sp1 /\
+                          (r'.memory.major == g1 \/
+                           (r'.memory.major == fst (darken_go g1 w.hd fuel) /\
+                            S.mark_weight r'.memory.major < S.mark_weight g1)) /\
+                          (r'.phase == Ph.Marking \/
+                           (r'.phase == Ph.Sweeping zero_addr /\ r'.memory.major == g1 /\
+                            Mark.noGreyObjects r'.memory.major /\ r'.scan_pos == MP.scan_none)))
+                (ensures step r (Slice 0) r')
+        = darken_go_nil g1 fuel
+      in
+      FStar.Classical.forall_intro_2 (fun g1 sp1 -> FStar.Classical.move_requires (aux g1) sp1)
+#pop-options
+
+/// **An ephemeron run with no ephemeron and no ephemeron event is a base
+/// run** (`GC.Gen.Run.Step.run`) over the same real states, of its base
+/// events: `run_invariant_along`, the simulation, observational equivalence
+/// and the end-to-end theorems apply to it unchanged.
+#push-options "--z3rlimit 60 --fuel 1 --ifuel 1"
+let rec project (none: U64.t) (#w0: wstate) (#es: list eevent) (#w1: wstate) (rn: erun none w0 es w1)
+  : Pure (run w0.rs (ebase_events es) w1.rs)
+         (requires w0.el == [] /\ w0.hd == 0UL /\ Seq.length w0.eslots == 0 /\ ephe_free_events es)
+         (ensures fun _ -> w1.el == [] /\ w1.hd == 0UL /\ Seq.length w1.eslots == 0)
+         (decreases rn)
+  = match rn with
+    | EDone _ -> Done w0.rs
+    | EStep #_ #_ #es' #w1' rn' e w2 _ ->
+      ephe_free_append es' [e];
+      let p : run w0.rs (ebase_events es') w1'.rs = project none rn' in
+      base_step none w1' e w2;
+      assert_norm (ebase_events [e] == L.append (base_of e) []);
+      L.append_l_nil (base_of e);
+      match base_of e with
+      | [] ->
+        L.append_l_nil (ebase_events es');
+        coerce_eq #(run w0.rs (ebase_events es') w1'.rs) #(run w0.rs (ebase_events es) w2.rs) () p
+      | [e'] ->
+        let q : run w0.rs (L.append (ebase_events es') [e']) w2.rs = Step p e' w2.rs () in
+        coerce_eq #(run w0.rs (L.append (ebase_events es') [e']) w2.rs) #(run w0.rs (ebase_events es) w2.rs) () q
+#pop-options
