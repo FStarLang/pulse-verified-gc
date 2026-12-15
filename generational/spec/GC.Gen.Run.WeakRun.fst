@@ -966,7 +966,7 @@ let wstep_keeps_winv (none: U64.t) (w: wstate) (h: H.cycle_history) (e: wevent) 
 /// **The safety theorem of weak arrays**: along a weak run whose program
 /// stores only kept values, the run invariant and the invariant of weak
 /// arrays hold at every state.
-#push-options "--z3rlimit 40 --fuel 1 --ifuel 1"
+#push-options "--z3rlimit 60 --fuel 1 --ifuel 1"
 let rec winv_along (none: U64.t) (h0: H.cycle_history) (#w0: wstate) (#es: list wevent) (#w1: wstate)
                    (rn: wrun none w0 es w1)
   : Lemma (requires winv none w0 h0 /\ wstores_along none h0 rn)
@@ -975,8 +975,12 @@ let rec winv_along (none: U64.t) (h0: H.cycle_history) (#w0: wstate) (#es: list 
   = match rn with
     | WDone _ -> ()
     | WStep #_ #_ #_ #w1' rn' e w2 _ ->
+      let h' = whistory_along none h0 rn' in
       winv_along none h0 rn';
-      wstep_keeps_winv none w1' (whistory_along none h0 rn') e w2
+      assert (wstores_in_kept w1' h' e);
+      assert (wstep none w1' e w2);
+      wstep_keeps_winv none w1' h' e w2;
+      assert (whistory_along none h0 rn == wupdate_history none h' w1' e w2)
 #pop-options
 
 /// The start: no weak array yet.
