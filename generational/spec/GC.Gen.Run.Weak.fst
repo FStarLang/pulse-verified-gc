@@ -25,6 +25,7 @@ open GC.Spec.Fields
 open GC.Gen.MinorHeap
 open GC.Gen.Ephe.Defs
 open GC.Gen.Ephe
+open GC.Gen.Ephe.Mark
 
 module U64 = FStar.UInt64
 module L = FStar.List.Tot
@@ -37,29 +38,6 @@ module SL = GC.Spec.SweepPhase.Slice
 /// ---------------------------------------------------------------------------
 /// The collector's moves
 /// ---------------------------------------------------------------------------
-
-/// Same blocks, recoloured: no infix block either.
-let recoloured_no_infix (g g': heap)
-  : Lemma (requires no_infix_block g /\ objects zero_addr g' == objects zero_addr g /\
-                    (forall (x: obj_addr). Seq.mem x (objects zero_addr g) ==> SPI.same_block g g' (hd_address x)))
-          (ensures no_infix_block g')
-  = let k (x: obj_addr) : Lemma (Seq.mem x (objects zero_addr g') ==> ~(is_infix x g'))
-      = if Seq.mem x (objects zero_addr g') then begin
-          is_infix_spec x g; is_infix_spec x g'; tag_of_object_spec x g; tag_of_object_spec x g'
-        end in
-    FStar.Classical.forall_intro k
-
-/// **Marking keeps `ephe_ok`** (stop-the-world: nothing listed nor named is
-/// blue, and marking frees nothing).
-let mark_keeps_ephe_ok (none: U64.t) (ms: minor_state) (g g': heap) (sp sp': MP.scan_pos)
-                       (hd: U64.t) (l: list obj_addr)
-  : Lemma (requires well_formed_heap g /\ GC.Spec.MarkPhase.Slice.mark_steps g sp g' sp' /\
-                    no_infix_block g /\ ephe_ok none free_stw ms g hd l)
-          (ensures no_infix_block g' /\ ephe_ok none free_stw ms g' hd l)
-  = MPC.mark_steps_keep_blocks g g' sp sp';
-    free_stw_ok ();
-    recoloured_no_infix g g';
-    ephe_transport none free_stw free_stw ms g g' hd l
 
 /// **A sweep slice keeps `ephe_ok`**, from the cursor `c` to the cursor
 /// `c'` it leaves (`free_incremental` there).
@@ -152,8 +130,9 @@ let set_key_ok (none: U64.t) (free: free_def) (ms: minor_state) (g: heap) (hd: U
 
 /// **The marking of a stop-the-world collection, then the clean** with the
 /// fuel the bridge passes (`UINT64_MAX`): the kept list is chained and its
-/// keys are `key_ok` at the start of the sweep, and every key erased named a
-/// block marking left white (`clean_ok`).
+/// keys are `key_ok` at the start of the sweep, every key erased named a
+/// block marking left white, and the data erased named one or belonged to
+/// an ephemeron one of whose keys did (`clean_ok`).
 let mark_then_clean (none: U64.t) (ms: minor_state) (g gm: heap) (sp sp': MP.scan_pos)
                     (hd: U64.t) (l: list obj_addr)
   : Lemma (requires well_formed_heap g /\ GC.Spec.MarkPhase.Slice.mark_steps g sp gm sp' /\
@@ -161,9 +140,12 @@ let mark_then_clean (none: U64.t) (ms: minor_state) (g gm: heap) (sp sp': MP.sca
           (ensures (let (g', hd') = clean none gm hd (pow2 64 - 1) in
                     ephe_ok none finc ms g' hd' (kept_of gm l) /\
                     SPI.same_heads gm g' /\ outside gm (kept_of gm l) g' /\
-                    (forall (y: obj_addr) (i: nat). L.memP y l /\ 1 <= i /\ i < U64.v (wosize_of_object y gm) ==>
+                    (forall (y: obj_addr) (i: nat). L.memP y l /\ 2 <= i /\ i < U64.v (wosize_of_object y gm) ==>
                        field g' y i == field gm y i \/
-                       (dead_target gm (field gm y i) /\ field g' y i == none /\ ~(is_white y gm)))))
+                       (dead_target gm (field gm y i) /\ field g' y i == none /\ ~(is_white y gm))) /\
+                    (forall (y: obj_addr). L.memP y l ==>
+                       field g' y 1 == field gm y 1 \/
+                       (data_rel gm y /\ field g' y 1 == none /\ ~(is_white y gm)))))
   = mark_keeps_ephe_ok none ms g gm sp sp' hd l;
     list_fits l;
     clean_ok none ms gm hd l (pow2 64 - 1)

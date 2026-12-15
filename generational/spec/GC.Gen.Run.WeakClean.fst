@@ -56,7 +56,8 @@ let rec clear_from_keeps (none: U64.t) (r: real_state) (h: H.cycle_history) (g0:
   : Lemma (requires PD.run_invariant r h /\ r.phase == Ph.Sweeping zero_addr /\
                     SPI.same_heads g0 r.memory.major /\ eblock g0 x /\ ~(is_white x g0) /\
                     n <= U64.v (wosize_of_object x g0))
-          (ensures PD.run_invariant (WM.with_major r (clear_from none r.memory.major x i n)) h)
+          (ensures PD.run_invariant (WM.with_major r (clear_from none r.memory.major x i n)) h /\
+                   SPI.same_heads g0 (clear_from none r.memory.major x i n))
           (decreases (n - i))
   = let g = r.memory.major in
     if i >= n then ()
@@ -78,6 +79,39 @@ let rec clear_from_keeps (none: U64.t) (r: real_state) (h: H.cycle_history) (g0:
       end
       else clear_from_keeps none r h g0 x (i + 1) n
     end
+#pop-options
+
+/// Setting the data of a non-white ephemeron to `none`, when due.
+#push-options "--z3rlimit 60 --fuel 0 --ifuel 0"
+let clear_data_keeps (none: U64.t) (rel: bool) (r: real_state) (h: H.cycle_history) (g0: heap) (x: obj_addr)
+  : Lemma (requires PD.run_invariant r h /\ r.phase == Ph.Sweeping zero_addr /\
+                    SPI.same_heads g0 r.memory.major /\ eblock g0 x /\ ~(is_white x g0))
+          (ensures PD.run_invariant (WM.with_major r (clear_data none rel r.memory.major x)) h /\
+                   SPI.same_heads g0 (clear_data none rel r.memory.major x))
+  = let g = r.memory.major in
+    same_heads_obj g0 g x;
+    field_in_body g x 1;
+    let a : hp_addr = U64.uint_to_t (U64.v x + 8) in
+    if rel || dead_target g (read_word g a) then begin
+      store_field_keeps r h g0 x 1 none;
+      eblock_not_closure g0 x;
+      body_write g 0UL x 1 none;
+      SPM.same_heads_trans g0 g (write_word g a none)
+    end
+#pop-options
+
+/// The clean of one non-white ephemeron (`clean_one`).
+#push-options "--z3rlimit 60 --fuel 0 --ifuel 0"
+let clean_one_keeps (none: U64.t) (r: real_state) (h: H.cycle_history) (g0: heap) (x: obj_addr) (n: nat)
+  : Lemma (requires PD.run_invariant r h /\ r.phase == Ph.Sweeping zero_addr /\
+                    SPI.same_heads g0 r.memory.major /\ eblock g0 x /\ ~(is_white x g0) /\
+                    n <= U64.v (wosize_of_object x g0))
+          (ensures PD.run_invariant (WM.with_major r (clean_one none r.memory.major x n)) h)
+  = let g = r.memory.major in
+    let rel = any_dead g x 2 n in
+    clear_from_keeps none r h g0 x 2 n;
+    let g1 = clear_from none g x 2 n in
+    clear_data_keeps none rel (WM.with_major r g1) h g0 x
 #pop-options
 
 /// What `clean_inv` gives for this.
@@ -129,8 +163,8 @@ let rec clean_go_keeps (none: U64.t) (r0: real_state) (h: H.cycle_history) (g0 g
         clean_go_keeps none r0 h g0 g1 hd1 (field g0 x 0) ki lst r' (fuel - 1)
       end else begin
         black_step none g0 g hd x ki lst r';
-        clear_from_keeps none (clean_r r0 g) h g0 x 1 (U64.v (wosize_of_object x g));
-        clean_go_keeps none r0 h g0 (clear_from none g x 1 (U64.v (wosize_of_object x g))) hd (field g0 x 0)
+        clean_one_keeps none (clean_r r0 g) h g0 x (U64.v (wosize_of_object x g));
+        clean_go_keeps none r0 h g0 (clean_one none g x (U64.v (wosize_of_object x g))) hd (field g0 x 0)
           (kp_of ki lst) (Some x) r' (fuel - 1)
       end
 #pop-options

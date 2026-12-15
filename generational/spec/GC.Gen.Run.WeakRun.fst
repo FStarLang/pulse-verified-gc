@@ -248,7 +248,7 @@ let recolour_keeps (none: U64.t) (ms: minor_state) (g g': heap) (hd: U64.t) (el:
           (ensures no_infix_block g' /\ ephe_ok none free_stw ms g' hd el /\
                    blocks_kept free_stw free_stw g g')
   = free_stw_ok ();
-    RW.recoloured_no_infix g g';
+    GC.Gen.Ephe.Mark.recoloured_no_infix g g';
     ephe_transport none free_stw free_stw ms g g' hd el
 
 /// ---------------------------------------------------------------------------
@@ -572,6 +572,20 @@ let slice_keeps_winv (none: U64.t) (w: wstate) (h: H.cycle_history) (b: nat) (w'
     slots_transport r.memory.major r'.memory.major w.el w.eslots
 #pop-options
 
+/// A field of a listed ephemeron after the clean: as it was, so not a
+/// nursery pointer, or `none`.
+let clean_field_not_young (none: U64.t) (g g': heap) (el: list obj_addr) (x: obj_addr) (i: nat)
+  : Lemma (requires none_ok none /\ no_young g el /\ L.memP x el /\ 1 <= i /\
+                    i < U64.v (wosize_of_object x g) /\
+                    (forall (y: obj_addr) (j: nat). L.memP y el /\ 2 <= j /\ j < U64.v (wosize_of_object y g) ==>
+                       field g' y j == field g y j \/
+                       (dead_target g (field g y j) /\ field g' y j == none /\ ~(is_white y g))) /\
+                    (forall (y: obj_addr). L.memP y el ==>
+                       field g' y 1 == field g y 1 \/
+                       (data_rel g y /\ field g' y 1 == none /\ ~(is_white y g))))
+          (ensures ~(GB.is_young (field g' x i)))
+  = if i = 1 then () else assert (2 <= i)
+
 /// **The clean**, the sweep's notion of free after it.
 #push-options "--z3rlimit 100 --fuel 0 --ifuel 0"
 let clean_keeps_winv (none: U64.t) (w: wstate) (h: H.cycle_history) (w': wstate)
@@ -589,16 +603,20 @@ let clean_keeps_winv (none: U64.t) (w: wstate) (h: H.cycle_history) (w': wstate)
     covered_empty g w.el;
     SPI.same_heads_facts g g';
     let ny (x: obj_addr) (i: nat)
-      : Lemma (L.memP x l' /\ 1 <= i /\ i < U64.v (wosize_of_object x g') ==> ~(GB.is_young (field g' x i)))
-      = if L.memP x l' && 1 <= i && i < U64.v (wosize_of_object x g') then begin
-          free_stw_ok ();
-          kept_of_mem g w.el x;
-          segment_mem free_stw g w.hd w.el 0UL;
-          eblock_of_ephe free_stw g x;
-          same_heads_obj g g' x
-        end
+      : Lemma (requires L.memP x l' /\ 1 <= i /\ i < U64.v (wosize_of_object x g'))
+              (ensures ~(GB.is_young (field g' x i)))
+      = free_stw_ok ();
+        kept_of_mem g w.el x;
+        segment_mem free_stw g w.hd w.el 0UL;
+        eblock_of_ephe free_stw g x;
+        same_heads_obj g g' x;
+        clean_field_not_young none g g' w.el x i
     in
-    FStar.Classical.forall_intro_2 ny;
+    let ny2 (x: obj_addr) (i: nat)
+      : Lemma (L.memP x l' /\ 1 <= i /\ i < U64.v (wosize_of_object x g') ==> ~(GB.is_young (field g' x i)))
+      = FStar.Classical.move_requires (ny x) i
+    in
+    FStar.Classical.forall_intro_2 ny2;
     covered_empty g' l';
     slots_empty g' l'
 #pop-options
