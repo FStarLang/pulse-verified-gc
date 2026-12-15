@@ -5141,9 +5141,8 @@ them as they are.
   The function is `allocg`'s body with a constant Fill (TopRt's
   `fill_const`, `ynew_const`) and no room test.  It returns the block, or 0
   when the heap has no room (no event).
-  - **Risk:** `Gl.alloc_g` and the Fill lemmas may be stated for
-    `allocg`'s table-room case.  If they need room, a constant-Fill variant
-    of the glue lemma goes into a new spec module, not into `CodeFFGlue`.
+  - (Risk resolved in D2: `Gl.alloc_g` asks for no table room, so no new
+    glue lemma was needed.)
 - `grow_rt c nt ncap`: the table copied into the caller's array `nt`
   (`ncap >= tcap`).  It returns `{ c with tb = nt; tcap = ncap }`, and the
   old array goes back to the caller (TopRt's `with_tbl`, `tbl_prefix`).
@@ -5156,11 +5155,10 @@ them as they are.
   `start3`).  On the empty nursery its own collection cannot fail
   (`cyng == ms0 ==> ok`).  The major roots are the bridge's, under
   `Gl.mr_ok`.
-- `sweep_rt c budget`: `sweepg`, passed on as is.  `full_rt`: `start_rt`,
-  one unbounded `sliceg` (`GI.unbounded`), then `sweepg` in a loop until
-  `fin`.  Termination is trusted (§18.13 item 6), so a Pulse `while`
-  suffices.  An alternative is a budget that provably ends the sweep, like
-  TopRt's `sweep_moves`; it is needed only if the loop proves awkward.
+- `sweep_rt c budget`: `sweepg`, then whether the run is idle.
+  `full_rt`: `start_rt`, then `finish_rt` (marking to its end, then the sweep
+  to its end), in loops whose termination is trusted (§18.13 item 6).  See
+  D2 below for how this was built.
 - `init_rt`: `initg` without the zeroing.  It requires that the heap is
   zero (`is_heap heap (Seq.create heap_size 0uy)`), and then calls
   `FFTop.initf`'s own steps after `zero_heap` (`init_words`, `init_hdr`,
@@ -5168,10 +5166,11 @@ them as they are.
   the only trusted part is its precondition: `calloc` zeroes
   `[zero_addr, end)`, and nothing reads below `zero_addr`.  This is better
   than pinc's hooked C (option 1 there), which trusts the C itself.
-  - **Risk:** `initf`'s steps may not be reachable from outside `FFTop`.
-    The fallback is pinc's option 1, a hooked `nozero` copy of the C.
-- `phase_rt`: not needed.  FFGen keeps akhil's `phase_ref`, so the bridge
-  reads `ps_kind` exactly as today (0 idle, 1 sweeping, 2 marking).
+  - (Risk resolved in D2: `initf`'s steps are reachable, and `init_rt` is
+    proved.)
+- `phase_rt`: the bridge could read `ps_kind` itself, since FFGen keeps
+  akhil's `phase_ref` (0 idle, 1 sweeping, 2 marking).  D2 added it anyway,
+  because the loops of `finish_rt` need the phase as a proved fact.
 
 `FFRt` depends only on `FFGen`, `FFTop` and the spec glue.  Like TopRt, it
 copies the helpers it needs and does not depend on the witness modules.
@@ -5180,7 +5179,7 @@ copies the helpers it needs and does not depend on the witness modules.
 `GC.Spec.Top.FFRtExample`.  From a fresh state (`init_rt` on a zero heap):
 - three blocks by `alloc_rt`;
 - the table grown by `grow_rt`;
-- a major-to-young store by `writeg` (which must now remember it);
+- (not built in D2) a major-to-young store by `writeg`, see D2 below;
 - `minor_rt` with one young root, written back;
 - `full_rt`;
 - a cycle step by step, with a minor collection in each phase (marking,
@@ -5212,15 +5211,15 @@ reused where they fit.
 - **Risk:** `writeg` takes `gcs` by value.  `gcs` holds akhil's
   `gen_heap_t` record (about a dozen words) plus three more.  On the
   `caml_modify` path that is a struct copy per write, as `write3`'s 160
-  bytes were (pinc §18.27: about 40 cycles per write).  If the barrier
-  breaks the 5% rule, `writeg` needs a by-reference form like pinc's
-  `write3r`.  That is a change to FFGen's code (not its statement), so it
-  needs the user's approval.
+  bytes were (pinc §18.27: about 40 cycles per write).  The user's
+  decision (2026-12-15): a by-reference form of `writeg`, like pinc's
+  `write3r`, is made only if measurement shows that the barrier breaks
+  the 5% rule.
 
 **The bridge mode and switch.**  First-fit mode gets a driver switch,
-`VERGC_FF=gen` (the new route) against `akhil` (today's path, the
-default until the testsuite and the bench pass).  The name is open.  In
-`gen` mode, in `alloc_gen.c`:
+`VERGC_FF=1` (the FFGen route) against `VERGC_FF=0` (today's path).  The
+default is 0 (the user's decision, 2026-12-15).  In mode 1, in
+`alloc_gen.c`:
 - *Start-up:* the arrays as today, the table from `calloc` (1024 entries),
   then `init_rt` in place of the hand-written blue block.
 - *Major allocation:* `alloc_rt` with `Val_unit`.  0 takes the usual
@@ -5252,7 +5251,7 @@ default until the testsuite and the bench pass).  The name is open.  In
   the spirit of pgc-promo's `VERGC_MINOR=compare`.  It is worth building
   only if a test fails in a way the checks do not explain.
 
-**The remembered set.**  In `gen` mode the verified table `c.tb` holds
+**The remembered set.**  In `VERGC_FF=1` mode the verified table `c.tb` holds
 every remembered slot in the major heap: `writeg` remembers by `young_tr`
 (D1), and `side` ties the table to the model's `crem`.  `caml_ref_table`
 holds only slots outside both heaps (static data), as in pinc's pages mode,
@@ -5273,8 +5272,9 @@ That audit is redone on this branch's runtime patch.
 - Base: this branch is PR #66's head, whose bridge has neither pgc-promo's
   stw split of `full_gc` nor pinc's pages mode.  Route D's mode is
   written fresh here, taking pinc's code as the template, without merging
-  either branch.  **Decision for the user:** this, or rebasing onto
-  `sheera/pages-promotion-runtime`.
+  either branch, or rebased onto `sheera/pages-promotion-runtime`.  The
+  user's decision (2026-12-15): the base is chosen at the bridge
+  checkpoint (D4).
 
 **What stays trusted** (§18.5, §18.13):
 - the program's obligations (items 1-2);
@@ -5293,25 +5293,26 @@ path.  Neither does pgc-promo's `fshape` trust (FFMinorGen, its B+), because
 
 **What it does not do.**  akhil's composed `major_slice`, `start_cycle`
 (except as `startg` calls it, at the empty nursery) and `modify_field` are
-no longer run in `gen` mode, rather than proved instances.  Options B2, C1
+no longer run in `VERGC_FF=1` mode, rather than proved instances.  Options B2, C1
 and E1 of the scoping note can bring them back later.
 
 **Checkpoints.**
 - **D1 (this checkpoint, 2026-12-14):** the young-address fix in
   `GC.Impl.FFGen`, and this plan.
-- **D2:** `GC.Impl.FFRt` and its witness (`FFRtExample`, spec and
-  impl).  Seeds 0, 1 and 2, no `--retry`, rlimit 40 or below, each proof
-  below 75% of its limit; added to `ROOT_MODULES`.
+- **D2 (done, 2026-12-15):** `GC.Impl.FFRt` and its witness
+  (`FFRtExample`, spec and impl).  Seeds 0, 1 and 2, no `--retry`, rlimit
+  40 or below, each proof below 75% of its limit; added to
+  `ROOT_MODULES`.  See below.
 - **D3:** extraction.  `Extract.fst`, the Makefile bundle, and the
   snapshot, where only additions are allowed; the C compiles with the
   runtime's flags.
-- **D4:** the bridge, stw `gen` mode.
+- **D4:** the bridge, stw `VERGC_FF=1` mode.
   - Start-up, allocation, the barrier with growth, minor and full
     collection, the weak refusal, and the `caml_ref_table` audit.
   - `make test` and `make test-native` with `VERGC_CHECK_NURSERY=1`.
   - A quick measure of the barrier and the minor collection against akhil's
     path.
-- **D5:** incremental `gen` mode: start, slices, minor collections in
+- **D5:** incremental `VERGC_FF=1` mode: start, slices, minor collections in
   every phase, and the room check.
   - The tests, including tiny-slice runs (`VERGC_SLICE_WORDS`).
 - **D6 (only on request):** the OCaml testsuite in both modes, and the
@@ -5356,3 +5357,116 @@ Checks:
   - `NurseryShapeWitness` (`¬ minor_heap_shape` on both nurseries)
     verified in 0.5 s, against the first witness's `.checked` file in a
     throwaway copy of the cache.
+
+**D2 done (2026-12-15): `GC.Impl.FFRt` and its witness.**  F* only: no C
+or bridge changed.  No incremental-GC module and no PR #66 module
+(`FFGen` included) changed.
+
+`GC.Impl.FFRt`: each function goes from `crepg` to `crepg`, so every
+runtime event is a run of the top model.
+- `init_rt` is `FFGen.initg` without the zeroing.
+  - It calls `initf_zero`, which is `FFTop.initf` after its `zero_heap`.
+  - Its precondition is `GI.is_gen_heap c.gh d b PAl.zero_heap fp`, with
+    the mark state at that heap.  That the heap is zero is its only trusted
+    part (the runtime's `calloc`).
+- `alloc_rt` is `EAlloc wz tag (rep wz v)`, with `w = concv v` not young.
+  - It is `allocg` with the constant Fill `fill_const` and no table-room
+    test.
+  - The table is not touched (`tbl_const`: `CM.ynew_s` of a constant
+    non-young Fill is empty).
+  - It returns the block, or 0 with no change.
+- `grow_rt` gives the state with the new table (`with_tbl`).  The old array
+  goes back to the caller.
+- `minor_rt` is `FFGen.minor_run`, then its first `k0` words copied back
+  into the caller's `yr`.
+  - It ensures `roots_back`: they are the first `kof es` words of
+    `Gl.roots_after`.
+  - False means `stoppedg`, the model's `OutOfRoom`.
+- `start_rt` is `FFGen.startg` (`EMinor`, `EStart`); the result is
+  `started es`.
+- `phase_rt` returns `ps_kind`.  `kind_eq` gives: 0 is idle, 1 sweeping,
+  2 or more marking.
+- `sweep_rt` is `FFGen.sweepg` with the budget, then `phase_rt`.  It
+  returns true exactly when the run is idle, and otherwise the run still
+  sweeps.
+  - FFGen's own postcondition does not say this; `sw_phase` proves it
+    (`CF.slice_cfg`, and `step` of `EEnd` is idle, by `last_step`).
+- `finish_rt`, from any phase, is `mark_all` (mark slices with the all-ones
+  budget while marking), then `sweep_all` (`sweep_rt` while sweeping).
+  Afterwards the run is idle.
+- `full_rt`, at idle, is `start_rt` then `finish_rt`.  Its result is
+  `cycled`: the run after the start and then the rest, idle; or
+  `stoppedg`.  It never fails on an empty nursery.
+
+Changes from the plan:
+- `mark_all`, `sweep_all`, `finish_rt` and `full_rt` are Pulse `divergent`
+  functions, partial correctness: their loops have no termination measure.
+  - Two facts are not in FFGen's postconditions: that `sliceg` with the
+    all-ones budget ends marking, and that a sweep budget ends the sweep.
+  - Termination of the collector was already trusted (§18.13 item 6).
+  - A caller of these functions is divergent too, the witness included.
+    The bridge calls them from C.
+- `cycled` does not record that `EHandover` is among the events, as
+  pinc's does; it records idleness only.
+- `finish_rt` (any phase to idle) and `phase_rt` are new.  The bridge needs
+  `finish_rt` for incremental mode's `finish_cycle_now`.
+- The witness does no major-to-young store.  `writeg` remembers by
+  `young_tr`, whose refinement is `young_u64`'s, so the proof covers that
+  store.  Building a witness of it would need a model run with a young value
+  written into a major block; pinc's witness has none either.
+
+Witness (vacuity rule), `GC.Impl.FFRtExample` with
+`GC.Spec.Top.FFRtExample` (the model's side):
+- `fresh` builds akhil's record and a 16-entry table, then calls
+  `init_rt` on a zero heap.
+- `seven` performs the first seven events of `FFWInc.es_inc`:
+  - A = [1; 1] and B = [1] by `alloc_rt`;
+  - C = [B] and K (a closure with an infix header) by `allocg`;
+  - the table moved to 32 entries by `grow_rt`;
+  - A.0 := B and A.1 := the infix pointer into K by `writeg`;
+  - roots [A].
+- Then `ff_gen_end`, and `CodeExample.nontrivial` of those seven events.
+- `full_rt` on the roots [A], which cannot fail (`CodeExample.start7`: the
+  nursery is empty).
+- At idle: roots dropped, a young block holding 1 (`yallocg`), and
+  `minor_rt` with that block's word as its one young root (`yroot_word`:
+  8 below the bump pointer).
+- Then roots dropped, `start_rt` with no roots (`no_roots`), the same
+  young minor collection during the cycle, and `finish_rt`.
+- `ff_gen_end` of the idle run that results.
+
+A collection that promotes, or a start after one, needs a major allocation
+that the model does not promise here.  So, as in pinc, the run goes on only
+while each succeeds.  The result says: true, an idle run, `end_ok`, and the
+seven events non-trivial; or false.
+
+Checks:
+- `gmake _cache/GC.Impl.FFRtExample.fst.checked`, with the Makefile's
+  flags: all three modules verified.
+- Each at seeds 0, 1 and 2, one at a time, without `--retry`, with
+  `--query_stats` (`--z3refresh` for the impl modules), under
+  `caffeinate -i`:
+  - `FFRt` took 54 s at each seed, `FFRtExample` (spec) 9.5 s, and
+    `FFRtExample` (impl) 51-57 s.  No query failed.
+  - No admits or assumes.  Every rlimit is 20 or 40.
+
+The largest share of the rlimit, at seeds 0, 1 and 2:
+
+| Function | Seed 0 | Seed 1 | Seed 2 |
+|---|---|---|---|
+| `FFRt.grow_rt` | 0.07/20 | 0.12/20 | 0.41/20 (2%) |
+| `FFRt.initf_zero` | 0.40/20 (2%) | 0.40/20 | 0.40/20 |
+| `FFRt.minor_rt` | 0.28/40 | 0.28/40 | 0.24/40 |
+| `FFRt.alloc_rt` | 0.06/40 | 0.06/40 | 0.06/40 |
+| `FFRtExample.ffrt_example` (impl) | 10.1/40 (25%) | 10.1/40 | 10.1/40 |
+| `FFRtExample.cycle_rest` (impl) | 4.2/40 | 7.4/40 | 8.2/40 (20%) |
+| `FFRtExample.fresh_block` (spec) | 1.3/40 | 1.2/40 | 1.3/40 (3%) |
+
+No other function of `FFRt` reaches 2%.
+
+The spec module's `yalloc_ok` first used 86% of its rlimit at seed 1.  It
+was split into `value1`, `fill1`, `store1` and `ey_w`, and now stays below
+3%; the impl witness was rechecked after the split.  No module depends on
+the three new ones, and `FFGen`, `FFTop` and the incremental-GC modules
+are unchanged, so nothing else needed checking.  `FFRt` and both example
+modules are in `ROOT_MODULES`.
