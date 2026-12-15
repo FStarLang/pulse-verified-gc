@@ -716,14 +716,22 @@ let estep_keeps (none: U64.t) (w: wstate) (e: eevent) (w': wstate)
 /// shape, the invariant of the ephemerons (data included) and the
 /// remembered slots hold at every state (and idle and mid-sweep, the whole
 /// run invariant against the anchored history: `to_winv`).
-#push-options "--z3rlimit 40 --fuel 1 --ifuel 1"
+#push-options "--z3rlimit 20 --fuel 1 --ifuel 1"
+let erun_step (none: U64.t) (#w0: wstate) (#es: list eevent) (#w1: wstate)
+              (rn: erun none w0 es w1) (e: eevent) (w2: wstate) (p: squash (estep none w1 e w2))
+  : Lemma (estores_along none (EStep rn e w2 p) <==> estores_along none rn /\ estores_ok w1 e)
+  = ()
+#pop-options
+
+#push-options "--z3rlimit 40 --fuel 0 --ifuel 1"
 let rec einv_along (none: U64.t) (#w0: wstate) (#es: list eevent) (#w1: wstate) (rn: erun none w0 es w1)
   : Lemma (requires einv none w0 /\ estores_along none rn)
           (ensures einv none w1)
           (decreases rn)
   = match rn with
     | EDone _ -> ()
-    | EStep #_ #_ #_ #w1' rn' e w2 _ ->
+    | EStep #_ #_ #_ #w1' rn' e w2 p ->
+      erun_step none rn' e w2 p;
       einv_along none rn';
       estep_keeps none w1' e w2
 #pop-options
