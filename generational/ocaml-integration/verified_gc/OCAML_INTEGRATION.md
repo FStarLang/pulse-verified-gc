@@ -1265,7 +1265,8 @@ nursery object) at the phase's notion of free.
 - **Marking** (`GC.Gen.Ephe.Mark`): `darken_pass` keeps the collector's
   state (`GC.Gen.Barrier.darken_phase_shape`), the mark cache and `ephe_ok`
   (`darken_go_ok`); `ephe_mark_slice` keeps `gc_state` and `ephe_ok`, its
-  heap is the mark slice's, or the pass's after it (`ephe_slice_post`).
+  heap is the mark slice's, or the pass's after it, at the slice's scan
+  position (`GC.Gen.Ephe.Mark.ephe_slice_post`).
   **Termination**: a pass that darkens something takes the mark weight down
   (two per white block, one per grey), the mark moves never take it up
   (`mark_steps_weight`), so with an unbounded budget a slice that leaves
@@ -1307,15 +1308,47 @@ there is a weak array the program runs at `Idle` only (stop-the-world).
 `free_stw` while the clean is due, else at the phase's notion of free -- the
 sweep's cursor after the clean, `free_stw` again once the last slice reaches
 `Idle`) hold at every state, with every key in the nursery remembered;
-`weak_get_storable`: what `Weak.get` returns may be stored.  These runs do
-not include the ephemeron marking passes nor the release after a minor
-collection: their darkening is outside the run invariant's snapshot
-accounting (the data of an ephemeron is not reachable from the roots at
-the start of the cycle), so the run-level invariant of ephemerons with data
-would be memory safety alone; it is not proved.  `run`, the run invariant
-and the end-to-end theorems over `GC.Gen.Run.Step` are unchanged: `project`
-turns a weak run with no weak array and no weak event into a base run over
-the same real states, so they apply to it as they stand.
+`weak_get_storable`: what `Weak.get` returns may be stored.  `run`, the run
+invariant and the end-to-end theorems over `GC.Gen.Run.Step` are unchanged:
+`project` turns a weak run with no weak array and no weak event into a base
+run over the same real states, so they apply to it as they stand.
+
+Runs with ephemerons with data (`GC.Gen.Run.EpheRun`, stop-the-world: the
+program and minor collections at `Idle` only) add to these events
+`EMinor` (the minor collection, the pass over the key slots, then the
+release of the data, with the drop flags `young_key_drops` computes and
+the data slots of the remembered slots' ephemerons, `data_of`),
+`EpheMark` (a mark slice with the ephemeron marking: `ephe_slice_post`,
+the clean due when it ends marking) and `SetData` / `GetData` /
+`UnsetData` / `BlitData` (stores and reads of field 1; a young value stored
+is remembered).  The ephemeron marking darkens data reachable only through
+an ephemeron, a no-scan block, so in no snapshot: the run invariant's
+snapshot accounting against the cycle's start (`MPC.within_snapshot` while
+marking, then `sweep_in_snapshot`, then every allocated block kept) does not
+hold along these runs.  What is kept, `einv`: at every state the collector's
+shape (`PD.phase_shape`: the heap well formed at the phase's notion of free
+-- no field of a block in use names a free block --, the free list, the
+mark and sweep invariants, the remembered set, the walk), `ephe_ok` with the
+data, the remembered slots, and the nursery empty away from `Idle`; idle
+and mid-sweep, the whole run invariant against the history anchored at the
+current state (no snapshot, every block in use counted as allocated during
+the cycle; `anchor_inv`), so the preservation proofs of the program's
+events, minor collections, starts, sweep slices and the clean are reused as
+they stand.  What is dropped is the accounting against the cycle's start,
+which says that what a cycle keeps was reachable from the roots at its
+start -- completeness (`cycle_lossless`, the simulation, observational
+equivalence), not safety: with ephemerons, what a cycle keeps is what is
+reachable through live ephemerons too, an ephemeron-aware snapshot that is
+not modelled.  `einv_along`: along such a run whose program stores only
+values naming blocks in use, `einv` holds at every state (`einv_initial` at
+the start); `get_data_storable`: what `GetData` returns may be stored;
+`project`: a run with no ephemeron and no ephemeron event is a base run.
+The bridge's two ephemeron obligations follow from `einv`: when
+`ephe_mark_slice` runs, `ephe_ok` stop-the-world, no infix block, and the
+list shorter than `UINT64_MAX` (`mark_pre`); every slot the release may
+write is the data address of a listed ephemeron (`release_listed`, with
+`data_of_exists` and `data_of_unique`: `ephe + 8` for the table entry
+`{ephe, offset}` is that address).
 
 `tests/weak_arrays.ml` and `tests/ephemerons.ml` (differential against
 stock; under `VERGC_MAJOR=incremental` they check that the first
@@ -1347,6 +1380,7 @@ keep true in between. How this runtime meets each:
 | **Nursery allocation** keeps the nursery's shape and the cross-generation condition | The nursery is allocated only after the cycle's own minor collection (before `start_cycle`), so every nursery object was initialised from reachable values: none points at an object pending free. |
 | **The minor collection's arguments** (`minor_slots_ok`) | The forwarding array is zeroed before every call; the remembered set is `caml_ref_table`, reset after every minor collection (so it never names a slot in an object that was unreachable when marking ended); its young targets are added to the roots; the roots come from `caml_do_roots`, which marking used too. The table may list a field more than once (`caml_modify` adds it again after young -> immediate -> young); the contract allows repeats, so the bridge does not deduplicate. |
 | **`phase_ref` is written only by the collector** | `alloc_gen.c` only reads it (`vergc_idle`, `vergc_marking`, `vergc_sweeping`, `vergc_allocation_color`). |
+| **The ephemerons** (`ephe_mark_slice`'s `ephe_ok`, no infix block, fuel; `release_young_data`'s data slots): the ghost list, head and remembered key slots of `GC.Gen.Run.EpheRun` are `caml_ephe_list_head`'s chain, `Caml_state->ephe_ref_table`'s `ephe + offset`, and `ephe_datas[i]` is entry `i`'s `ephe + 8` | `weak.c` links each new ephemeron at the head and records `{ephe, offset}` for every young key or data it stores (`do_set`); only the clean unlinks (verified); the table is emptied after every minor collection. Given that correspondence, the preconditions are proved from the run invariant (`EpheRun.mark_pre`, `release_listed`, `data_of_unique`); the correspondence itself, like `gc_state`'s with the C heap, is not. |
 
 Known holes, shared with stop-the-world (docs/known-issues.md): weak arrays
 and ephemerons are not supported incrementally (creating one is fatal, see
