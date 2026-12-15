@@ -929,6 +929,8 @@ let set_keeps_winv (none: U64.t) (w: wstate) (h: H.cycle_history) (x: obj_addr) 
     segment_mem free_stw g w.hd w.el 0UL;
     eblock_of_ephe free_stw g x;
     RW.set_key_ok none free_stw ms g w.hd w.el x i v;
+    field_in_body g x i;
+    FStar.Math.Lemmas.lemma_mod_plus (U64.v x) i 8;
     let a : hp_addr = U64.uint_to_t (U64.v x + i * 8) in
     let g' = write_word g a v in
     assert (set_field g x i v == g');
