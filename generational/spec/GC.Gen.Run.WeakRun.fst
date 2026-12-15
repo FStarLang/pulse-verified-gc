@@ -133,7 +133,7 @@ let wstep (none: U64.t) (w: wstate) (e: wevent) (w': wstate) : prop =
       ev_ok w e /\ step w.rs e w'.rs /\ w' == { w with rs = w'.rs }
   | WeakCreate size a ->
       at_program_point w /\ size >= 2 /\ ~(is_allocated w.rs.memory (Major a)) /\
-      step w.rs (Alloc InMajor abstract_tag_t size (ephe_init none w.hd size)) w'.rs /\
+      step w.rs (Alloc InMajor abstract_tag_t size (ephe_init none w.hd size) (Major a)) w'.rs /\
       is_allocated w'.rs.memory (Major a) /\
       w' == { w with rs = w'.rs; hd = a; el = a :: w.el }
   | WeakSet x i v ->
@@ -161,7 +161,7 @@ let wupdate_history (none: U64.t) (h: H.cycle_history) (w: wstate) (e: wevent) (
   match e with
   | Ev (Minor roots) -> H.update_history h w.rs (Minor roots) (WM.minor_after w.rs roots)
   | Ev e -> H.update_history h w.rs e w'.rs
-  | WeakCreate size _ -> H.update_history h w.rs (Alloc InMajor abstract_tag_t size (ephe_init none w.hd size)) w'.rs
+  | WeakCreate size a -> H.update_history h w.rs (Alloc InMajor abstract_tag_t size (ephe_init none w.hd size) (Major a)) w'.rs
   | _ -> h
 
 let rec whistory_along (none: U64.t) (h0: H.cycle_history) (#w0: wstate) (#es: list wevent) (#w1: wstate)
@@ -748,13 +748,15 @@ let program_keeps_winv (none: U64.t) (w: wstate) (h: H.cycle_history) (e: event)
     shape_of r' (H.update_history h r e r');
     free_stw_ok ();
     match e with
-    | Alloc InNursery tag size init ->
+    | Alloc InNursery tag size init _ ->
       if Nil? w.el then program_nil none w w'
       else begin
         nursery_alloc_core none r r' tag size init w.hd w.el;
         program_idle none w w'
       end
-    | Alloc InMajor tag size init ->
+    | Alloc InMajor _ _ _ (Nursery _) -> ()
+    | Alloc InMajor tag size init (Major x) ->
+      major_alloc_at_step r tag size init x r';
       if Nil? w.el then program_nil none w w'
       else begin
         major_alloc_keeps none r r' tag size init w.hd w.el;
@@ -776,7 +778,7 @@ let program_keeps_winv (none: U64.t) (w: wstate) (h: H.cycle_history) (e: event)
         nursery_write_core none r r' o i v w.hd w.el;
         program_idle none w w'
       end
-    | Read _ _ -> ()
+    | Read _ _ _ -> ()
     | SetRoots _ -> ()
 #pop-options
 
@@ -837,9 +839,10 @@ let create_keeps_winv (none: U64.t) (w: wstate) (h: H.cycle_history) (size: nat)
           (ensures winv none w' (wupdate_history none h w (WeakCreate size a) w'))
   = let r = w.rs in
     let r' = w'.rs in
-    let e = Alloc InMajor abstract_tag_t size (ephe_init none w.hd size) in
+    let e = Alloc InMajor abstract_tag_t size (ephe_init none w.hd size) (Major a) in
     abstract_not_scannable ();
-    PI.alloc_keeps_run_invariant r h InMajor abstract_tag_t size (ephe_init none w.hd size) r';
+    major_alloc_at_step r abstract_tag_t size (ephe_init none w.hd size) a r';
+    PI.alloc_keeps_run_invariant r h InMajor abstract_tag_t size (ephe_init none w.hd size) (Major a) r';
     shape_of r h;
     shape_of r' (H.update_history h r e r');
     free_stw_ok ();

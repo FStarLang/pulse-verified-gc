@@ -192,7 +192,7 @@ let read_roots_keep_sim_inv r h im ids e pe r' =
   assert (forall (b: block_addr). ids' b == ids b);
   I.ideal_step_wf im pe;
   match e, pe with
-  | Read _ _, I.Read _ _ ->
+  | Read _ _ _, I.Read _ _ _ ->
       represents_ext r h im ids ids'
   | SetRoots _, I.SetRoots rs ->
       FStar.Classical.forall_intro (FStar.Classical.move_requires (set_roots_reachable im rs));
@@ -207,7 +207,7 @@ let read_roots_keep_sim_inv r h im ids e pe r' =
 /// Reads agree
 /// ---------------------------------------------------------------------------
 
-let reads_agree_state r h im ids obj i =
+let reads_agree_state r h im ids obj i c =
   assert (I.reachable im obj);
   eliminate exists (b: block_addr). ids b == Some obj
   with begin
