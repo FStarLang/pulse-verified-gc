@@ -981,24 +981,34 @@ let wstep_keeps_winv (none: U64.t) (w: wstate) (h: H.cycle_history) (e: wevent) 
     | Clean -> clean_keeps_winv none w h w'
 #pop-options
 
+/// One step of a weak run, unfolded: its history and its program
+/// obligation (kept in a small context, so the induction below need not
+/// unfold the run's definitions next to `winv`'s).
+#push-options "--z3rlimit 20 --fuel 1 --ifuel 1"
+let wrun_step (none: U64.t) (h0: H.cycle_history) (#w0: wstate) (#es: list wevent) (#w1: wstate)
+              (rn: wrun none w0 es w1) (e: wevent) (w2: wstate) (p: squash (wstep none w1 e w2))
+  : Lemma (whistory_along none h0 (WStep rn e w2 p) ==
+             wupdate_history none (whistory_along none h0 rn) w1 e w2 /\
+           (wstores_along none h0 (WStep rn e w2 p) <==>
+             wstores_along none h0 rn /\ wstores_in_kept w1 (whistory_along none h0 rn) e))
+  = ()
+#pop-options
+
 /// **The safety theorem of weak arrays**: along a weak run whose program
 /// stores only kept values, the run invariant and the invariant of weak
 /// arrays hold at every state.
-#push-options "--z3rlimit 60 --fuel 1 --ifuel 1"
+#push-options "--z3rlimit 40 --fuel 0 --ifuel 1"
 let rec winv_along (none: U64.t) (h0: H.cycle_history) (#w0: wstate) (#es: list wevent) (#w1: wstate)
                    (rn: wrun none w0 es w1)
   : Lemma (requires winv none w0 h0 /\ wstores_along none h0 rn)
           (ensures winv none w1 (whistory_along none h0 rn))
           (decreases rn)
   = match rn with
-    | WDone _ -> ()
-    | WStep #_ #_ #_ #w1' rn' e w2 _ ->
-      let h' = whistory_along none h0 rn' in
+    | WDone _ -> assert_norm (whistory_along none h0 (WDone #none w0) == h0)
+    | WStep #_ #_ #_ #w1' rn' e w2 p ->
+      wrun_step none h0 rn' e w2 p;
       winv_along none h0 rn';
-      assert (wstores_in_kept w1' h' e);
-      assert (wstep none w1' e w2);
-      wstep_keeps_winv none w1' h' e w2;
-      assert (whistory_along none h0 rn == wupdate_history none h' w1' e w2)
+      wstep_keeps_winv none w1' (whistory_along none h0 rn') e w2
 #pop-options
 
 /// The start: no weak array yet.
