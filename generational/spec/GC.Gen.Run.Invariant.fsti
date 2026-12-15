@@ -101,10 +101,10 @@ val initial_run_invariant (_: unit)
 /// **An allocation keeps it** (nursery or major), the new major block among
 /// the blocks allocated since.
 val alloc_keeps_run_invariant (r: real_state) (h: cycle_history)
-    (site: alloc_site) (tag: I.tag_t) (size: nat) (init: seq U64.t) (r': real_state)
-  : Lemma (requires run_invariant r h /\ stores_in_kept r h (Alloc site tag size init) /\
-                    step r (Alloc site tag size init) r')
-          (ensures run_invariant r' (update_history h r (Alloc site tag size init) r'))
+    (site: alloc_site) (tag: I.tag_t) (size: nat) (init: seq U64.t) (b: block_addr) (r': real_state)
+  : Lemma (requires run_invariant r h /\ stores_in_kept r h (Alloc site tag size init b) /\
+                    step r (Alloc site tag size init b) r')
+          (ensures run_invariant r' (update_history h r (Alloc site tag size init b) r'))
 
 /// **A write keeps it** (the barrier, a raw no-scan store, or a nursery
 /// store).
@@ -149,16 +149,19 @@ val run_invariant_along (h0: cycle_history) (#r0: real_state) (#es: list event) 
 
 /// (`write_major_fields`, `alloc_then_init`: in `GC.Gen.Run.Invariant.Defs`.)
 
-/// **`alloc_phase` is a direct major allocation**: when the allocator finds a
-/// block, the allocation followed by the initialising writes of storable
-/// values is a `major_alloc_step` -- properties (1)-(4).  So every run of
-/// the real allocator is a run of `step`; a change of policy only needs to
-/// meet (1)-(4).
+/// **`alloc_phase` is a direct major allocation at the address it
+/// returns**: when the allocator finds a block, the allocation followed by
+/// the initialising writes of storable values is a `major_alloc_at` the
+/// allocator's `obj_out` -- properties (1)-(4) there.  So every run of the
+/// real allocator, recording the addresses it returns, is a run of `step`;
+/// a change of policy only needs to meet (1)-(4) at the address it returns.
 val alloc_phase_major_alloc_step (r: real_state) (tag: I.tag_t) (size: nat) (init: seq U64.t)
   : Lemma (requires phase_shape r /\ size >= 1 /\ Seq.length init == size /\ tag <> infix_tag /\
                     init_storable r tag init /\
                     (AC.alloc_phase r.memory.major r.free_list r.phase size tag).SA.obj_out <> 0UL)
-          (ensures major_alloc_step r tag size init (alloc_then_init r tag size init))
+          (ensures (let a = (AC.alloc_phase r.memory.major r.free_list r.phase size tag).SA.obj_out in
+                    U64.v a >= U64.v mword /\ U64.v a < heap_size /\ U64.v a % U64.v mword == 0 /\
+                    major_alloc_at r tag size init a (alloc_then_init r tag size init)))
 
 /// ---------------------------------------------------------------------------
 /// At idle: the cycle is lossless
