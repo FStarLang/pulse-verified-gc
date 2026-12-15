@@ -126,6 +126,7 @@ extern uintnat caml_major_heap_increment;  /* `i`, 4.14's heap increment (major_
 /* --- Patched externs from GC_Gen_Impl.c --- */
 #include "GC_Spec_ZeroAddr.h"  /* zero_addr, heap_size_u64 */
 #include "profiling_counters.h"
+#include "ff_bridge.h"   /* VERGC_FF=1: the FFGen route (ff_bridge.c) */
 extern size_t queue_size_sz;
 
 /* --- Globals --- */
@@ -376,6 +377,7 @@ static void ensure_heap(void) {
     read_major_mode();
     nursery_check = env_flag("VERGC_CHECK_NURSERY");
     if (nursery_check && stats_enabled) atexit(print_nursery_check);
+    vergc_ff_read_mode(major_incremental);
 
     /* --- Major heap --- */
     size_t major_words = 32 * 1024 * 1024;  /* 256 MB / 8 = 32M words */
@@ -405,8 +407,10 @@ static void ensure_heap(void) {
     uint64_t total_words_u64 = (uint64_t)major_words;
     uint64_t wosize = total_words_u64 - 1;
     uint64_t blue_hdr = (wosize << 10) | (2ULL << 8) | 0ULL;  /* blue, tag 0 */
-    *(uint64_t *)major_base = blue_hdr;
-    *(uint64_t *)(major_base + 8) = 0;  /* free list terminator */
+    if (!vergc_ff) {   /* VERGC_FF=1: init_rt writes it, on a zero heap */
+        *(uint64_t *)major_base = blue_hdr;
+        *(uint64_t *)(major_base + 8) = 0;  /* free list terminator */
+    }
 
     uint64_t initial_fp = zero_addr + 8;
 
@@ -556,6 +560,8 @@ static void ensure_heap(void) {
      * pointers untracked and causing stale minor addresses after GC. */
     if (caml_page_table_add(In_heap, major_base, major_base + major_bytes) != 0)
         caml_fatal_error("verified gen GC: page table registration failed");
+
+    if (vergc_ff) vergc_ff_init();
 
     caml_gc_message(0x20, "Verified gen GC: major=%luMB minor=%luKB\n",
                     (unsigned long)(major_bytes / (1024*1024)),
@@ -1063,7 +1069,9 @@ static void collect_minor_roots_and_refs(void) {
                 uint64_t off = v64 - (uint64_t)(uintptr_t)minor_base;
                 root_reserve();
                 root_values[root_count] = off;
-                root_locs[root_count] = NULL;
+                /* VERGC_FF=1: only slots outside both heaps are in this
+                 * table (major slots are writeg's): a root, written back. */
+                root_locs[root_count] = vergc_ff ? *r : NULL;
                 root_count++;
             }
         }
@@ -1351,7 +1359,9 @@ static uint64_t do_minor_gc_core(void) {
         size_t n_slots = (size_t)(tbl->ptr - tbl->base);
         _Static_assert(sizeof(value *) == sizeof(uint64_t),
             "ref_table optimization requires LP64 (sizeof(value*)==8)");
-        promote_ok = minor_collect(gc_gen_heap, root_values,
+        promote_ok = vergc_ff
+            ? vergc_ff_minor(root_values, root_locs, (size_t)root_count, gc_fwd_arr, gc_queue)
+            : minor_collect(gc_gen_heap, root_values,
                                    (size_t)root_count, gc_fwd_arr,
                                    gc_queue,
                                    (uint64_t *)tbl->base, n_slots);
@@ -1375,7 +1385,7 @@ static uint64_t do_minor_gc_core(void) {
      * weren't).  Write the new major addresses back to the actual OCaml
      * root slots so the mutator sees promoted objects. */
     PROF_START(writeback);
-    write_back_rewritten_roots(root_values);
+    if (!vergc_ff) write_back_rewritten_roots(root_values);  /* VERGC_FF=1: done */
     PROF_END(writeback);
 
     /* 7. Clear ref_table */
@@ -1599,6 +1609,7 @@ static int vergc_modify_counted(value *fp, value val) {
 
 int vergc_modify(value *fp, value val) {
     if (vergc_in_major(fp)) {
+        if (vergc_ff) return vergc_ff_write(fp, val);
         if (__builtin_expect(stats_enabled, 0)) return vergc_modify_counted(fp, val);
         return modify_field(&gc_gen_heap, (uint64_t)(uintptr_t)fp, (uint64_t)val);
     }
@@ -1613,6 +1624,7 @@ int vergc_modify(value *fp, value val) {
  * garbage).  In the verified major heap this is the extracted
  * `initialize_field`. */
 int vergc_initialize(value *fp, value val) {
+    if (vergc_in_major(fp) && vergc_ff) return vergc_ff_write(fp, val);
     if (vergc_in_major(fp))
         return initialize_field(&gc_gen_heap, (uint64_t)(uintptr_t)fp, (uint64_t)val);
     *fp = val;
@@ -1687,7 +1699,9 @@ static void do_full_gc_stw(void) {
         size_t n_slots = (size_t)(tbl->ptr - tbl->base);
         _Static_assert(sizeof(value *) == sizeof(uint64_t),
             "ref_table optimization requires LP64 (sizeof(value*)==8)");
-        bool ok = full_gc(gc_gen_heap, roots_for_gc, (size_t)root_count,
+        bool ok = vergc_ff
+            ? vergc_ff_full(root_values, root_locs, (size_t)root_count, gc_fwd_arr, gc_queue)
+            : full_gc(gc_gen_heap, roots_for_gc, (size_t)root_count,
                           gc_fwd_arr, gc_queue, (uint64_t *)tbl->base, n_slots);
         if (!ok) {
             free(roots_for_gc);
@@ -1699,7 +1713,7 @@ static void do_full_gc_stw(void) {
     }
 
     PROF_START(writeback);
-    write_back_forwarded_roots();
+    if (!vergc_ff) write_back_forwarded_roots();  /* VERGC_FF=1: done */
     PROF_END(writeback);
 
     nursery_end();
@@ -1781,7 +1795,8 @@ void *verified_allocate_minor(mlsize_t wosize, uint8_t tag) {
     }
 
     PROF_START(minor_alloc);
-    uint64_t result = minor_alloc(gc_gen_heap.minor, (uint64_t)wosize, (uint64_t)tag);
+    uint64_t result = vergc_ff ? vergc_ff_yalloc((uint64_t)wosize, (uint64_t)tag)
+                               : minor_alloc(gc_gen_heap.minor, (uint64_t)wosize, (uint64_t)tag);
     PROF_END(minor_alloc);
 
     if (result == 0) {
@@ -1819,7 +1834,8 @@ static void major_heap_exhausted_hint(void) {
  * the phase record (its cached swept_tail) are updated in place. */
 static uint64_t allocate_timed(mlsize_t wosize, uint8_t tag) {
     PROF_START(major_alloc);
-    uint64_t r = allocate(gc_gen_heap.major, gc_gen_heap.fp_ref, gc_gen_heap.phase_ref,
+    uint64_t r = vergc_ff ? vergc_ff_alloc((uint64_t)wosize, (uint64_t)tag)
+               : allocate(gc_gen_heap.major, gc_gen_heap.fp_ref, gc_gen_heap.phase_ref,
                           (uint64_t)wosize, (uint64_t)tag);
     PROF_END(major_alloc);
     return r;

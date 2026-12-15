@@ -23,10 +23,12 @@ NATIVE_CFLAGS  = $(CFLAGS) -DNATIVE_CODE
 VPATH = $(SNAPSHOT)
 
 OBJECTS = GC_Gen_Impl.o GC_Gen_Base_GC_Spec_GC_Lib_Header_GC_Lib_Address.o \
-          krmlinit.o compat.o alloc_gen.o
+          krmlinit.o compat.o alloc_gen.o ff_bridge.o
 NATIVE_OBJECTS = $(OBJECTS:.o=.n.o)
 
 all: libvergc_gen.a libvergc_gen_native.a
+
+alloc_gen.o alloc_gen.n.o ff_bridge.o ff_bridge.n.o: ff_bridge.h
 
 %.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@

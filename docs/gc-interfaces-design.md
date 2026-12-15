@@ -5307,7 +5307,8 @@ and E1 of the scoping note can bring them back later.
 - **D3 (done, 2026-12-15):** extraction.  `Extract.fst`, the Makefile
   bundle, and the snapshot, where only additions are allowed; the C
   compiles with the runtime's flags.  See below.
-- **D4:** the bridge, stw `VERGC_FF=1` mode.
+- **D4 (done, 2026-12-15):** the bridge, stw `VERGC_FF=1` mode.  See
+  below.
   - Start-up, allocation, the barrier with growth, minor and full
     collection, the weak refusal, and the `caml_ref_table` audit.
   - `make test` and `make test-native` with `VERGC_CHECK_NURSERY=1`.
@@ -5585,3 +5586,165 @@ Array sizes in C:
   `initf_zero`, `mark_all` and `sweep_all`, and `FFMinor`'s, `FFForward`'s
   and `TopMinor`'s functions.  Custard does not make definitions private
   for a module with no interface, as pinc noted.
+
+**D4 done (2026-12-15): the stw bridge, `VERGC_FF=1`.**  The base is this
+branch, per the user's decision at this checkpoint.  No F* statement or
+proof and no incremental-GC module changed.  `VERGC_FF=0`, the default, is
+today's path: the hooks below are branches on `vergc_ff`, and the
+integration tests pass in that mode as before.
+
+What changed:
+- **New `verified_gc/ff_bridge.c` and `ff_bridge.h`** hold the whole mode.
+  Another open PR changes `alloc_gen.c` heavily, so `alloc_gen.c` gets only
+  single-branch hooks (25 lines added, 9 removed):
+  - `ensure_heap` reads the mode (`vergc_ff_read_mode`).  With
+    `VERGC_FF=1` it skips its two hand-written heap words (the blue block
+    and the free-list terminator) and ends with `vergc_ff_init`.
+  - `collect_minor_roots_and_refs`: a `caml_ref_table` slot's young target
+    is a root whose slot is known, so that it is written back.
+  - `do_minor_gc_core` calls `vergc_ff_minor` and `do_full_gc_stw` calls
+    `vergc_ff_full`; neither does its own write-back in this mode.
+  - The barrier (`vergc_modify`, `vergc_initialize`) on a major slot calls
+    `vergc_ff_write`.
+  - Allocation: `allocate_timed` calls `vergc_ff_alloc`, and
+    `verified_allocate_minor` calls `vergc_ff_yalloc`.
+- `verified_gc/Makefile`: `ff_bridge.o` added.
+- `snapshot/krmlinit.c`: `GC_Impl_Pages_TopMinor_fsz` is now the nursery's
+  words, set wherever `queue_size_sz` is, including on native code's window.
+- `runtime_gen.patch`: pinc's refusal (§18.29 there) was ported, with one
+  difference.
+  - `misc.h` declares `VERGC_NO_WEAK()` and `VERGC_NO_FINALISERS()`;
+    `weak.c` (`caml_ephemeron_create`) and `finalise.c`
+    (`generic_final_register`) call them first.
+  - Pinc's macros call `caml_fatal_error` at once.  Here they call
+    `vergc_no_weak` and `vergc_no_finalisers` in `ff_bridge.c`, which stop
+    only when `VERGC_FF=1`, so that mode 0 behaves as before.
+  - Nothing else in the patch changed.
+
+`VERGC_FF=1` with `VERGC_MAJOR=incremental` is a fatal error until D5.
+
+What each runtime event is:
+
+| Event | Call | Note |
+|---|---|---|
+| start-up | `init_rt` | on the `calloc`'d heap, with nothing written to it first |
+| major allocation | `alloc_rt` | Fill `Val_unit`; 0 takes the usual path (a full collection, a retry, then `Out_of_memory`) |
+| young allocation, bytecode's slow path | `yallocg` | Fill `Val_unit`; the inline fast paths and native `young_ptr` are unchanged |
+| `caml_modify`, `caml_initialize`, `caml_array_fill` on a major slot | `writeg` on the field's block | `grow_rt` doubles the table when `writeg` returns false, then `writeg` again; the returned struct is kept and the old table freed |
+| minor collection | `minor_rt` | the young roots written back in place, in order |
+| full collection | `minor_rt`, then `full_rt` | `full_rt` on the major roots, with no young root |
+
+**The remembered set.**  The verified table holds every remembered slot in
+the major heap.  `vergc_modify` and `vergc_initialize` return 0 for a major
+slot, so `caml_ref_table` receives only slots outside both heaps (native
+code's static data).  The audit of this branch's patch:
+- `add_to_ref_table` is called only after `vergc_modify` (`caml_modify`,
+  `caml_array_fill`) or `vergc_initialize` (`caml_initialize`) returns
+  true.  The weak tables (`ephe_ref_table`) cannot fill, since ephemerons
+  are refused.
+- The bridge reads `caml_ref_table` as extra young roots, written back to
+  their slots, and empties it after each collection.
+
+**Changes from the plan:**
+1. **Finding a field's block, the block map (new trusted glue).**
+   `caml_modify` gives only the field's address; `writeg` needs the block
+   and the index.
+   - `ff_bridge.c` keeps one bit per heap word, set at a block's header,
+     and for each 64-word card the header of the block covering the card's
+     first word.  A lookup reads one word of the bitmap and at most one card
+     entry.
+   - A block is recorded when it appears: `alloc_rt`'s blocks, and each
+     block `minor_rt` promotes (read from the forwarding array).
+     Recording sets the block's bit, clears its fields' bits and points its
+     cards at it.  Major blocks never move and two live blocks never
+     overlap, so a live block's entries stay right while it lives.
+   - `intern.c` takes one block from `caml_alloc_shr` and writes the
+     headers of the values it rebuilds inside it, back to back.  For a
+     field past the first value, the lookup walks that header chain forward
+     and records each value it passes.
+   - `VERGC_CHECK_HEAP=1` checks every lookup against the block's header.
+     Over the integration tests, 36,110,808 lookups were checked, with no
+     failure.
+   - Today's path is not affected: its `modify_field` takes the address
+     only.
+   - Not measured yet.  It adds one pass over the forwarding array per
+     minor collection (`promoted_words` already makes one) and O(size / 64)
+     work per major allocation.
+2. **`max_young_wosize`.**  The spec's value is 128 (`GC.Gen.Base`), so
+   `yallocg` refused young blocks of 129 to 256 words, which OCaml makes:
+   `incremental_sweep`, run stw, stopped with "minor allocation
+   unexpectedly returned OOM".
+   - `GC.Gen.Base.fsti` declares it abstract.  The proofs use only `n >= 1`
+     and `(n + 1) * 8 <= minor_heap_size`.
+   - So `vergc_ff_init` sets the extracted global to `Max_young_wosize`
+     (256), as `minor_heap_size_u64` is set from the runtime.  The interface
+     fact holds: `ensure_heap` keeps the nursery, and native code's window
+     (`VERGC_WINDOW_MIN`), at least 257 words.
+   - Mode 0 never reads it, and keeps 128.
+3. **The refusal applies only with `VERGC_FF=1`** (see above), so that
+   mode 0 stays exactly as today; pinc's refusal is unconditional.
+4. **`young allocation`** is `yallocg` only on bytecode's slow path.  The
+   inline fast path (`Alloc_small` in `memory.h`) and native code's
+   `young_ptr` bump the nursery without calling the bridge, as before.
+   They are trusted, as in the plan.
+5. **Full collection and the forwarding array.**  `full_rt` begins with a
+   minor collection of the empty nursery, which zeroes the forwarding
+   array.  `vergc_ff_full` restores it afterwards, so that `alloc_gen.c`
+   counts the words promoted from it as on its own path.
+6. **Not done here:** the quick measurement of the barrier and the minor
+   collection against akhil's path.  This checkpoint's request did not
+   include it, so it moves to D5 or D6.
+
+**What `ff_bridge.c` trusts:**
+- `init_rt`'s precondition, a zero heap: `calloc`, and `ensure_heap`
+  writes nothing into the heap first in this mode.
+- The block map.  `writeg` is given the block holding the field and its
+  index, as worked out above.
+- The program's events are the ones the wrappers see:
+  - raw stores into a new block of values that are not young (stock's
+    rule; the model sees the Fill `Val_unit`);
+  - the runtime's own header writes (`intern.c` re-tiling, `Obj.set_tag`),
+    as on every verified path;
+  - the inline young fast paths.
+- The roots:
+  - the young roots given to `minor_rt` are the program's roots that are
+    nursery blocks (as offsets, in `caml_do_roots`' order), plus the young
+    targets of the `caml_ref_table` slots;
+  - the major roots given to `full_rt` are the roots that are major blocks
+    after the minor collection (`Gl.mr_ok`).
+- Runtime constants: `fsz` and `max_young_wosize` from the nursery, as
+  `minor_heap_size_u64` already is.
+- Termination of `full_rt`'s loops (§18.13 item 6).
+- A false `minor_rt` or `full_rt` (the model's `OutOfRoom`) is fatal, as a
+  failed promotion is today.
+The heap's invariant, the remembered set's soundness and the
+representation are the wrappers' postconditions.
+
+Tests, one at a time, under `caffeinate -i`:
+- **Integration tests** (`make test` and `make test-native`), with
+  `VERGC_FF=1 VERGC_CHECK_NURSERY=1 VERGC_CHECK_HEAP=1`, then
+  `VERGC_FF=1` alone, then `VERGC_FF=0`:
+  - Native passes in all three.
+  - Bytecode with `VERGC_FF=0` passes.
+  - Bytecode with `VERGC_FF=1` (both runs) passes everything except
+    `no_scan`.  Its section 4 calls `Gc.finalise`, so the refusal stops it.
+    Every other step passes: infix closures, `make_vect_barrier`,
+    `tiny_globals` (intern), `gc_explicit`, `large_alloc_garbage`,
+    `gray_overflow`, the five differential tests (same output as stock),
+    and the smoke tests.
+    `make test` stops at `no_scan`, so these runs used `make -i`.
+- **The OCaml testsuite**, stw, `VERGC_FF=1`, after
+  `ci/build-verified-toolchain.sh`: 2912 passed, 77 failed (60 expected,
+  17 new), 41 skipped, 3141 considered.
+  - The 17 new failures are 9 tests, each stopped by the refusal ("weak
+    references and ephemerons are not supported with VERGC_FF=1", or
+    "finalisers are not supported with VERGC_FF=1"):
+    `backtrace/backtraces_and_finalizers` (native),
+    `basic/opt_variants`, `lib-bigarray/weak_bigarray`,
+    `lib-hashtbl/htbl`, `lib-marshal/intern_final`, `misc/ephe_infix`,
+    `misc/ephe_issue9391`, `misc/finaliser` and `misc/weaktest`.
+  - They are the same 9 tests, and the same counts, as pinc's pages mode
+    with the refusal (pinc §18.29).  No other test fails newly.
+  - 6 expected failures passed: `lib-systhreads/eintr` (2),
+    `output-complete-obj/test` (2), `typing-modules/merge_constraint` and
+    `unboxed-primitive-args/test`.
