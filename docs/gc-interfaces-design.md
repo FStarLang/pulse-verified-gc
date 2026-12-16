@@ -5314,7 +5314,7 @@ and E1 of the scoping note can bring them back later.
   - `make test` and `make test-native` with `VERGC_CHECK_NURSERY=1`.
   - A quick measure of the barrier and the minor collection against akhil's
     path.
-- **D5:** incremental `VERGC_FF=1` mode: start, slices, minor collections in
+- **D5 (done, 2026-12-15):** incremental `VERGC_FF=1`.  See below.
   every phase, and the room check.
   - The tests, including tiny-slice runs (`VERGC_SLICE_WORDS`).
 - **D6 (only on request):** the OCaml testsuite in both modes, and the
@@ -5621,7 +5621,8 @@ What changed:
     only when `VERGC_FF=1`, so that mode 0 behaves as before.
   - Nothing else in the patch changed.
 
-`VERGC_FF=1` with `VERGC_MAJOR=incremental` is a fatal error until D5.
+`VERGC_FF=1` with `VERGC_MAJOR=incremental` was a fatal error until D5
+(below).
 
 What each runtime event is:
 
@@ -5748,3 +5749,75 @@ Tests, one at a time, under `caffeinate -i`:
   - 6 expected failures passed: `lib-systhreads/eintr` (2),
     `output-complete-obj/test` (2), `typing-modules/merge_constraint` and
     `unboxed-primitive-args/test`.
+
+**D5 done (2026-12-15): incremental `VERGC_FF=1`.**  No F* statement or
+proof and no incremental-GC module changed.  As in D4, all the code is in
+`ff_bridge.c`, and `alloc_gen.c` gets two more one-line hooks.  The bridge's
+pacing (when a slice runs and its budget: `paced_slice`, `stw_slice`,
+`finish_cycle_now`, `ensure_room_for_promotion`) is mode 0's, unchanged;
+only the calls change:
+
+| Mode 0 | `VERGC_FF=1` | Where |
+|---|---|---|
+| `start_cycle(root_values)` after a minor collection | `start_rt` on the major roots, with no young root (the nursery is empty) | `start_major_cycle` |
+| `major_slice(budget)` | phase 2 (marking): `FFGen.sliceg(budget)`, reported not idle; phase 1 (sweeping): `sweep_rt(budget)`, idle when it returns true; phase 0: idle | `run_major_slice` |
+| the phase | `phase_ref`, the same cell that `phase_rt` reads | `vergc_idle`, `vergc_marking`, `vergc_sweeping` |
+| minor collection, in or out of a cycle | `minor_rt` (D4) | `do_minor_gc_core` |
+| finishing a cycle | `run_major_slice(UINT64_MAX)` until idle, as in mode 0; that is `finish_rt`'s loop, written in C | `finish_cycle_now` |
+| full collection | finish the cycle in progress, then a minor collection, `start_rt`, and finishing that cycle, as mode 0 does | `do_full_gc` |
+| barrier while marking | `writeg`, which greys (D4) | `vergc_modify`, `vergc_initialize` |
+
+Mode 0's `major_slice` does what the wrappers do, case by case: marking is
+`mark_slice_at` (the same `mark_slice`, then Sweeping from the heap's
+first block), and sweeping is the same `sweep_slice_impl`.  So the pacing's
+reading of the phase, the cursor and the mark counters
+(`run_major_slice`'s statistics, `model_heap_fit`) is unchanged.
+
+Trusted, in addition to D4's list:
+- The cycle's roots: `start_rt` is given, through their locations, the
+  roots of the minor collection that has just run (the program's roots and
+  the young targets of `caml_ref_table`).  As in mode 0, they are read
+  right after that collection, with no mutator step in between.  A root
+  without a location is a fatal error.
+- Stores into slots outside both heaps (roots, static data) do not darken
+  while marking, as in mode 0: the roots were darkened when the cycle
+  started.
+- The bridge's choice of when and how far to slice (the pacing) is outside
+  the model, which allows a slice of any budget at any time.
+- `start_rt` begins with a minor collection of the empty nursery, which
+  zeroes the forwarding array.  `ff_start` saves and restores it (as
+  `vergc_ff_full` already did, and now shares).
+
+Statistics: in mode 1 the barrier's own counters (`modify_mid_mark`,
+`barrier_darken`) stay 0, because `vergc_ff_write` does not count.  The
+other `vergc-major` counters are the same as in mode 0.
+
+Tests, one at a time, under `caffeinate -i`, all with
+`VERGC_MAJOR=incremental`:
+- **Integration tests** (`make -i test`, `make -i test-native`) with
+  `VERGC_FF=1 VERGC_CHECK_HEAP=1 VERGC_CHECK_NURSERY=1`, then `VERGC_FF=1`
+  alone, then `VERGC_FF=0`:
+  - All pass, except bytecode `no_scan` in mode 1 (its `Gc.finalise`,
+    refused, as in D4).
+  - The differential tests' `REQUIRE_MID_SWEEP`, `REQUIRE_MID_MARK` and
+    `REQUIRE_MARKS_ENDED` checks pass, so the cycles really ran in slices
+    through `sliceg` and `sweep_rt`.  For example, `write_barrier`
+    bytecode, with `VERGC_SLICE_MIN_WORDS=64 MINOR_HEAP_WORDS=32768`, ran
+    72 cycles with 923 mark slices and 3012 sweep slices.
+  - The block-map check made 61,786,225 lookups (bytecode) and 47,227,475
+    (native), with no failure.
+- **The OCaml testsuite**, incremental, `VERGC_FF=1`, compared with
+  `ci/expected-failures.txt` and `ci/expected-failures-incremental.txt`:
+  2912 passed, 77 failed (60 expected, 17 new), 41 skipped, 3141
+  considered.
+  - The 17 new failures are the same 9 tests as in D4's stw run, each
+    stopped by the refusal (checked in each test's output).
+  - The 6 expected failures that passed are the same as in stw.
+- **A build pitfall, now handled.** `ci/build-verified-toolchain.sh` does not relink the
+  native tools (`ocamltest`, `ocamlopt.opt`, `ocamlc.opt`, `tools/*.opt`)
+  when only the runtime library changes.  The first incremental run
+  therefore ran D4's `ocamltest`, which refused incremental mode, and the
+  run considered 0 tests.  Those tools were deleted and rebuilt, and the
+  rebuilt tools were checked for the old code before the run counted here.
+  D4's stw run is not affected: its tools held D4's final code, and every
+  test program links the current runtime.

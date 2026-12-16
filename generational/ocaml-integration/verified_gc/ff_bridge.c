@@ -99,10 +99,8 @@ static void ff_read_mode_once(void) {
 }
 
 void vergc_ff_read_mode(int incremental) {
+    (void)incremental;   /* both modes run with VERGC_FF=1 (D4 stw, D5 incremental) */
     ff_read_mode_once();
-    if (vergc_ff && incremental)
-        caml_fatal_error("verified gen GC: VERGC_FF=1 runs stop-the-world only "
-                         "(VERGC_MAJOR=incremental is not supported with it yet)");
 }
 
 /* Weak references, ephemerons and finalisers (runtime/weak.c,
@@ -406,16 +404,11 @@ bool vergc_ff_minor(const uint64_t *roots, value *const *locs, size_t n,
  * ends.  full_rt's minor collection zeroes the forwarding array; it is
  * restored afterwards, so that alloc_gen.c reads the words promoted from
  * it as on its own path. */
-bool vergc_ff_full(const uint64_t *roots, value *const *locs, size_t n,
-                   uint64_t *fa, uint64_t *q) {
-    if (!vergc_ff_minor(roots, locs, n, fa, q)) return false;
-    size_t nfa = GC_Impl_Pages_TopMinor_fsz;
-    if (nfa > fa_saved_cap) {
-        fa_saved = (uint64_t *)realloc(fa_saved, nfa * sizeof(uint64_t));
-        if (!fa_saved) caml_fatal_error("verified gen GC: cannot save the forwarding array");
-        fa_saved_cap = nfa;
-    }
-    memcpy(fa_saved, fa, nfa * sizeof(uint64_t));
+/* The major roots, read through their locations after the minor collection
+ * (a young root's slot now holds its promoted copy): the roots that are
+ * major blocks (Gl.mr_ok); the others (immediates, static data) are not the
+ * collector's. */
+static size_t ff_major_roots(value *const *locs, size_t n) {
     if (pm_cap < n + 1) {
         pm_cap = n + 1;
         pm_vals = (uint64_t *)realloc(pm_vals, pm_cap * sizeof(uint64_t));
@@ -423,11 +416,56 @@ bool vergc_ff_full(const uint64_t *roots, value *const *locs, size_t n,
     }
     size_t km = 0;
     for (size_t i = 0; i < n; i++) {
+        if (locs[i] == NULL)
+            caml_fatal_error("verified gen GC: VERGC_FF: a root without its location");
         uint64_t v = (uint64_t)*locs[i];
         if (v >= zero_addr + 8 && v < heap_size_u64 && v % 8 == 0) pm_vals[km++] = v;
     }
+    return km;
+}
+
+/* start_rt (finish = 0) or full_rt (finish = 1) on the major roots, the
+ * nursery empty (a minor collection has just run).  Both begin with a minor
+ * collection of the empty nursery, which zeroes the forwarding array: it is
+ * restored, so that alloc_gen.c counts what the real minor collection
+ * promoted from it, as on its own path. */
+static bool ff_start(value *const *locs, size_t n, uint64_t *fa, uint64_t *q, int finish) {
+    size_t nfa = GC_Impl_Pages_TopMinor_fsz;
+    if (nfa > fa_saved_cap) {
+        fa_saved = (uint64_t *)realloc(fa_saved, nfa * sizeof(uint64_t));
+        if (!fa_saved) caml_fatal_error("verified gen GC: cannot save the forwarding array");
+        fa_saved_cap = nfa;
+    }
+    memcpy(fa_saved, fa, nfa * sizeof(uint64_t));
+    size_t km = ff_major_roots(locs, n);
     uint64_t no_young = 0;
-    bool ok = GC_Impl_FFRt_full_rt(ff_gcs(), fa, q, &no_young, 0, pm_vals, km);
+    bool ok = finish
+        ? GC_Impl_FFRt_full_rt(ff_gcs(), fa, q, &no_young, 0, pm_vals, km)
+        : GC_Impl_FFRt_start_rt(ff_gcs(), fa, q, &no_young, 0, pm_vals, km);
     memcpy(fa, fa_saved, nfa * sizeof(uint64_t));
     return ok;
+}
+
+/* Incremental (D5): the start of a cycle, right after a minor collection
+ * (alloc_gen.c's start_major_cycle), on that collection's roots. */
+bool vergc_ff_start(value *const *locs, size_t n, uint64_t *fa, uint64_t *q) {
+    return ff_start(locs, n, fa, q, 0);
+}
+
+/* Incremental (D5): one slice of `budget` words, as GC.Gen.Impl.major_slice
+ * in mode 0: marking, sliceg (the phase becomes Sweeping when the marking
+ * ends; the slice still reports not idle); sweeping, sweep_rt.  Returns
+ * whether the collector is idle afterwards. */
+bool vergc_ff_slice(uint64_t budget) {
+    GC_Impl_FFGen_gcs c = ff_gcs();
+    uint64_t k = GC_Impl_FFRt_phase_rt(c);
+    if (k == 0) return true;
+    if (k >= 2) { (void)GC_Impl_FFGen_sliceg(c, budget); return false; }
+    return GC_Impl_FFRt_sweep_rt(c, budget);
+}
+
+bool vergc_ff_full(const uint64_t *roots, value *const *locs, size_t n,
+                   uint64_t *fa, uint64_t *q) {
+    if (!vergc_ff_minor(roots, locs, n, fa, q)) return false;
+    return ff_start(locs, n, fa, q, 1);
 }

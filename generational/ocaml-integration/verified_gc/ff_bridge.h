@@ -19,6 +19,9 @@ bool     vergc_ff_minor(const uint64_t *roots, value *const *locs, size_t n,
                         uint64_t *fa, uint64_t *q);
 bool     vergc_ff_full(const uint64_t *roots, value *const *locs, size_t n,
                        uint64_t *fa, uint64_t *q);
+/* Incremental (D5). */
+bool     vergc_ff_start(value *const *locs, size_t n, uint64_t *fa, uint64_t *q);
+bool     vergc_ff_slice(uint64_t budget);
 
 /* Called by runtime/weak.c and runtime/finalise.c at creation: fatal with
  * VERGC_FF=1, nothing otherwise. */

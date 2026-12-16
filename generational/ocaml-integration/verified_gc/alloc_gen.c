@@ -854,7 +854,7 @@ static int run_major_slice(uint64_t budget) {
     uint64_t r0 = *gc_gen_heap.mark_rescan;
     uint64_t t0 = stats_enabled ? now_ns() : 0;
     PROF_START(major_gc);
-    bool fin = major_slice(gc_gen_heap, budget);
+    bool fin = vergc_ff ? vergc_ff_slice(budget) : major_slice(gc_gen_heap, budget);
     PROF_END(major_gc);
     if (stats_enabled) pause_add(was_marking ? &pause_mark : &pause_sweep, now_ns() - t0);
     ov_seen = *gc_gen_heap.mark_overflow;
@@ -1406,7 +1406,10 @@ static uint64_t do_minor_gc_core(void) {
 static void start_major_cycle(void) {
     uint64_t t0 = stats_enabled ? now_ns() : 0;
     PROF_START(major_gc);
-    start_cycle(gc_gen_heap, root_values, (size_t)root_count);
+    if (!vergc_ff)
+        start_cycle(gc_gen_heap, root_values, (size_t)root_count);
+    else if (!vergc_ff_start(root_locs, (size_t)root_count, gc_fwd_arr, gc_queue))
+        fatal_promotion_failed();   /* VERGC_FF=1: start_rt's OutOfRoom */
     PROF_END(major_gc);
     if (stats_enabled) pause_add(&pause_start, now_ns() - t0);
     stat_cycles++;
