@@ -1281,6 +1281,7 @@ static void native_window_open(void) {
     minor_heap_size_u64 = size;
     *gc_gen_heap.minor.bump_ref = bump;
     krmlinit_globals();
+    if (vergc_ff) vergc_ff_sync_heap();
 }
 
 /* The whole nursery again.  The collection emptied it (bump 0); young_ptr
@@ -1296,6 +1297,7 @@ static void native_window_close(void) {
     minor_heap_size_u64 = nursery_bytes;
     *gc_gen_heap.minor.bump_ref = 0;
     krmlinit_globals();
+    if (vergc_ff) vergc_ff_sync_heap();
 }
 #endif
 
@@ -1329,9 +1331,9 @@ static uint64_t do_minor_gc_core(void) {
     collect_minor_roots_and_refs();
     PROF_END(root_scan);
 
-    /* 4. Zero forwarding array */
+    /* 4. Zero forwarding array (VERGC_FF=1: minor_rt does) */
     PROF_START(fwd_arr_zero);
-    memset(gc_fwd_arr, 0, (size_t)queue_size_sz * sizeof(uint64_t));
+    if (!vergc_ff) memset(gc_fwd_arr, 0, (size_t)queue_size_sz * sizeof(uint64_t));
     PROF_END(fwd_arr_zero);
 
     /* 5. Minor collection via verified minor_collect, at the collector's
@@ -1353,6 +1355,7 @@ static uint64_t do_minor_gc_core(void) {
      * encounters an infix address, it promotes the parent closure and
      * derives the infix forwarding inline. */
     bool promote_ok;
+    uint64_t ff_promoted = 0;   /* VERGC_FF=1: counted by the bridge */
     PROF_START(cheney);
     {
         struct caml_ref_table *tbl = Caml_state->_ref_table;
@@ -1360,7 +1363,8 @@ static uint64_t do_minor_gc_core(void) {
         _Static_assert(sizeof(value *) == sizeof(uint64_t),
             "ref_table optimization requires LP64 (sizeof(value*)==8)");
         promote_ok = vergc_ff
-            ? vergc_ff_minor(root_values, root_locs, (size_t)root_count, gc_fwd_arr, gc_queue)
+            ? vergc_ff_minor(root_values, root_locs, (size_t)root_count, gc_fwd_arr, gc_queue,
+                             &ff_promoted)
             : minor_collect(gc_gen_heap, root_values,
                                    (size_t)root_count, gc_fwd_arr,
                                    gc_queue,
@@ -1375,7 +1379,7 @@ static uint64_t do_minor_gc_core(void) {
 
     /* No sweep has run since promotion, so the major copies' headers are
      * intact. */
-    uint64_t promoted = promoted_words(NULL);
+    uint64_t promoted = vergc_ff ? ff_promoted : promoted_words(NULL);
     count_promoted_words(promoted);
 
     /* 6. Write back rewritten roots to OCaml stack/globals.
@@ -1671,7 +1675,7 @@ static void do_full_gc_stw(void) {
     PROF_END(root_scan);
 
     PROF_START(fwd_arr_zero);
-    memset(gc_fwd_arr, 0, (size_t)queue_size_sz * sizeof(uint64_t));
+    if (!vergc_ff) memset(gc_fwd_arr, 0, (size_t)queue_size_sz * sizeof(uint64_t));
     PROF_END(fwd_arr_zero);
 
     /* full_gc's minor collection rewrites this roots array in place, then
@@ -1694,16 +1698,19 @@ static void do_full_gc_stw(void) {
         if (!minor_snapshot)
             caml_fatal_error("verified gen GC: cannot allocate minor snapshot");
     }
-    memcpy(minor_snapshot, minor_base, (size_t)minor_heap_size_u64);
+    if (!vergc_ff)   /* VERGC_FF=1: the bridge counts before full_rt sweeps */
+        memcpy(minor_snapshot, minor_base, (size_t)minor_heap_size_u64);
 
     uint64_t promoted_full;
+    uint64_t ff_promoted = 0;
     {
         struct caml_ref_table *tbl = Caml_state->_ref_table;
         size_t n_slots = (size_t)(tbl->ptr - tbl->base);
         _Static_assert(sizeof(value *) == sizeof(uint64_t),
             "ref_table optimization requires LP64 (sizeof(value*)==8)");
         bool ok = vergc_ff
-            ? vergc_ff_full(root_values, root_locs, (size_t)root_count, gc_fwd_arr, gc_queue)
+            ? vergc_ff_full(root_values, root_locs, (size_t)root_count, gc_fwd_arr, gc_queue,
+                            &ff_promoted)
             : full_gc(gc_gen_heap, roots_for_gc, (size_t)root_count,
                           gc_fwd_arr, gc_queue, (uint64_t *)tbl->base, n_slots);
         if (!ok) {
@@ -1711,7 +1718,7 @@ static void do_full_gc_stw(void) {
             in_full_gc = 0;
             fatal_promotion_failed();
         }
-        promoted_full = promoted_words(minor_snapshot);
+        promoted_full = vergc_ff ? ff_promoted : promoted_words(minor_snapshot);
         count_promoted_words(promoted_full);
     }
 

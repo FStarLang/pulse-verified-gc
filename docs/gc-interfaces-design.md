@@ -6038,10 +6038,151 @@ the rule above does not cover it, but the run time shows it.
    - a by-reference `writeg` (and perhaps `alloc_rt`, not measured);
    - a cycle start without the empty minor collection's `zero_fwd`;
    - `gather_roots`' single pass in `minor_run`.
-2. The bridge-only fixes above: no fa save and restore; no second
-   `memset`; one pass for `promoted_words` and `ff_record_promoted`; one
-   persistent `gcs`.  Then measure again.
+2. (Done, below.)  The bridge-only fixes above: no fa save and restore; no
+   second `memset`; one pass for `promoted_words` and
+   `ff_record_promoted`; one persistent `gcs`.  Then measure again.
 3. Timers to separate the block map's recording from FFMinor's own
-   promotion cost, if the per-promoted-block excess remains after 2.
+   promotion cost, if the per-promoted-block excess remains after 2.  (It
+   does: see below.)
 4. No change is needed in the expected-failure lists: the 9 refused tests
    fail only with `VERGC_FF=1`, whose testsuite run is not in CI.
+
+**Bridge fixes done (2026-12-16).**  The bridge-only fixes of open point 2,
+in `ff_bridge.c` and `alloc_gen.c` only.  No F* change, and nothing changes
+with `VERGC_FF=0`.
+- **No forwarding-array save and restore.**  `ff_record_promoted` now
+  counts the words promoted in the pass that records the promoted blocks in
+  the block map, right after `minor_rt`, before anything sweeps.  It
+  returns the count to `alloc_gen.c` (`vergc_ff_minor`'s and
+  `vergc_ff_full`'s new `promoted` argument), which uses it instead of
+  `promoted_words` with `VERGC_FF=1`.  So nothing reads the forwarding
+  array after `start_rt`'s or `full_rt`'s empty minor collection, and
+  `ff_start` no longer copies it out and back.  `do_full_gc_stw` also skips
+  its copy of the nursery (`minor_snapshot`) in this mode.
+- **No second zeroing.**  With `VERGC_FF=1`, `alloc_gen.c` no longer
+  `memset`s the forwarding array before a minor or full collection:
+  `minor_rt` zeroes it (`TopMinor.zero_fwd`).  `zero_fwd` zeroes `fsz`
+  entries, which is the nursery or native code's window in words
+  (`krmlinit_globals` resets it when the window opens and closes).  The
+  bridge's scan reads only those entries, so a stale entry beyond `fsz`
+  from an earlier, larger window is never read.
+- **One persistent `gcs`.**  `ff_c` holds the state the wrappers take.
+  `gh` is a copy of `gc_gen_heap`, refreshed by `vergc_ff_sync_heap`: at
+  start-up and when `native_window_open` or `native_window_close` changes
+  it.  Those are the only writes to `gc_gen_heap` after `ensure_heap`.
+  `tb` and `tcap` come from `grow_rt`'s result.  Every call now passes
+  `ff_c`, so a write makes one struct copy (the by-value argument) instead
+  of two.  With `VERGC_CHECK_HEAP=1`, every write checks that `ff_c.gh`
+  equals `gc_gen_heap` (trusted glue, like the block map).
+
+*Integration tests*, under `caffeinate -i` on AC: `make -i test` and
+`test-native` in stw and incremental, each in mode 1 with
+`VERGC_CHECK_HEAP=1 VERGC_CHECK_NURSERY=1`, mode 1, and mode 0.
+- Every program passes except bytecode `no_scan` with `VERGC_FF=1`, which
+  is the finaliser refusal, as at D4 and D5.
+- The incremental logs are identical to D5's, apart from addresses.
+- The block-map lookups checked (with the `gcs` check alongside) are as at
+  D4 and D5:
+  - stw: 20,433,108 bytecode, 15,677,700 native;
+  - incremental: 61,786,225 bytecode, 47,227,475 native.
+
+*Benchmarks*, same method and driver as D6: the 16 programs, native, 3
+interleaved runs, the four setups.
+- 192 runs, all with stock's output, all on AC power.
+- Load at each start: min 2.32, median 2.87, max 3.50.
+- Run 2 had load spikes: bdd and stress are noisy there, in both modes.
+  The medians below hold, and `VERGC_FF=0` (unchanged code) agrees with
+  D6.
+
+GC time, median seconds, and ratio ff1/ff0 (D6's ratio in brackets):
+
+| Program | stw ff0 | stw ff1 | ratio (D6) | inc ff0 | inc ff1 | ratio (D6) |
+|---|---|---|---|---|---|---|
+| hamming | 0.148 | 0.146 | 0.98 (1.02) | 0.174 | 0.172 | 0.99 (1.24) |
+| bt16 | 11.40 | 10.74 | 0.94 (1.07) | 12.57 | 12.02 | 0.96 (1.06) |
+| bt18 | 64.73 | 57.63 | 0.89 (1.01) | 59.84 | 58.19 | 0.97 (1.01) |
+| livemap | 15.86 | 15.84 | 1.00 (1.02) | 20.69 | 20.94 | 1.01 (1.01) |
+| livegraph | 1.128 | 1.225 | **1.09** (1.11) | 3.487 | 3.552 | 1.02 (1.03) |
+| markbench | 17.67 | 17.96 | 1.02 (1.04) | 18.70 | 19.70 | **1.05** (1.07) |
+| minilight | 0.962 | 0.708 | 0.74 (1.10) | 0.925 | 0.732 | 0.79 (1.16) |
+| bdd | 2.741 | 2.070 | 0.76 (1.09) | 2.747 | 2.128 | 0.77 (1.14) |
+| fft | 2.856 | 3.061 | **1.07** (1.15) | 3.398 | 3.686 | **1.08** (1.16) |
+| kb | 1.623 | 1.430 | 0.88 (1.15) | 1.592 | 1.426 | 0.90 (1.13) |
+| kb_no_exc | 0.936 | 0.864 | 0.92 (1.18) | 0.906 | 0.845 | 0.93 (1.17) |
+| game_of_life | 0.003 | 0.003 | 0.95 (0.92) | 0.000 | 0.002 | n/a |
+| sequence_cps | 3.146 | 2.430 | 0.77 (1.25) | 2.998 | 2.424 | 0.81 (1.28) |
+| alloc | 1.567 | 1.134 | 0.72 (1.07) | 1.588 | 1.128 | 0.71 (1.04) |
+| durand-kerner-aberth | 0.738 | 0.593 | 0.80 (1.31) | 0.692 | 0.586 | 0.85 (1.21) |
+| stress | 0.289 | 0.228 | 0.79 (1.21) | 0.286 | 0.249 | 0.87 (1.18) |
+
+Mean minor collection (µs, median of runs), stw ff0 / ff1, incremental
+ff0 / ff1:
+- livegraph 3303 / 4289, 3362 / 4312;
+- markbench 4064 / 4285, 4139 / 4343;
+- fft 2108 / 2300, 2106 / 2333;
+- bt18 1434 / 1235, 1276 / 1223;
+- the small-heap programs about 130–150 µs faster with `VERGC_FF=1`
+  (e.g. sequence_cps 522 / 384, stress 590 / 465).
+
+Peak memory is unchanged from D6: `VERGC_FF=1` is 0–12% higher on the large
+heaps (bt18 4294 MB against 3823), and lower on the small ones.
+
+- **The 5% rule now breaks on three programs:**
+  - livegraph, stw (1.09);
+  - fft, both modes (1.07, 1.08);
+  - markbench, incremental (1.053, on the edge).
+  - game_of_life, incremental, spends 2 ms in the GC: no ratio.
+  - The cycle-start cost (cause 1 of D6) is gone: sequence_cps,
+    durand-kerner-aberth, kb and kb_no_exc are now 8–23% *faster* than
+    `VERGC_FF=0`.
+- **Why `VERGC_FF=1` is now often faster than `VERGC_FF=0`.**  Mode 0's
+  glue still `memset`s all of the forwarding array, `queue_size_sz` (the
+  whole nursery, 2 MB), before every minor collection, and scans all of it
+  for `promoted_words`.  `VERGC_FF=1` zeroes and scans only `fsz` entries,
+  which in native code is the window that holds the blocks.  That is the
+  130–150 µs a minor collection on the small-heap programs.  It is a cost
+  of mode 0's glue, not of `minor_collect`.  The same narrowing in mode 0
+  would make this comparison fair again, but that is outside this
+  checkpoint.
+- **The remaining cause is D6's cause 2:** minor collections that cost
+  more in proportion to what they promote.  Examples: livegraph +990 µs per
+  minor collection, markbench +210, fft +200.  These programs promote a lot
+  each minor collection: large live graphs, and fft's arrays.
+  - The candidates are the block map's recording of each promoted block
+    (`bm_record_hdr`, which clears the block's bits and writes its cards),
+    and FFMinor's own copy and scan.
+  - Separating the two needs timers around `ff_record_promoted` (open
+    point 3).
+  - If it is the block map, a cheaper recording is possible inside the
+    bridge: set the header bit only, and clear bits lazily at lookup.
+- **Barrier.**  The extra mutator time a major-heap write, (run − GC time)
+  ff1 − ff0 over the D6 write counts, is about 18–20 ns:
+  - fft 18.8 ns (stw) and 17.9 ns (incremental), against 27.8 and 27.3 at
+    D6;
+  - stress 19.7 ns (incremental), against 29 at D6;
+  - sequence_cps 13.6 and 16.3 ns, against 25.4 and 27.4.
+  - The persistent `gcs` saved the ~11 ns the D6 microbenchmark predicted
+    for the first copy.
+  - The second copy, the by-value argument of `writeg`, remains: about
+    11 ns of the 18–20.
+- **stress's run time**, median seconds:
+  - stw: ff0 1.06, ff1 1.16 (D6: 0.72, 1.52).  ff0's median here is noisy:
+    its runs were 1.06, 0.72 and 1.25, against D6's 0.72.
+  - incremental: ff0 0.73, ff1 1.18 (D6: 0.72, 1.50).
+  - So `VERGC_FF=1` is still about 1.6x `VERGC_FF=0`'s run time on stress.
+    About half of the remaining excess is the struct copy in `writeg`'s
+    argument.
+
+**Open points after the bridge fixes:**
+1. The FFGen changes still stand, for approval:
+   - a by-reference `writeg`, which removes the remaining ~11 ns a write
+     (and perhaps `alloc_rt`);
+   - `zero_fwd` and `gather_roots`' passes.  They now cost little: the
+     cycle start no longer shows in GC time.
+2. Timers around `ff_record_promoted` and `minor_rt`, to tell the block
+   map's cost from FFMinor's on livegraph, fft and markbench.  Then, if it
+   is the block map, a cheaper recording in the bridge.
+3. Mode 0's glue zeroes and scans the whole forwarding array.  This makes
+   the ratios above flatter than a comparison of the collectors alone.
+   Narrowing it to the window, as FFGen does, is outside route D; it is
+   for the user to decide.

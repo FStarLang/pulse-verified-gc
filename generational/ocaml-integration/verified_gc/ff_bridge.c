@@ -20,8 +20,8 @@
  *                            retry when the table is full)
  *       minor collection     minor_rt, the young roots written back in place
  *       full collection      minor_rt, then full_rt on the major roots
- *     Stop-the-world only (VERGC_MAJOR=incremental with VERGC_FF=1 is a
- *     fatal error: checkpoint D5).  Weak references, ephemerons and
+ *     incremental: start_rt, sliceg, sweep_rt, phase_rt (D5).
+ *     Weak references, ephemerons and
  *     finalisers are refused at creation (vergc_no_weak,
  *     vergc_no_finalisers): FFGen's model has none.
  *   anything else — 0, with one warning.
@@ -123,20 +123,23 @@ void vergc_no_finalisers(void) {
 
 #define FF_TBL0 1024                    /* the remembered table's first capacity */
 
-static uint64_t *ff_tb;                 /* the remembered table: slot addresses */
-static size_t    ff_tcap;
-static size_t   *ff_tn;
 static int       ff_heap_check = 0;     /* VERGC_CHECK_HEAP */
 
-/* The state by value, with the collector's record of the moment (native
- * code narrows the nursery record to its window during a collection). */
-static inline GC_Impl_FFGen_gcs ff_gcs(void) {
-    GC_Impl_FFGen_gcs c;
-    c.gh = gc_gen_heap;
-    c.tb = ff_tb;
-    c.tcap = ff_tcap;
-    c.tn = ff_tn;
-    return c;
+/* The state the wrappers are given, kept whole: gh a copy of gc_gen_heap
+ * (vergc_ff_sync_heap after alloc_gen.c changes it: start-up, and native
+ * code's nursery window, narrowed during a collection and restored after),
+ * tb/tcap the remembered table (grow_rt's result), tn its count.  Every
+ * wrapper takes it by value; keeping it here leaves one copy per call (the
+ * argument's) instead of two.  VERGC_CHECK_HEAP=1 checks gh against
+ * gc_gen_heap at every write. */
+static GC_Impl_FFGen_gcs ff_c;
+
+void vergc_ff_sync_heap(void) { ff_c.gh = gc_gen_heap; }
+
+static void ff_check_sync(void) {
+    if (memcmp(&ff_c.gh, &gc_gen_heap, sizeof gc_gen_heap) != 0)
+        caml_fatal_error("verified gen GC: VERGC_FF heap check: the state's heap record "
+                         "is not gc_gen_heap");
 }
 
 /* --- The block map (trusted glue) ---
@@ -194,12 +197,6 @@ static void bm_record_hdr(uint64_t h, uint64_t wz) {
     for (uint64_t k = (lo + 63) >> 6; k <= k1; k++) ff_bot[k] = h;
 }
 
-/* A block, by its first field's address. */
-static inline void bm_record(uint64_t obj) {
-    uint64_t h = ff_word_index(obj) - 1;
-    bm_record_hdr(h, *(const uint64_t *)(uintptr_t)(obj - 8) >> 10);
-}
-
 /* The header index of the block holding the field at word f. */
 static inline uint64_t bm_find(uint64_t f) {
     uint64_t g = f - 1;
@@ -244,24 +241,30 @@ static void ff_check_field(uint64_t a, uint64_t obj) {
     stat_check_fields++;
 }
 
-/* The blocks the minor collection just promoted, recorded: each entry of
- * the forwarding array is the major copy of the nursery block at that
- * index; an entry whose header is Infix_tag is an interior pointer into a
- * closure recorded under its parent (as promoted_words reads it). */
-static void ff_record_promoted(const uint64_t *fa) {
+/* The blocks the minor collection just promoted, recorded, and their words
+ * counted (alloc_gen.c's promoted_words, in the same pass): each entry of
+ * the forwarding array below fsz (the nursery, or native code's window, in
+ * words; minor_rt zeroed that much) is the major copy of the nursery block
+ * at that index; an entry whose header is Infix_tag is an interior pointer
+ * into a closure recorded under its parent.  Run right after minor_rt,
+ * before anything sweeps, so the copies' headers are intact. */
+static uint64_t ff_record_promoted(const uint64_t *fa) {
     size_t n = GC_Impl_Pages_TopMinor_fsz;
+    uint64_t words = 0;
     for (size_t i = 1; i < n; i++) {
         uint64_t fwd = fa[i];
         if (fwd == 0) continue;
         header_t hd = *(const header_t *)(uintptr_t)(fwd - 8);
         if (Tag_hd(hd) == Infix_tag) continue;
-        bm_record(fwd);
+        bm_record_hdr(ff_word_index(fwd) - 1, Wosize_hd(hd));
+        words += Whsize_hd(hd);
     }
+    return words;
 }
 
 static void print_ff_stats(void) {
     fprintf(stderr, "vergc-ff: table_cap=%lu checked_fields=%lu\n",
-            (unsigned long)ff_tcap, (unsigned long)stat_check_fields);
+            (unsigned long)ff_c.tcap, (unsigned long)stat_check_fields);
 }
 
 /* --- Start-up --- */
@@ -272,14 +275,15 @@ static void print_ff_stats(void) {
  * the trusted part). */
 void vergc_ff_init(void) {
     ff_heap_check = env_on("VERGC_CHECK_HEAP");
-    ff_tcap = FF_TBL0;
-    ff_tb = (uint64_t *)calloc(ff_tcap, sizeof(uint64_t));
-    ff_tn = (size_t *)calloc(1, sizeof(size_t));
+    ff_c.tcap = FF_TBL0;
+    ff_c.tb = (uint64_t *)calloc(ff_c.tcap, sizeof(uint64_t));
+    ff_c.tn = (size_t *)calloc(1, sizeof(size_t));
+    vergc_ff_sync_heap();
     ff_heap_words = (heap_size_u64 - zero_addr) / 8;
     size_t cards = (size_t)(ff_heap_words / 64 + 1);
     ff_bm = (uint64_t *)calloc(cards, sizeof(uint64_t));
     ff_bot = (uint64_t *)calloc(cards, sizeof(uint64_t));
-    if (!ff_tb || !ff_tn || !ff_bm || !ff_bot)
+    if (!ff_c.tb || !ff_c.tn || !ff_bm || !ff_bot)
         caml_fatal_error("verified gen GC: cannot allocate the VERGC_FF state");
     /* GC.Gen.Base.max_young_wosize is abstract (GC.Gen.Base.fsti): the
      * proofs use only n >= 1 and (n + 1) * 8 <= minor_heap_size, and the
@@ -292,7 +296,7 @@ void vergc_ff_init(void) {
     if ((uint64_t)(Max_young_wosize + 1) * 8 > minor_heap_size_u64)
         caml_fatal_error("verified gen GC: VERGC_FF: nursery smaller than Max_young_wosize");
     max_young_wosize_u64 = (uint64_t)Max_young_wosize;
-    GC_Impl_FFRt_init_rt(ff_gcs());
+    GC_Impl_FFRt_init_rt(ff_c);
     if (env_on("VERGC_MAJOR_STATS")) atexit(print_ff_stats);
 }
 
@@ -300,7 +304,7 @@ void vergc_ff_init(void) {
 
 /* A major allocation: alloc_rt, every field Val_unit; 0 when no room. */
 uint64_t vergc_ff_alloc(uint64_t wosize, uint64_t tag) {
-    uint64_t o = GC_Impl_FFRt_alloc_rt(ff_gcs(), wosize, tag, (uint64_t)Val_unit);
+    uint64_t o = GC_Impl_FFRt_alloc_rt(ff_c, wosize, tag, (uint64_t)Val_unit);
     if (o != 0) bm_record_hdr(ff_word_index(o) - 1, wosize);
     return o;
 }
@@ -315,7 +319,7 @@ uint64_t vergc_ff_yalloc(uint64_t wosize, uint64_t tag) {
         for (size_t i = 0; i < (size_t)Max_young_wosize; i++) ff_unit_fill[i] = (uint64_t)Val_unit;
         ff_unit_fill_ready = 1;
     }
-    return GC_Impl_FFGen_yallocg(ff_gcs(), wosize, tag, ff_unit_fill);
+    return GC_Impl_FFGen_yallocg(ff_c, wosize, tag, ff_unit_fill);
 }
 
 /* --- The barrier --- */
@@ -323,13 +327,13 @@ uint64_t vergc_ff_yalloc(uint64_t wosize, uint64_t tag) {
 /* The table is full: one twice its size (grow_rt copies it; the old one is
  * the bridge's again). */
 static void ff_grow_table(void) {
-    size_t ncap = ff_tcap * 2;
+    size_t ncap = ff_c.tcap * 2;
     uint64_t *nt = (uint64_t *)malloc(ncap * sizeof(uint64_t));
-    uint64_t *old = ff_tb;
+    uint64_t *old = ff_c.tb;
     if (!nt) caml_fatal_error("verified gen GC: cannot grow the VERGC_FF remembered table");
-    GC_Impl_FFGen_gcs c = GC_Impl_FFRt_grow_rt(ff_gcs(), nt, ncap);
-    ff_tb = c.tb;
-    ff_tcap = c.tcap;
+    GC_Impl_FFGen_gcs c = GC_Impl_FFRt_grow_rt(ff_c, nt, ncap);
+    ff_c.tb = c.tb;
+    ff_c.tcap = c.tcap;
     free(old);
 }
 
@@ -342,8 +346,8 @@ static void ff_grow_table(void) {
 int vergc_ff_write(value *fp, value val) {
     uint64_t a = (uint64_t)(uintptr_t)fp;
     uint64_t obj = ff_block_of(a);
-    if (__builtin_expect(ff_heap_check, 0)) ff_check_field(a, obj);
-    while (!GC_Impl_FFGen_writeg(ff_gcs(), obj, (a - obj) / 8, (uint64_t)val))
+    if (__builtin_expect(ff_heap_check, 0)) { ff_check_field(a, obj); ff_check_sync(); }
+    while (!GC_Impl_FFGen_writeg(ff_c, obj, (a - obj) / 8, (uint64_t)val))
         ff_grow_table();
     return 0;
 }
@@ -357,8 +361,6 @@ static value   **py_locs;
 static size_t    py_cap;
 static uint64_t *pm_vals;
 static size_t    pm_cap;
-static uint64_t *fa_saved;
-static size_t    fa_saved_cap;
 
 static void py_reserve(size_t n) {
     if (n <= py_cap) return;
@@ -373,12 +375,11 @@ static void py_reserve(size_t n) {
 /* The minor collection, the roots gathered by alloc_gen.c (nursery blocks as
  * offsets; every slot known: caml_do_roots' and caml_ref_table's): minor_rt
  * on the young ones, written back to their slots in order, and the blocks
- * it promoted recorded in the block map.  minor_rt zeroes the forwarding
- * array itself (TopMinor.zero_fwd) and leaves the forwarding there, which
- * alloc_gen.c reads for the words promoted.  False is the model's
- * OutOfRoom. */
+ * it promoted recorded in the block map and counted (*promoted, in words).
+ * minor_rt zeroes the forwarding array itself (TopMinor.zero_fwd; alloc_gen.c
+ * does not, in this mode).  False is the model's OutOfRoom. */
 bool vergc_ff_minor(const uint64_t *roots, value *const *locs, size_t n,
-                    uint64_t *fa, uint64_t *q) {
+                    uint64_t *fa, uint64_t *q, uint64_t *promoted) {
     size_t k0 = 0;
     py_reserve(n + 1);
     for (size_t i = 0; i < n; i++) {
@@ -390,20 +391,18 @@ bool vergc_ff_minor(const uint64_t *roots, value *const *locs, size_t n,
             k0++;
         }
     }
-    bool ok = GC_Impl_FFRt_minor_rt(ff_gcs(), fa, q, py_vals, k0);
+    bool ok = GC_Impl_FFRt_minor_rt(ff_c, fa, q, py_vals, k0);
     if (!ok) return ok;
     for (size_t i = 0; i < k0; i++) *py_locs[i] = (value)(uintptr_t)py_vals[i];
-    ff_record_promoted(fa);
+    *promoted = ff_record_promoted(fa);
     return ok;
 }
 
 /* A whole collection (stw), the roots gathered: the minor collection
- * (vergc_ff_minor), then full_rt on the empty nursery and the major roots
- * (every root that is now a block of the major heap): its own minor
- * collection of the empty nursery, start, marking and the sweep to their
- * ends.  full_rt's minor collection zeroes the forwarding array; it is
- * restored afterwards, so that alloc_gen.c reads the words promoted from
- * it as on its own path. */
+ * (vergc_ff_minor, which counts the words promoted), then full_rt on the
+ * empty nursery and the major roots (every root that is now a block of the
+ * major heap): its own minor collection of the empty nursery, start,
+ * marking and the sweep to their ends. */
 /* The major roots, read through their locations after the minor collection
  * (a young root's slot now holds its promoted copy): the roots that are
  * major blocks (Gl.mr_ok); the others (immediates, static data) are not the
@@ -425,25 +424,15 @@ static size_t ff_major_roots(value *const *locs, size_t n) {
 }
 
 /* start_rt (finish = 0) or full_rt (finish = 1) on the major roots, the
- * nursery empty (a minor collection has just run).  Both begin with a minor
- * collection of the empty nursery, which zeroes the forwarding array: it is
- * restored, so that alloc_gen.c counts what the real minor collection
- * promoted from it, as on its own path. */
+ * nursery empty (a minor collection has just run, and counted what it
+ * promoted: nothing reads the forwarding array afterwards).  Both begin with
+ * a minor collection of the empty nursery. */
 static bool ff_start(value *const *locs, size_t n, uint64_t *fa, uint64_t *q, int finish) {
-    size_t nfa = GC_Impl_Pages_TopMinor_fsz;
-    if (nfa > fa_saved_cap) {
-        fa_saved = (uint64_t *)realloc(fa_saved, nfa * sizeof(uint64_t));
-        if (!fa_saved) caml_fatal_error("verified gen GC: cannot save the forwarding array");
-        fa_saved_cap = nfa;
-    }
-    memcpy(fa_saved, fa, nfa * sizeof(uint64_t));
     size_t km = ff_major_roots(locs, n);
     uint64_t no_young = 0;
-    bool ok = finish
-        ? GC_Impl_FFRt_full_rt(ff_gcs(), fa, q, &no_young, 0, pm_vals, km)
-        : GC_Impl_FFRt_start_rt(ff_gcs(), fa, q, &no_young, 0, pm_vals, km);
-    memcpy(fa, fa_saved, nfa * sizeof(uint64_t));
-    return ok;
+    return finish
+        ? GC_Impl_FFRt_full_rt(ff_c, fa, q, &no_young, 0, pm_vals, km)
+        : GC_Impl_FFRt_start_rt(ff_c, fa, q, &no_young, 0, pm_vals, km);
 }
 
 /* Incremental (D5): the start of a cycle, right after a minor collection
@@ -457,15 +446,14 @@ bool vergc_ff_start(value *const *locs, size_t n, uint64_t *fa, uint64_t *q) {
  * ends; the slice still reports not idle); sweeping, sweep_rt.  Returns
  * whether the collector is idle afterwards. */
 bool vergc_ff_slice(uint64_t budget) {
-    GC_Impl_FFGen_gcs c = ff_gcs();
-    uint64_t k = GC_Impl_FFRt_phase_rt(c);
+    uint64_t k = GC_Impl_FFRt_phase_rt(ff_c);
     if (k == 0) return true;
-    if (k >= 2) { (void)GC_Impl_FFGen_sliceg(c, budget); return false; }
-    return GC_Impl_FFRt_sweep_rt(c, budget);
+    if (k >= 2) { (void)GC_Impl_FFGen_sliceg(ff_c, budget); return false; }
+    return GC_Impl_FFRt_sweep_rt(ff_c, budget);
 }
 
 bool vergc_ff_full(const uint64_t *roots, value *const *locs, size_t n,
-                   uint64_t *fa, uint64_t *q) {
-    if (!vergc_ff_minor(roots, locs, n, fa, q)) return false;
+                   uint64_t *fa, uint64_t *q, uint64_t *promoted) {
+    if (!vergc_ff_minor(roots, locs, n, fa, q, promoted)) return false;
     return ff_start(locs, n, fa, q, 1);
 }
