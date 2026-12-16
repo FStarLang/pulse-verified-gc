@@ -64,6 +64,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <time.h>
 
 #ifndef CAML_INTERNALS
 #define CAML_INTERNALS
@@ -124,6 +125,8 @@ void vergc_no_finalisers(void) {
 #define FF_TBL0 1024                    /* the remembered table's first capacity */
 
 static int       ff_heap_check = 0;     /* VERGC_CHECK_HEAP */
+static int       ff_stats = 0;          /* VERGC_MAJOR_STATS: vergc-ff-minor */
+static uint64_t  fm_n, fm_select, fm_minor_rt, fm_writeback, fm_record, fm_fsz, fm_blocks, fm_tn, fm_noscan;
 
 /* The state the wrappers are given, kept whole: gh a copy of gc_gen_heap
  * (vergc_ff_sync_heap after alloc_gen.c changes it: start-up, and native
@@ -258,13 +261,34 @@ static uint64_t ff_record_promoted(const uint64_t *fa) {
         if (Tag_hd(hd) == Infix_tag) continue;
         bm_record_hdr(ff_word_index(fwd) - 1, Wosize_hd(hd));
         words += Whsize_hd(hd);
+        fm_blocks += (uint64_t)ff_stats;
+        fm_noscan += (uint64_t)(ff_stats & (Tag_hd(hd) >= No_scan_tag));
     }
     return words;
+}
+
+/* VERGC_MAJOR_STATS=1: vergc_ff_minor's phases, lap by lap -- the young
+ * roots' selection, minor_rt, their write-back, ff_record_promoted -- with
+ * the forwarding entries minor_rt zeroed (fsz) and the blocks recorded.
+ * Printed as vergc-ff-minor: the count, each phase's mean in
+ * microseconds, then fsz, the blocks recorded, the remembered table's
+ * entries and the blocks recorded that are no-scan, a collection. */
+static inline uint64_t ff_now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 
 static void print_ff_stats(void) {
     fprintf(stderr, "vergc-ff: table_cap=%lu checked_fields=%lu\n",
             (unsigned long)ff_c.tcap, (unsigned long)stat_check_fields);
+    double n = fm_n ? (double)fm_n : 1.0;
+    fprintf(stderr, "vergc-ff-minor: n=%lu select=%.1f minor_rt=%.1f writeback=%.1f "
+            "record=%.1f fsz=%.0f blocks=%.0f table=%.0f noscan=%.0f\n", (unsigned long)fm_n,
+            (double)fm_select / n / 1000.0, (double)fm_minor_rt / n / 1000.0,
+            (double)fm_writeback / n / 1000.0, (double)fm_record / n / 1000.0,
+            (double)fm_fsz / n, (double)fm_blocks / n, (double)fm_tn / n,
+            (double)fm_noscan / n);
 }
 
 /* --- Start-up --- */
@@ -297,7 +321,8 @@ void vergc_ff_init(void) {
         caml_fatal_error("verified gen GC: VERGC_FF: nursery smaller than Max_young_wosize");
     max_young_wosize_u64 = (uint64_t)Max_young_wosize;
     GC_Impl_FFRt_init_rt(ff_c);
-    if (env_on("VERGC_MAJOR_STATS")) atexit(print_ff_stats);
+    ff_stats = env_on("VERGC_MAJOR_STATS");
+    if (ff_stats) atexit(print_ff_stats);
 }
 
 /* --- Allocation --- */
@@ -381,6 +406,7 @@ static void py_reserve(size_t n) {
 bool vergc_ff_minor(const uint64_t *roots, value *const *locs, size_t n,
                     uint64_t *fa, uint64_t *q, uint64_t *promoted) {
     size_t k0 = 0;
+    uint64_t t0 = ff_stats ? ff_now_ns() : 0, t1 = 0, t2 = 0, t3 = 0;
     py_reserve(n + 1);
     for (size_t i = 0; i < n; i++) {
         if (roots[i] < minor_heap_size_u64) {
@@ -391,10 +417,20 @@ bool vergc_ff_minor(const uint64_t *roots, value *const *locs, size_t n,
             k0++;
         }
     }
+    if (ff_stats) { t1 = ff_now_ns(); fm_tn += *ff_c.tn; }
     bool ok = GC_Impl_FFRt_minor_rt(ff_c, fa, q, py_vals, k0);
     if (!ok) return ok;
+    if (ff_stats) t2 = ff_now_ns();
     for (size_t i = 0; i < k0; i++) *py_locs[i] = (value)(uintptr_t)py_vals[i];
+    if (ff_stats) t3 = ff_now_ns();
     *promoted = ff_record_promoted(fa);
+    if (ff_stats) {
+        uint64_t t4 = ff_now_ns();
+        fm_n++;
+        fm_select += t1 - t0; fm_minor_rt += t2 - t1;
+        fm_writeback += t3 - t2; fm_record += t4 - t3;
+        fm_fsz += GC_Impl_Pages_TopMinor_fsz;
+    }
     return ok;
 }
 

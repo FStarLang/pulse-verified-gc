@@ -268,6 +268,29 @@ static inline void pause_add(pause_stat *p, uint64_t ns) {
  * the verified to_minor_offset_u64 can translate absolute→offset inline. */
 extern uint64_t minor_base_addr;
 
+/* The phases of do_minor_gc_core, timed with statistics on (lap by lap):
+ * nursery_begin, root gathering, the forwarding array's zeroing, the
+ * collection (minor_collect, or VERGC_FF=1's vergc_ff_minor, whose own split
+ * ff_bridge.c prints), promoted_words, the roots' write-back and the
+ * remembered set's reset with nursery_end.  Printed as vergc-minor-split:
+ * the count, then each phase's mean in microseconds, then the words
+ * promoted a collection. */
+enum { MS_BEGIN, MS_ROOTS, MS_ZERO, MS_COLLECT, MS_COUNT, MS_WRITEBACK, MS_END, MS_N };
+static const char *const ms_names[MS_N] =
+    { "begin", "roots", "zero", "collect", "count", "writeback", "end" };
+static uint64_t ms_n, ms_ns[MS_N], ms_promoted;
+#define MS_LAP(i) do { if (stats_enabled) { uint64_t _u = now_ns(); \
+                       ms_ns[i] += _u - ms_t; ms_t = _u; } } while (0)
+
+static void print_minor_split(void) {
+    fprintf(stderr, "vergc-minor-split: n=%lu", (unsigned long)ms_n);
+    for (int i = 0; i < MS_N; i++)
+        fprintf(stderr, " %s=%.1f", ms_names[i],
+                ms_n ? (double)ms_ns[i] / (double)ms_n / 1000.0 : 0.0);
+    fprintf(stderr, " promoted_words=%.0f\n",
+            ms_n ? (double)ms_promoted / (double)ms_n : 0.0);
+}
+
 /* --- Heap initialization --- */
 
 static uint64_t env_u64(const char *name, uint64_t dflt, uint64_t min) {
@@ -354,7 +377,7 @@ static void read_major_mode(void) {
         slice_min_words = env_u64("VERGC_SLICE_MIN_WORDS", slice_min_words, 1);
     }
     stats_enabled = env_flag("VERGC_MAJOR_STATS") || env_flag("VERGC_SWEEP_STATS");
-    if (stats_enabled) atexit(print_major_stats);
+    if (stats_enabled) { atexit(print_major_stats); atexit(print_minor_split); }
 }
 
 /* VERGC_CHECK_NURSERY (testing): before every verified minor collection,
@@ -1323,18 +1346,22 @@ static uint64_t do_minor_gc_core(void) {
 
     PROF_INC(minor_gc_count);
     PROF_START(minor_gc_total);
+    uint64_t ms_t = stats_enabled ? now_ns() : 0;   /* VERGC_MAJOR_STATS: laps */
 
     nursery_begin();
+    MS_LAP(MS_BEGIN);
 
     /* 1. Collect roots */
     PROF_START(root_scan);
     collect_minor_roots_and_refs();
     PROF_END(root_scan);
+    MS_LAP(MS_ROOTS);
 
     /* 4. Zero forwarding array (VERGC_FF=1: minor_rt does) */
     PROF_START(fwd_arr_zero);
     if (!vergc_ff) memset(gc_fwd_arr, 0, (size_t)queue_size_sz * sizeof(uint64_t));
     PROF_END(fwd_arr_zero);
+    MS_LAP(MS_ZERO);
 
     /* 5. Minor collection via verified minor_collect, at the collector's
      * phase (mid-sweep: the cursor and the pending set are kept; while
@@ -1371,6 +1398,7 @@ static uint64_t do_minor_gc_core(void) {
                                    (uint64_t *)tbl->base, n_slots);
     }
     PROF_END(cheney);
+    MS_LAP(MS_COLLECT);
 
     /* OOM check (verified flag from cheney_promote_phase) */
     if (!promote_ok) {
@@ -1381,6 +1409,7 @@ static uint64_t do_minor_gc_core(void) {
      * intact. */
     uint64_t promoted = vergc_ff ? ff_promoted : promoted_words(NULL);
     count_promoted_words(promoted);
+    MS_LAP(MS_COUNT);
 
     /* 6. Write back rewritten roots to OCaml stack/globals.
      *
@@ -1391,11 +1420,14 @@ static uint64_t do_minor_gc_core(void) {
     PROF_START(writeback);
     if (!vergc_ff) write_back_rewritten_roots(root_values);  /* VERGC_FF=1: done */
     PROF_END(writeback);
+    MS_LAP(MS_WRITEBACK);
 
     /* 7. Clear ref_table */
     Caml_state->_ref_table->ptr = Caml_state->_ref_table->base;
 
     nursery_end();
+    MS_LAP(MS_END);
+    if (stats_enabled) { ms_n++; ms_promoted += promoted; }
 
     PROF_END(minor_gc_total);
     return promoted;

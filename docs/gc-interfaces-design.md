@@ -6179,10 +6179,107 @@ heaps (bt18 4294 MB against 3823), and lower on the small ones.
      (and perhaps `alloc_rt`);
    - `zero_fwd` and `gather_roots`' passes.  They now cost little: the
      cycle start no longer shows in GC time.
-2. Timers around `ff_record_promoted` and `minor_rt`, to tell the block
-   map's cost from FFMinor's on livegraph, fft and markbench.  Then, if it
-   is the block map, a cheaper recording in the bridge.
+2. (Done, below.)  Timers around `ff_record_promoted` and `minor_rt`, to
+   tell the block map's cost from FFMinor's on livegraph, fft and
+   markbench.  Then, if it is the block map, a cheaper recording in the
+   bridge.
 3. Mode 0's glue zeroes and scans the whole forwarding array.  This makes
    the ratios above flatter than a comparison of the collectors alone.
    Narrowing it to the window, as FFGen does, is outside route D; it is
    for the user to decide.
+
+**Minor-collection timers (2026-12-16).**  C only, in `alloc_gen.c` and
+`ff_bridge.c`, and only with `VERGC_MAJOR_STATS=1`.  No F* change.
+- `alloc_gen.c` prints `vergc-minor-split:`, in both modes.  It gives the
+  mean of each phase of `do_minor_gc_core`, timed lap by lap:
+  - `begin`, `roots` (root gathering, with `caml_ref_table`'s slots),
+    `zero` (mode 0's `memset`), `collect` (`minor_collect` or
+    `vergc_ff_minor`), `count` (`promoted_words`), `writeback` and `end`;
+  - the words promoted a collection.
+- `ff_bridge.c` prints `vergc-ff-minor:`, with `VERGC_FF=1`.  It splits
+  `vergc_ff_minor` into:
+  - `select` (the young roots), `minor_rt`, `writeback`, and `record`
+    (`ff_record_promoted`);
+  - with `fsz`, the blocks recorded, the remembered table's entries at
+    the call, and how many recorded blocks are no-scan.
+- Runs: livegraph, fft and markbench, stw and incremental, `VERGC_FF=0`
+  and `1`, native, 3 interleaved runs.  All 36 had stock's output, on AC
+  power, with the load at 2.80–3.44.  The new counters (table, no-scan)
+  came from one more run per program.  The timers' cost does not show: GC
+  times equal the bridge-fix campaign's.
+
+To compare like with like, mode 0's collector is its `roots` minus mode
+1's `roots`, plus `zero`, `collect` and `writeback`.  The subtraction is
+there because mode 0 gathers `caml_ref_table`'s slots as roots, whereas
+`VERGC_FF=1` keeps them in FFGen's table, which `minor_rt` reads.  Medians,
+µs a minor collection, `VERGC_FF=0` → `1`:
+
+| Program | Minor collection | Collector (→ `minor_rt`) | `count` → `record` | Blocks | Of which no-scan | Table |
+|---|---|---|---|---|---|---|
+| livegraph stw | 3388 → 4129 (+742) | 3197 → 3665 (+469) | 176 → 400 (+224) | 40,519 | 13,410 | 40,518 |
+| livegraph inc | 3542 → 4224 (+682) | 3350 → 3791 (+442) | 178 → 417 (+239) | 40,798 | | |
+| fft stw | 1977 → 2162 (+184) | 1833 → 1782 (−50) | 126 → 359 (+233) | 44,511 | 44,511 | 44,510 |
+| fft inc | 1983 → 2212 (+228) | 1833 → 1823 (−10) | 131 → 368 (+237) | 44,555 | | |
+| markbench stw | 3998 → 4049 (+51) | 3733 → 3360 (−373) | 245 → 616 (+371) | 53,019 | 0 | 3,627 |
+| markbench inc | 3859 → 4125 (+266) | 3618 → 3492 (−126) | 222 → 612 (+390) | 53,153 | | |
+
+The GC time by kind (seconds, median, from the runtime's pause timers)
+shows where each program's excess lies:
+- livegraph, stw: minor +0.093, full −0.021.
+- fft: minor +0.18 (stw) and +0.23 (incremental); the major parts are
+  within ±0.05.
+- markbench, incremental: minor +0.10, mark +0.45, sweep +0.08,
+  finish +0.14, full +0.22.  In stw: minor +0.02, full +0.15.
+
+**What causes the excess.**
+1. **The block map's recording (bridge, trusted glue): fft's whole minor
+   excess, and about a third of livegraph's.**
+   - `record` costs 8–12 ns a promoted block, against `promoted_words`'
+     3–5 ns.  Both scan the `fsz` forwarding entries and read each copy's
+     header.  The extra 5–7 ns is `bm_record_hdr`'s writes to the bit map
+     and the cards.
+   - It is +220 to +390 µs a minor collection on all three programs.  On
+     fft it is all of the excess: `minor_rt` is as fast as mode 0's
+     collector there.
+2. **FFGen's minor collection (`minor_rt`) on livegraph: about two
+   thirds of its excess,** +440 to +470 µs (14%) over mode 0's collector.
+   - It is not `minor_rt` in general: on fft it equals mode 0's, and on
+     markbench it is 3–10% faster.
+   - livegraph combines a large remembered table (40 K entries a
+     collection) with promoted blocks that are mostly scannable.  fft has
+     the table but only floats; markbench has scannable blocks but a small
+     table.
+   - FFGen's `minor_run` reads the table in `count_young` and
+     `fill_roots`, then again in the promotion.  That extra pass is the
+     likely part.  Splitting `minor_rt` further needs timers inside the
+     extracted FFMinor C, which this checkpoint did not touch.
+3. **markbench's incremental excess is not in its minor collections.**  It
+   is FFGen's marking: `sliceg` +13% (0.45 s), the finish +0.14 s and the
+   full collections +0.22 s.  Its minor collections cost only +0.10 s,
+   all of it the block map, partly offset by a faster `minor_rt`.
+
+**What would fix it.**
+- **Bridge change, for the block map.** Do not record promoted no-scan
+  blocks (tag ≥ `No_scan_tag`).
+  - `caml_modify` and `caml_initialize` never write a no-scan block, so
+    `writeg` never asks for one.
+  - The lookup for a scannable block stays right: its header bit is set
+    and its fields' bits are clear when it is recorded.  Its cards point
+    to it until it dies.  An unrecorded no-scan block writes neither.
+    Stale bits left inside an unrecorded block would mislead only a lookup
+    of that block's own fields, which `VERGC_CHECK_HEAP=1` would catch.
+  - The trust this adds: the runtime does not `caml_modify` a no-scan
+    block, for example through `Obj.set_field` on a float array.  That
+    would already be a misuse in stock OCaml.
+  - Expected effect: fft's +230 µs removed (all its blocks are no-scan);
+    about a third of livegraph's recording.  markbench is unchanged (no
+    no-scan blocks).
+  - What is left of the recording, ~6 ns a scannable block, could be cut
+    further only by a different map.  An example is a sorted side table
+    built at lookup, but lookups (6–47 M a run) outnumber promotions.
+- **FFGen change, for livegraph's `minor_rt`.**  `gather_roots`' single
+  pass over the remembered table in `minor_run` (pinc §18.28), as already
+  listed.  To confirm first: timers in the extracted FFMinor around
+  `count_young`, `fill_roots` and the promotion.
+- **FFGen change, for markbench's marking.**  Profiling FFGen's
+  `mark_slice` against mode 0's `mark_slice_at` is a separate item.
