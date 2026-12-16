@@ -5317,8 +5317,8 @@ and E1 of the scoping note can bring them back later.
 - **D5 (done, 2026-12-15):** incremental `VERGC_FF=1`.  See below.
   every phase, and the room check.
   - The tests, including tiny-slice runs (`VERGC_SLICE_WORDS`).
-- **D6 (only on request):** the OCaml testsuite in both modes, and the
-  bench against akhil's path under the 5% rule.  Fixes it calls for (such
+- **D6 (done, 2026-12-16, benchmarks; the testsuite ran at D4 and D5):**
+  the bench against akhil's path under the 5% rule.  See below.  Fixes it calls for (such
   as `write3r`'s by-reference form, or `gather_roots`' single pass from
   pinc §18.28, since FFGen's `minor_run` still makes two passes,
   `count_young` and `fill_roots`) need approval first.
@@ -5821,3 +5821,227 @@ Tests, one at a time, under `caffeinate -i`, all with
   rebuilt tools were checked for the old code before the run counted here.
   D4's stw run is not affected: its tools held D4's final code, and every
   test program links the current runtime.
+
+**D6 done (2026-12-16): benchmarks.**  No code changed.  The measurements
+show no bug: every output equals stock's.  They do show costs over the 5%
+rule, described below with their causes, for a decision.
+
+**Method.**
+- The 16 programs, sources, heaps and arguments of pgc-pages-rt's
+  `tools/pages-bench.py` (livegraph at 32 M words, as in pinc's campaign
+  c5), native only.  Sandmark is at commit 5605805, from pgc-parmark-proto.
+- Configurations:
+  - stock (the reference);
+  - this tree's runtime with `VERGC_FF=0` and `VERGC_FF=1`, each in stw and
+    in incremental: ff0-stw, ff1-stw, ff0-inc, ff1-inc.
+  - ff0 is akhil's path, ff1 is FFGen's wrappers.  Both are first-fit, the
+    same allocator.
+- 3 interleaved runs, the order reversed on the middle run; medians.
+- Each run started on AC power, at a 1-minute load below 3.5; all 240 runs
+  were on AC.  Load at start: min 2.17, median 2.84, max 3.50.
+- The driver is a copy of `pages-bench.py` with these configurations (in
+  the session's scratchpad, not in the tree).
+- Measures:
+  - wall time, taken by the driver;
+  - peak RSS, the child's `ru_maxrss`;
+  - GC time and minor pauses from the runtime's timers
+    (`VERGC_MAJOR_STATS=1`).
+  - No tool attached to a process.
+- **Outputs: 240 of 240 runs exited 0 with stock's output** (markbench's
+  timing line masked; minilight's image compared).
+
+Run time, s (medians):
+
+| Program | stock | ff0-stw | ff1-stw | ff0-inc | ff1-inc |
+|---|---|---|---|---|---|
+| hamming | 0.10 | 0.21 | 0.20 | 0.21 | 0.25 |
+| bt16 | 8.67 | 12.68 | 13.17 | 13.46 | 14.25 |
+| bt18 | 44.99 | 63.58 | 64.29 | 68.18 | 68.39 |
+| livemap | 3.52 | 16.16 | 16.22 | 20.29 | 20.68 |
+| livegraph | 2.65 | 2.70 | 2.91 | 4.73 | 5.14 |
+| markbench | 4.75 | 17.66 | 18.70 | 18.38 | 19.88 |
+| minilight | 0.94 | 2.02 | 2.05 | 1.93 | 2.09 |
+| bdd | 3.73 | 7.36 | 8.26 | 7.29 | 8.45 |
+| fft | 2.66 | 4.37 | 6.15 | 5.03 | 6.86 |
+| kb | 2.58 | 3.97 | 4.21 | 3.90 | 4.13 |
+| kb_no_exc | 1.41 | 2.08 | 2.24 | 2.01 | 2.16 |
+| game_of_life | 1.98 | 2.04 | 2.04 | 2.02 | 2.05 |
+| sequence_cps | 1.07 | 4.53 | 6.04 | 4.35 | 5.97 |
+| alloc | 0.48 | 2.14 | 2.22 | 2.14 | 2.20 |
+| durand-kerner-aberth | 0.38 | 1.16 | 1.36 | 1.08 | 1.23 |
+| stress | 0.31 | 0.72 | 1.52 | 0.72 | 1.50 |
+
+GC time, s (minor and major; not measured for stock), and ff1 / ff0:
+
+| Program | ff0-stw | ff1-stw | ratio | ff0-inc | ff1-inc | ratio |
+|---|---|---|---|---|---|---|
+| hamming | 0.153 | 0.157 | 1.02 | 0.169 | 0.210 | **1.24** |
+| bt16 | 11.01 | 11.81 | **1.07** | 11.90 | 12.67 | **1.06** |
+| bt18 | 57.25 | 58.08 | 1.01 | 60.44 | 60.96 | 1.01 |
+| livemap | 14.06 | 14.27 | 1.02 | 18.41 | 18.61 | 1.01 |
+| livegraph | 1.049 | 1.166 | **1.11** | 3.227 | 3.327 | 1.03 |
+| markbench | 17.44 | 18.17 | 1.04 | 18.57 | 19.92 | **1.07** |
+| minilight | 0.934 | 1.026 | **1.10** | 0.915 | 1.059 | **1.16** |
+| bdd | 2.738 | 2.976 | **1.09** | 2.750 | 3.128 | **1.14** |
+| fft | 2.836 | 3.254 | **1.15** | 3.397 | 3.953 | **1.16** |
+| kb | 1.645 | 1.892 | **1.15** | 1.599 | 1.809 | **1.13** |
+| kb_no_exc | 0.944 | 1.117 | **1.18** | 0.889 | 1.038 | **1.17** |
+| game_of_life | 0.003 | 0.003 | 0.92 | 0.000 | 0.003 | (3 ms) |
+| sequence_cps | 3.139 | 3.919 | **1.25** | 2.965 | 3.786 | **1.28** |
+| alloc | 1.573 | 1.676 | **1.07** | 1.583 | 1.644 | 1.04 |
+| durand-kerner-aberth | 0.725 | 0.952 | **1.31** | 0.670 | 0.812 | **1.21** |
+| stress | 0.289 | 0.350 | **1.21** | 0.287 | 0.339 | **1.18** |
+
+Mean minor collection, µs (minor collections in ff1-stw):
+
+| Program | ff0-stw | ff1-stw | ff0-inc | ff1-inc | minors |
+|---|---|---|---|---|---|
+| hamming | 2812 | 2843 | 2710 | 3229 | 28 |
+| bt16 | 1097 | 1197 | 1106 | 1197 | 7531 |
+| bt18 | 1248 | 1278 | 1294 | 1308 | 34570 |
+| livemap | 19634 | 19950 | 25312 | 25569 | 658 |
+| livegraph | 2983 | 4029 | 3057 | 4070 | 139 |
+| markbench | 4066 | 4575 | 4114 | 4810 | 382 |
+| minilight | 575 | 630 | 563 | 647 | 1601 |
+| bdd | 578 | 629 | 582 | 661 | 4676 |
+| fft | 2078 | 2477 | 2088 | 2583 | 991 |
+| kb | 839 | 920 | 845 | 923 | 1529 |
+| kb_no_exc | 1173 | 1254 | 1128 | 1256 | 561 |
+| game_of_life | – | – | 42 | 60 | 0 |
+| sequence_cps | 520 | 562 | 517 | 592 | 4797 |
+| alloc | 515 | 548 | 519 | 538 | 3050 |
+| durand-kerner-aberth | 555 | 606 | 552 | 599 | 914 |
+| stress | 591 | 710 | 587 | 691 | 478 |
+
+Peak memory (max RSS), MB:
+
+| Program | stock | ff0-stw | ff1-stw | ff0-inc | ff1-inc |
+|---|---|---|---|---|---|
+| hamming | 32 | 49 | 51 | 47 | 49 |
+| bt16 | 536 | 529 | 546 | 527 | 544 |
+| bt18 | 2253 | 3930 | 4298 | 4167 | 4296 |
+| livemap | 191 | 203 | 210 | 201 | 208 |
+| livegraph | 152 | 203 | 209 | 201 | 207 |
+| markbench | 798 | 838 | 864 | 836 | 861 |
+| minilight | 10 | 17 | 17 | 15 | 15 |
+| bdd | 19 | 32 | 34 | 30 | 31 |
+| fft | 172 | 915 | 943 | 913 | 941 |
+| kb | 8 | 42 | 44 | 40 | 41 |
+| kb_no_exc | 9 | 42 | 43 | 40 | 41 |
+| game_of_life | 17 | 18 | 21 | 18 | 25 |
+| sequence_cps | 3 | 11 | 12 | 9 | 9 |
+| alloc | 3 | 9 | 9 | 7 | 7 |
+| durand-kerner-aberth | 3 | 15 | 16 | 13 | 14 |
+| stress | 7 | 14 | 15 | 12 | 13 |
+
+ff1's extra peak memory includes the block map: heap/32 bytes, resident
+only where the heap is used (at most 128 MB for bt18's 4 GB heap).
+
+**The 5% rule (GC time, ff1 over ff0).**  Within the rule:
+- in both modes: bt18 and livemap;
+- in stw only: hamming and markbench;
+- in incremental only: livegraph and alloc;
+- game_of_life in both modes.  It spends 3 ms in the GC; its incremental
+  ratio is 0.000 s against 0.003 s.
+
+It is broken in stw by bt16, livegraph, minilight, bdd, fft, kb, kb_no_exc,
+sequence_cps, alloc, durand-kerner-aberth and stress.  In incremental it is
+broken by hamming, bt16, markbench, minilight, bdd, fft, kb, kb_no_exc,
+sequence_cps, durand-kerner-aberth and stress.
+
+The runtime's timers split each excess into two parts, both found by
+measurement:
+
+1. **About 0.54 ms more per cycle start or full collection.**
+   - Examples: sequence_cps stw full collections take 0.642 s → 1.216 s
+     over 929 of them; inc starts take 0.001 s → 0.388 s over 728; kb,
+     0.074 s over 134 starts; durand-kerner-aberth, 0.084 s over 155.
+   - Cause: three passes over the 2 MB forwarding array (`fsz` = nursery
+     words).
+     - `start_rt` runs a minor collection of the empty nursery, whose
+       `zero_fwd` zeroes the whole array (about 100 µs here, measured out
+       of cache).
+     - The bridge saves and restores the array around it, two `memcpy`s
+       (about 213 µs each), so that `promoted_words` can count.
+   - This is most of the excess for:
+     - sequence_cps: 0.57 of 0.78 s (stw), 0.39 of 0.82 s (inc);
+     - durand-kerner-aberth: 0.18 of 0.23 s (stw);
+     - kb and kb_no_exc: about half.
+   - Bridge-only fixes would save the two copies.  The incremental start
+     needs no save, since `promoted_words` has already run.  A full
+     collection can count before `full_rt`.  The `zero_fwd` of the empty
+     minor collection is FFGen's: removing it means a start without a minor
+     collection when the nursery is empty, a change to FFGen.
+2. **Slower minor collections**, from 30 µs each (bt18) up to 1050 µs
+   (livegraph).
+   - About 30–50 µs a collection is fixed, out of FFGen's and the bridge's
+     own passes.  `do_minor_gc_core` zeroes the array; `minor_run` zeroes
+     it again (`zero_fwd`); and the bridge scans it once more to record the
+     promoted blocks (`ff_record_promoted`).  These passes find the array
+     in cache, so they cost much less than the out-of-cache figures above.
+   - The rest grows with what is promoted (livegraph +1050 µs, markbench
+     +510, fft +400, stress +120 per collection).  The likely cause is
+     recording each promoted block in the block map (a few random accesses
+     to the bitmap and card table, 4 MB each for livegraph's heap).
+     FFMinor's own promotion code may add to it; separating the two needs
+     timers, which is a code change.
+   - Bridge-only fixes:
+     - skip `do_minor_gc_core`'s `memset` in ff mode, since `minor_run`
+       zeroes;
+     - merge `ff_record_promoted` with `promoted_words` into one pass.
+   - The second `count_young`/`fill_roots` pass in `minor_run` (pinc
+     §18.28's `gather_roots`) would be an FFGen change.
+
+**Barrier cost (`writeg`).**  It is mutator time, outside the GC timers;
+the rule above does not cover it, but the run time shows it.
+- Barrier writes into the major heap per program, counted with
+  `VERGC_CHECK_HEAP=1`, ff1-stw:
+  - fft 47.2 M, sequence_cps 28.6 M, stress 25.0 M, bdd 22.6 M,
+    markbench 11.0 M, livegraph 6.0 M;
+  - game_of_life 1.0 M, livemap 1.0 M, minilight 0.1 M;
+  - hamming, durand-kerner-aberth: a few thousand or fewer;
+  - none in bt16, kb, kb_no_exc and alloc.
+- The extra mutator time, (run − GC) of ff1-stw minus ff0-stw, divided by
+  those writes, is steady:
+  - stress 0.74 s / 25.0 M = 29.5 ns;
+  - fft 1.36 s / 47.2 M = 28.9 ns;
+  - sequence_cps 0.73 s / 28.6 M = 25.5 ns;
+  - bdd 0.66 s / 22.6 M = 29 ns;
+  - markbench 0.32 s / 11.0 M = 29 ns.
+  So about 29 ns per write is FFGen's barrier over `modify_field`.
+- The disassembly of `vergc_ff_write` (`-O2 -flto`) shows two `rep movsq`
+  block copies on each write before the out-of-line call to
+  `GC_Impl_FFGen_writeg`:
+  - one copies `gc_gen_heap` (120 bytes) into `ff_gcs()`'s local;
+  - one copies the 144-byte `gcs` onto the stack for the by-value
+    argument.
+- A microbenchmark of exactly that call shape, with the same flags, 25 M
+  calls, 3 repetitions: 23.4 ns a call by value, against 1.35 ns by
+  pointer.  **About 22 ns a write is the struct copies**, three quarters of
+  the barrier's extra.
+  - `rep movsq` has a high start-up cost on this x86_64 CPU.
+- So a by-reference `writeg` would save about 0.55 s of stress's 1.52 s
+  (ff1-stw), 1.0 s of fft's 6.15 s, 0.63 s of sequence_cps's 6.04 s and
+  0.50 s of bdd's 8.26 s.
+- **Recommendation:** a by-reference form of `writeg`.  The 12-15
+  decision was to make one if the barrier broke the 5% rule.  The barrier
+  is not GC time, but it costs up to 2.1x in run time (stress) and 22 ns a
+  write is only the copy.  `alloc_rt` has the same call shape; its cost was
+  not measured.  This is an FFGen change and needs approval.
+  - A bridge-only partial step would keep one persistent `gcs`, updated
+    whenever `gc_gen_heap` or the table changes, which saves the first
+    copy (about 11 ns).
+  - The remaining ~7 ns a write is the block-map lookup and the call.
+
+**Open points after D6:**
+1. Approve, or not, the FFGen changes the measurements call for:
+   - a by-reference `writeg` (and perhaps `alloc_rt`, not measured);
+   - a cycle start without the empty minor collection's `zero_fwd`;
+   - `gather_roots`' single pass in `minor_run`.
+2. The bridge-only fixes above: no fa save and restore; no second
+   `memset`; one pass for `promoted_words` and `ff_record_promoted`; one
+   persistent `gcs`.  Then measure again.
+3. Timers to separate the block map's recording from FFMinor's own
+   promotion cost, if the per-promoted-block excess remains after 2.
+4. No change is needed in the expected-failure lists: the 9 refused tests
+   fail only with `VERGC_FF=1`, whose testsuite run is not in CI.
