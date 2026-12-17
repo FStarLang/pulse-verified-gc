@@ -6364,10 +6364,150 @@ incremental, native, 3 interleaved runs.
   `writeg` addresses that.
 
 **Open points after this change:**
-1. FFGen changes, for approval:
+1. FFGen changes, for approval (the first two done 2026-12-17, below):
    - by-reference `writeg` (the barrier, ~11 ns a write);
    - `gather_roots`' single pass in `minor_run` (livegraph's `minor_rt`);
    - a profile of FFGen's marking (`sliceg`, `mark_all`) against mode 0's
      `mark_slice_at`, for markbench.
 2. Mode 0's glue zeroes and scans the whole forwarding array (see "Bridge
+   fixes done").
+
+**FFGen checkpoint: by-reference `writeg`, single-pass `minor_run`
+(2026-12-17).**  No specification or theorem statement changed.  No admit
+or assume.
+
+*Changes.*
+- **`GC.Impl.FFGen.writegr`**, the barrier with the state by reference:
+  `(cp: R.ref gcs) ... (#q: perm) (#c: erased gcs)`, requiring and
+  returning `R.pts_to cp #q c`, with `writeg`'s contract otherwise.  Its
+  body is `writeg`'s former body after `let c = !cp`.  `writeg` keeps its
+  signature and is now `writegr` on a stack cell holding `c` (pinc's
+  `write3`/`write3r` pattern).  `ywriteg` had the same shape: `ywritegr`
+  and the `ywriteg` wrapper likewise.  The runtime uses only `writegr`.
+  `GC.Impl.FFRt` has no write wrapper: `ff_bridge.c` calls FFGen's barrier
+  directly, as before.  So FFRt is unchanged.  The examples
+  (`CodeExample`, `FFRtExample`) still call `writeg`, which now runs
+  `writegr`, so both witness runs pass through it.
+- **The record copy.**  Pulse reads a field through a reference only by
+  reading the whole value.  KaRaMeL turns `(!cp).f` into
+  `T __anf0 = cp[0U]; ... __anf0.f`, checked on a scratch module.  So the
+  generated `writegr` begins `GC_Impl_FFGen_gcs c = cp[0U];`, as pinc's
+  `write3r` does.  Avoiding it in the C text would need a different
+  representation of `gcs`: Pulse's C structs with field references.  The
+  compiled code has no copy:
+  - clang at `-O2` keeps only the fields read, as scalar loads.  Shown on
+    pinc's `write3r`: 10 `movq`s, no `rep movs` or `memcpy`.
+  - In the runtime (`-O2 -flto`), `vergc_ff_write` passes `&ff_c` and
+    `writegr` reads the 14 words it uses straight from the global.  No
+    `rep movs`, `memcpy` or vector moves in either function.
+- **`GC.Impl.Pages.TopMinor`**: pinc's `fill_roots_n`, `copy_prefix`,
+  `fill_copy` and `gather_roots` (0e02a2f5), unchanged apart from comments.
+  ffrt's TopMinor was pinc's before that commit, with `field_addr` already
+  here.
+- **`FFGen.minor_run`**: `TM.gather_roots` (one pass over the table, with
+  the queue as scratch space) in place of `count_young` then `fill_roots`.
+  Its contract is unchanged.
+- `ff_bridge.c`: the barrier calls `GC_Impl_FFGen_writegr(&ff_c, ...)`.
+
+*Verification.*
+- Through the Makefile (`--retry 3`): TopMinor, FFGen, then everything
+  that depends on them:
+  - FFRt, FFRtExample, CodeExample, CodeEnd, TopMark and CodePagesExample;
+  - `GC.Gen.Impl.Extract`, at extraction.
+  All verified.
+- The changed modules alone (`tools/try-module.sh`, `RETRY=" "`,
+  `--z3refresh`, seeds 0, 1 and 2): TopMinor OK at 136, 148 and 143 s;
+  FFGen OK at 198, 200 and 237 s.  No failed query.
+- rlimit use, the maximum over the three seeds:
+  - new or changed: `writegr` 4.14/40 (10%), `minor_run` 0.09/40,
+    `ywritegr` 0.08/40, `fill_roots_n` 0.41/40, `fill_copy` 0.04/40,
+    `gather_roots` 0.03/40, `copy_prefix` 0.08/20, the wrappers 0;
+  - the modules' highest, unchanged: FFGen `allocg` 23.2/40 (58%),
+    TopMinor `alloc2` 9.3/40 (23%).
+
+*Extraction* (stale `_output/Custard.krml` and `_extract` removed first:
+`make -o verify` otherwise reuses them).
+- Compared with the previous snapshot, block by block:
+  - changed: `GC_Impl_FFGen_minor_run`, `writeg` and `ywriteg` (now
+    wrappers);
+  - added: `writegr`, `ywritegr`, `fill_roots_n`, `copy_prefix`,
+    `fill_copy` and `gather_roots`;
+  - gone: `GC_Impl_Pages_TopMinor_count_young` and `fill_roots`, no longer
+    reachable from the entry modules.
+  Every other block, and the other files, are byte-identical.
+- The library and runtime compile with the runtime's flags.  The only
+  warnings are `-Wlogical-op-parentheses` at `GC_Gen_Impl.c:358`, an
+  unchanged block.
+
+*Integration tests*, under `caffeinate -i` on AC: stw and incremental, each
+in mode 1 with `VERGC_CHECK_HEAP=1 VERGC_CHECK_NURSERY=1`, mode 1, and mode
+0, bytecode and native.
+- Every program passes, except bytecode `no_scan` with `VERGC_FF=1`: the
+  finaliser refusal, as before.
+- The lookups checked are the same as before: stw 20,433,108 + 15,677,700;
+  incremental 61,786,225 + 47,227,475.
+- The logs equal the previous checkpoint's, apart from addresses and the
+  timer lines.
+
+*Benchmarks*, native, interleaved: livegraph, fft and stress 3 runs;
+markbench 5 runs, to separate noise from a gap.
+- All 56 runs had stock's output, on AC power, with the load at
+  2.58–3.48.
+
+| Program | GC ff0 (s) | GC ff1 (s) | Ratio | Previous | Run ff0 → ff1 (s) |
+|---|---|---|---|---|---|
+| livegraph stw | 1.230 | 1.121 | 0.91 | 1.051 | 2.86 → 2.89 |
+| livegraph inc | 3.612 | 3.500 | 0.97 | 1.025 | 5.31 → 5.33 |
+| fft stw | 2.903 | 2.853 | 0.98 | 0.991 | 4.53 → 4.93 (1.09x) |
+| fft inc | 3.446 | 3.169 | 0.92 | 1.004 | 5.15 → 5.13 (1.00x) |
+| stress stw | 0.255 | 0.188 | 0.74 | 0.79 | 0.70 → 0.83 (1.18x) |
+| stress inc | 0.259 | 0.199 | 0.77 | 0.87 | 0.70 → 0.84 (1.19x) |
+| markbench stw | 17.43 | 18.83 | **1.08** | 1.058 | 17.83 → 19.14 |
+| markbench inc | 19.16 | 21.07 | **1.10** | 1.069 | 18.93 → 20.69 |
+
+- **livegraph now meets the rule** in both modes.  `minor_rt` against mode
+  0's collector (its root gathering of the remembered slots, the zeroing,
+  `minor_collect` and the write-back):
+  - before: +19% (stw), +23% (incremental);
+  - now: −4%, +1%.
+  The second pass over the table was livegraph's excess.
+- **fft and stress meet it**, with room: their minor collections are 5–34%
+  cheaper than mode 0's, because mode 0's glue zeroes the whole forwarding
+  array.
+- **The barrier.**  stress now runs 1.18x `VERGC_FF=0`'s time, against
+  1.6x after the bridge fixes and 2.1x at D6.  fft runs 1.09x in stw (was
+  1.21x) and 1.00x in incremental.  What remains is the bridge's
+  block-map lookup and FFGen's barrier itself.
+- **markbench is over the rule in both modes, and the gap is real.**
+  - Incremental: each of the five `VERGC_FF=1` runs (20.20–22.15 s) is
+    slower than each `VERGC_FF=0` run (18.67–19.67 s).
+  - stw: the medians are 8% apart; the runs overlap at one pair.
+  - Where (median seconds, ff0 → ff1):
+    - stw: full 15.91 → 16.94 (+1.03), minor 1.54 → 1.89 (+0.35);
+    - incremental: mark 3.92 → 4.59 (+0.67, +17%), full 12.77 → 13.25
+      (+0.48), finish 0.46 → 0.67 (+0.21), minor 1.72 → 1.86 (+0.14),
+      sweep +0.10.
+  - So most of it is the major collector, as at the previous checkpoint.
+  - FFGen's `sliceg` runs akhil's `MarkSlice.mark_slice`, so the marking
+    code is the same.  The difference must come from the heap it marks or
+    from how it is driven:
+    - the layout of FFMinor's promoted copies;
+    - `mark_all`'s slice budget against `full_gc`'s mark;
+    - the extra darkening of the cycle's start (`startg`'s roots).
+    That needs its own measurement.
+  - markbench's minor collections, in stw only, cost `minor_rt` +11% over
+    mode 0's collector here, against −8% at the previous checkpoint.  But
+    the bridge's unchanged `record` step also slowed 27% between the two
+    campaigns, and incremental shows no such change.  So it is more likely
+    the run state than `gather_roots`.  markbench's table is small (3.6 K
+    entries).
+
+**Open points after this checkpoint:**
+1. markbench: GC time 8–10% over `VERGC_FF=0`, mostly FFGen's major
+   collection (marking, finishing, full).  Next, measure what differs with
+   the same marking code: the heap's layout after FFMinor's promotion,
+   `mark_all`'s budget, and the start's darkening.
+2. The record copy in the C text of `writegr` stays (Pulse/KaRaMeL).  The
+   compiled code reads only the fields it uses.
+3. Mode 0's glue zeroes and scans the whole forwarding array (see "Bridge
    fixes done").

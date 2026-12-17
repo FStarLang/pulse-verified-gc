@@ -302,12 +302,16 @@ uint64_t GC_Impl_FFGen_allocg(GC_Impl_FFGen_gcs c, uint64_t wz, uint64_t tag, ui
 
 uint64_t GC_Impl_FFGen_yallocg(GC_Impl_FFGen_gcs c, uint64_t wz, uint64_t tag, uint64_t *fs);
 
+void GC_Impl_FFGen_ywritegr(GC_Impl_FFGen_gcs *cp, uint64_t a, uint64_t w);
+
 void GC_Impl_FFGen_ywriteg(GC_Impl_FFGen_gcs c, uint64_t a, uint64_t w);
 
 void
 GC_Impl_FFGen_darken_if(heap_t heap, gray_stack_rec stk, bool *ovr, bool dk, uint64_t old);
 
 void GC_Impl_FFGen_push_if_rc(uint64_t *tb, size_t *tn, size_t cap, bool rc, uint64_t a);
+
+bool GC_Impl_FFGen_writegr(GC_Impl_FFGen_gcs *cp, uint64_t obj, uint64_t i, uint64_t w);
 
 bool GC_Impl_FFGen_writeg(GC_Impl_FFGen_gcs c, uint64_t obj, uint64_t i, uint64_t w);
 
@@ -527,18 +531,40 @@ void GC_Impl_Pages_TopMinor_zero_fwd(uint64_t *fa);
 
 bool GC_Impl_Pages_TopMinor_ysel_tr(uint64_t w);
 
-size_t GC_Impl_Pages_TopMinor_count_young(heap_t heap, uint64_t *tb, size_t n);
-
 size_t GC_Impl_Pages_TopMinor_push_if(uint64_t *ra, size_t vp, uint64_t w);
 
-void
-GC_Impl_Pages_TopMinor_fill_roots(
+size_t
+GC_Impl_Pages_TopMinor_fill_roots_n(
   heap_t heap,
   uint64_t *tb,
   size_t n,
   uint64_t *yr,
   size_t k0,
   uint64_t *ra
+);
+
+void GC_Impl_Pages_TopMinor_copy_prefix(uint64_t *src, uint64_t *dst, size_t len);
+
+uint64_t
+*GC_Impl_Pages_TopMinor_fill_copy(
+  heap_t heap,
+  uint64_t *tb,
+  size_t n,
+  uint64_t *yr,
+  size_t k0,
+  uint64_t *sa,
+  size_t *lr
+);
+
+uint64_t
+*GC_Impl_Pages_TopMinor_gather_roots(
+  heap_t heap,
+  uint64_t *tb,
+  size_t n,
+  uint64_t *yr,
+  size_t k0,
+  uint64_t *q,
+  size_t *lr
 );
 
 bool GC_Impl_Pages_TopMinor_young_tr(uint64_t w);

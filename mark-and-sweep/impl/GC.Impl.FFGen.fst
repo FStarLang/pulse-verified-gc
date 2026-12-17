@@ -31,12 +31,14 @@
 ///   - `allocg`: `EAlloc`, akhil's first-fit allocation at the phase, the
 ///     Fill, its young fields appended to the table;
 ///   - `yallocg`: `EYoungAlloc`, a bump allocation in the nursery;
-///   - `writeg`: `EWrite` into a major block, akhil's barrier as he builds
+///   - `writeg`, `writegr` (the state by reference, as the runtime calls
+///     it): `EWrite` into a major block, akhil's barrier as he builds
 ///     it (`GC.Gen.Impl.Barrier.modify_at`): while marking a scannable
 ///     block, the old value darkened (`MarkBounded.check_and_darken_bounded`,
 ///     the overflow flag raised when the stack is full), then the store; the
 ///     slot appended to the table when akhil's barrier says to remember it;
-///   - `ywriteg`: `EWrite` into a young block, the nursery word stored;
+///   - `ywriteg`, `ywritegr`: `EWrite` into a young block, the nursery word
+///     stored;
 ///   - `sliceg`: akhil's mark slice (`MarkSlice.mark_slice`) as one
 ///     `ESlice` of its moves (none when it made no move), then `EHandover`
 ///     when the slice reports marking over (the cache is empty only then);
@@ -666,15 +668,17 @@ fn yallocg (c: gcs) (wz: U64.t{U64.v wz >= 1}) (tag: U64.t{U64.v tag < 256}) (fs
 
 /// **`EWrite` into a young block**: the word stored in the nursery, at the
 /// field's offset `8 * (o + 1 + i)` (no barrier: 4.14's `Is_young`
-/// test in C).
+/// test in C).  The state is read through `cp`, as `writegr`'s.
 #push-options "--z3rlimit 40"
-fn ywriteg (c: gcs) (a: U64.t) (w: U64.t) (#sty: erased style) (#es: erased (list event))
+fn ywritegr (cp: R.ref gcs) (a: U64.t) (w: U64.t) (#q: perm) (#c: erased gcs)
+  (#sty: erased style) (#es: erased (list event))
   (o i: erased nat) (v: erased M.value)
-  requires crepg c sty es **
+  requires R.pts_to cp #q c ** crepg c sty es **
            pure (CR.allowed CF.fc sty (CF.xc es) (EWrite (M.Young o) i v) /\
                  U64.v a == 8 * (o + 1 + i) /\ w == W.concv v)
-  ensures crepg c sty (L.append es [EWrite (M.Young o) i v])
+  ensures R.pts_to cp #q c ** crepg c sty (L.append es [EWrite (M.Young o) i v])
 {
+  let c = !cp;
   unfold crepg;
   with d b tv n. assert (GI.is_gen_heap c.gh d b (CF.hof (CF.xc es)) (CF.sof (CF.xc es)).FAl.fp ** A.pts_to c.tb tv ** R.pts_to c.tn n);
   FWr.write_young sty es o i v;
@@ -687,6 +691,18 @@ fn ywriteg (c: gcs) (a: U64.t) (w: U64.t) (#sty: erased style) (#es: erased (lis
   fold (crepg c sty (L.append es [EWrite (M.Young o) i v]))
 }
 #pop-options
+
+/// **`ywriteg` with the state by value**: `ywritegr` on a cell holding it.
+fn ywriteg (c: gcs) (a: U64.t) (w: U64.t) (#sty: erased style) (#es: erased (list event))
+  (o i: erased nat) (v: erased M.value)
+  requires crepg c sty es **
+           pure (CR.allowed CF.fc sty (CF.xc es) (EWrite (M.Young o) i v) /\
+                 U64.v a == 8 * (o + 1 + i) /\ w == W.concv v)
+  ensures crepg c sty (L.append es [EWrite (M.Young o) i v])
+{
+  let mut cp = c;
+  ywritegr cp a w o i v
+}
 
 /// ---------------------------------------------------------------------------
 /// The barrier
@@ -773,17 +789,22 @@ fn push_if_rc (tb: A.array U64.t) (tn: R.ref SZ.t) (cap: SZ.t) (rc: bool) (a: U6
 /// the block is scannable and akhil's barrier says to remember it (the new
 /// value young and the old one not, `GB.modify_records`).  `obj` is the
 /// block's first-field address.  When the table is full nothing is done and
-/// the result is false (no event; a minor collection empties it).
+/// the result is false (no event; a minor collection empties it).  The
+/// state is read through `cp` (the runtime passes its address: by value, the
+/// 144-byte record is copied on every call, design doc §18.21 D6).
 #push-options "--z3rlimit 40"
-fn writeg (c: gcs) (obj: obj_addr) (i: U64.t) (w: U64.t) (#sty: erased style) (#es: erased (list event))
+fn writegr (cp: R.ref gcs) (obj: obj_addr) (i: U64.t) (w: U64.t) (#q: perm) (#c: erased gcs)
+  (#sty: erased style) (#es: erased (list event))
   (o: erased nat) (v: erased M.value)
-  requires crepg c sty es **
+  requires R.pts_to cp #q c ** crepg c sty es **
            pure (CR.allowed CF.fc sty (CF.xc es) (EWrite (M.Major o) (U64.v i) v) /\
                  U64.v obj == Abs.pos o + 8 /\ w == W.concv v)
   returns ok: bool
-  ensures (if ok then crepg c sty (L.append es [EWrite (M.Major o) (U64.v i) v]) else crepg c sty es) **
-          pure ((CF.xc es).w.crem == [] /\ SZ.v c.tcap > 0 ==> ok)
+  ensures R.pts_to cp #q c **
+          (if ok then crepg c sty (L.append es [EWrite (M.Major o) (U64.v i) v]) else crepg c sty es) **
+          pure ((CF.xc es).w.crem == [] /\ SZ.v (reveal c).tcap > 0 ==> ok)
 {
+  let c = !cp;
   unfold crepg;
   with d b tv n. assert (GI.is_gen_heap c.gh d b (CF.hof (CF.xc es)) (CF.sof (CF.xc es)).FAl.fp ** A.pts_to c.tb tv ** R.pts_to c.tn n);
   let nv = !c.tn;
@@ -851,6 +872,21 @@ fn writeg (c: gcs) (obj: obj_addr) (i: U64.t) (w: U64.t) (#sty: erased style) (#
 }
 #pop-options
 
+/// **`writeg` with the state by value**: `writegr` on a cell holding it.
+fn writeg (c: gcs) (obj: obj_addr) (i: U64.t) (w: U64.t) (#sty: erased style) (#es: erased (list event))
+  (o: erased nat) (v: erased M.value)
+  requires crepg c sty es **
+           pure (CR.allowed CF.fc sty (CF.xc es) (EWrite (M.Major o) (U64.v i) v) /\
+                 U64.v obj == Abs.pos o + 8 /\ w == W.concv v)
+  returns ok: bool
+  ensures (if ok then crepg c sty (L.append es [EWrite (M.Major o) (U64.v i) v]) else crepg c sty es) **
+          pure ((CF.xc es).w.crem == [] /\ SZ.v c.tcap > 0 ==> ok)
+{
+  let mut cp = c;
+  let ok = writegr cp obj i w o v;
+  ok
+}
+
 /// ---------------------------------------------------------------------------
 /// The minor collection
 /// ---------------------------------------------------------------------------
@@ -883,7 +919,8 @@ let stoppedg (c: gcs) (sty: style) (es: list event) : slprop =
 /// `EMinor` is `OutOfRoom` and the run has stopped (`stoppedg`).  Returns the rewritten roots (`roots_after`: with the
 /// caller's major roots `mr`, the members of the roots' major words after
 /// the collection), in a vector the caller frees; the success flag in
-/// `okr`.
+/// `okr`.  The roots are gathered in one pass over the table, with the
+/// queue as scratch space (`TopMinor.gather_roots`).
 #push-options "--z3rlimit 40"
 fn minor_run (c: gcs) (fa: A.array U64.t) (q: AC2.larray U64.t FA.queue_size) (yr: A.array U64.t) (k0: SZ.t)
   (okr: R.ref bool) (#p: perm) (#yv: erased (Seq.seq U64.t)) (#sty: erased style) (#es: erased (list event))
@@ -913,14 +950,14 @@ fn minor_run (c: gcs) (fa: A.array U64.t) (q: AC2.larray U64.t FA.queue_size) (y
   Own.own_pre sty es tv (SZ.v n);
   let nv = !c.tn;
   unfold GI.is_gen_heap;
-  let m = TM.count_young c.gh.GI.major c.tb nv;
-  SZ.fits_lte (SZ.v k0 + SZ.v m) (SZ.v k0 + SZ.v c.tcap);
-  let len = SZ.add k0 m;
-  let rv = V.alloc 0UL len;
+  SZ.fits_lte (SZ.v k0 + SZ.v nv) (SZ.v k0 + SZ.v c.tcap);
+  let mut lr = 0sz;
+  let rv = TM.gather_roots c.gh.GI.major c.tb nv yr k0 q lr;
+  let len = !lr;
   V.to_array_pts_to rv;
   let ra = V.vec_to_array rv;
-  rewrite (A.pts_to (V.vec_to_array rv) (Seq.create (SZ.v len) 0UL)) as (A.pts_to ra (Seq.create (SZ.v len) 0UL));
-  TM.fill_roots c.gh.GI.major c.tb nv yr k0 ra;
+  rewrite (A.pts_to (V.vec_to_array rv) (Seq.append yv (CM.ypre_tbl (CF.hof (CF.xc es)) tv (SZ.v nv))))
+       as (A.pts_to ra (Seq.append yv (CM.ypre_tbl (CF.hof (CF.xc es)) tv (SZ.v nv))));
   assert (pure (Seq.append yv (CM.ypre_tbl (CF.hof (CF.xc es)) tv (SZ.v nv)) == Dup.rsd (CF.xc es) tv (SZ.v n)));
   unfold GI.gen_phase;
   let ok = FMn.minor_collect c.gh.GI.minor c.gh.GI.major c.gh.GI.fp_ref c.gh.GI.phase_ref ra len fa q c.tb nv

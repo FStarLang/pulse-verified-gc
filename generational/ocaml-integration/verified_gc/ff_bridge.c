@@ -137,9 +137,9 @@ static uint64_t  fm_n, fm_select, fm_minor_rt, fm_writeback, fm_record, fm_fsz, 
 /* The state the wrappers are given, kept whole: gh a copy of gc_gen_heap
  * (vergc_ff_sync_heap after alloc_gen.c changes it: start-up, and native
  * code's nursery window, narrowed during a collection and restored after),
- * tb/tcap the remembered table (grow_rt's result), tn its count.  Every
- * wrapper takes it by value; keeping it here leaves one copy per call (the
- * argument's) instead of two.  VERGC_CHECK_HEAP=1 checks gh against
+ * tb/tcap the remembered table (grow_rt's result), tn its count.  The
+ * barrier passes its address (writegr); the other wrappers, called far less
+ * often, take it by value.  VERGC_CHECK_HEAP=1 checks gh against
  * gc_gen_heap at every write. */
 static GC_Impl_FFGen_gcs ff_c;
 
@@ -385,17 +385,18 @@ static void ff_grow_table(void) {
     free(old);
 }
 
-/* caml_modify / caml_initialize of a major field: writeg (the old value
- * darkened while marking, the value stored, the slot remembered in the
- * state's table when the block is scannable, the value young and the old
- * one not).  writeg does nothing and returns false only when the table is
- * full: then it grows and writeg runs again.  caml_ref_table is not used
+/* caml_modify / caml_initialize of a major field: writegr, given the
+ * state's address (the old value darkened while marking, the value stored,
+ * the slot remembered in the state's table when the block is scannable,
+ * the value young and the old one not).  writegr does nothing and returns
+ * false only when the table is full: then it grows and writegr runs
+ * again.  caml_ref_table is not used
  * for a major slot: returns 0. */
 int vergc_ff_write(value *fp, value val) {
     uint64_t a = (uint64_t)(uintptr_t)fp;
     uint64_t obj = ff_block_of(a);
     if (__builtin_expect(ff_heap_check, 0)) { ff_check_field(a, obj); ff_check_sync(); }
-    while (!GC_Impl_FFGen_writeg(ff_c, obj, (a - obj) / 8, (uint64_t)val))
+    while (!GC_Impl_FFGen_writegr(&ff_c, obj, (a - obj) / 8, (uint64_t)val))
         ff_grow_table();
     return 0;
 }
