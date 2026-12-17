@@ -5701,6 +5701,13 @@ code's static data).  The audit of this branch's patch:
   writes nothing into the heap first in this mode.
 - The block map.  `writeg` is given the block holding the field and its
   index, as worked out above.
+- No write to a no-scan block (added 2026-12-16, "No-scan blocks not
+  recorded" below).  The runtime never calls `caml_modify` or
+  `caml_initialize` (`vergc_modify`, `vergc_initialize`) on a field of a
+  block whose tag is `No_scan_tag` or more.  So the block map does not
+  record the no-scan blocks `minor_rt` promotes.  `VERGC_CHECK_HEAP=1`
+  makes a violation fatal: a write whose block is no-scan, or whose lookup
+  finds no recorded block.
 - The program's events are the ones the wrappers see:
   - raw stores into a new block of values that are not young (stock's
     rule; the model sees the Fill `Val_unit`);
@@ -6283,3 +6290,84 @@ shows where each program's excess lies:
   `count_young`, `fill_roots` and the promotion.
 - **FFGen change, for markbench's marking.**  Profiling FFGen's
   `mark_slice` against mode 0's `mark_slice_at` is a separate item.
+
+**No-scan blocks not recorded (2026-12-16).**  A bridge change, in
+`ff_bridge.c` only.  No F* change, and nothing changes with `VERGC_FF=0`.
+- `ff_record_promoted` still counts every promoted copy's words.  It no
+  longer records a copy whose tag is `No_scan_tag` or more in the block
+  map.
+- The trusted list above gains one item: no write to a no-scan block.
+- Why lookups stay right.  For a recorded block alive in the heap, its
+  bit, its fields' bits and its cards change only when a block whose
+  header or fields lie in its range is recorded, and none can while it
+  lives.  An unrecorded no-scan copy writes nothing in the map.  Stale bits
+  left inside its range could mislead only a lookup of its own fields,
+  which the rule rules out.
+- `alloc_rt`'s blocks are still all recorded, no-scan or not.  `intern.c`'s
+  outer block is among them, so the header-chain walk is unchanged.
+- `VERGC_CHECK_HEAP=1` adds two checks to every lookup, both fatal:
+  - the block found has its header's bit set (a recorded block);
+  - its tag is below `No_scan_tag`.
+- The `vergc-ff-minor:` statistics now count `blocks` (recorded) and
+  `noscan` (promoted, not recorded) separately.
+
+*Integration tests*, under `caffeinate -i` on AC: stw and incremental, each
+in mode 1 with `VERGC_CHECK_HEAP=1 VERGC_CHECK_NURSERY=1`, mode 1, and mode
+0, bytecode and native.
+- Every program passes, except bytecode `no_scan` with `VERGC_FF=1`: the
+  finaliser refusal, as before.
+- The lookups checked, now with the two new checks, are the same counts as
+  before, with no failure:
+  - stw: 20,433,108 bytecode, 15,677,700 native;
+  - incremental: 61,786,225 bytecode, 47,227,475 native.
+- The logs equal the previous run's, apart from addresses and the
+  `vergc-minor-split:` and `vergc-ff-minor:` lines.  Some tests set
+  `VERGC_MAJOR_STATS`.
+
+*Benchmarks*: livegraph, fft and markbench, `VERGC_FF=0` and `1`, stw and
+incremental, native, 3 interleaved runs.
+- All 36 runs had stock's output, on AC power, with the load at
+  2.15–3.20.
+- The machine ran faster than in the timer campaign: `VERGC_FF=0`'s GC
+  times are 5–15% lower in both modes.  So only ratios within one campaign
+  compare.
+
+| Program | GC ff0 (s) | GC ff1 (s) | Ratio | Timer campaign | Minor (µs) ff0 → ff1 | `record` (µs) | Blocks recorded / no-scan |
+|---|---|---|---|---|---|---|---|
+| livegraph stw | 1.036 | 1.089 | **1.051** | 1.073 | 3040 → 3779 | 302 (was 400) | 27,109 / 13,410 |
+| livegraph inc | 3.098 | 3.176 | 1.025 | 1.010 | 3022 → 3866 | 321 (was 417) | 27,295 / 13,503 |
+| fft stw | 2.543 | 2.519 | 0.991 | 1.068 | 1855 → 1840 | 134 (was 359) | 0 / 44,511 |
+| fft inc | 3.035 | 3.048 | 1.004 | 1.092 | 1866 → 1848 | 135 (was 368) | 0 / 44,555 |
+| markbench stw | 14.94 | 15.81 | **1.058** | 1.023 | 3536 → 3680 | 575 (was 616) | 53,019 / 0 |
+| markbench inc | 16.04 | 17.14 | **1.069** | 1.052 | 3632 → 3918 | 586 (was 612) | 53,153 / 0 |
+
+- **fft now meets the rule in both modes** (0.99, 1.00).  Its minor
+  collections are as fast as mode 0's.  `record` is now only the scan of the
+  forwarding entries, about what mode 0's `promoted_words` costs.
+- **livegraph:** incremental 1.025, within the rule.  stw is 1.051, just
+  over.
+  - `record` fell by a quarter: a third of its promoted blocks are no-scan.
+  - What remains is `minor_rt`'s excess over mode 0's collector (§ timers
+    above).  That needs an FFGen change.  The candidate is `gather_roots`'
+    single pass over the remembered table.
+- **markbench:** over the rule in both modes, 1.058 and 1.069.  The change
+  does not touch it: it promotes no no-scan blocks, and its minor
+  collections stay at +140 to +290 µs.
+  - Its excess is FFGen's major collector.  GC time by kind, ff0 → ff1:
+    - stw: full +0.80 s (13.60 → 14.40), against +0.15 s in the timer
+      campaign;
+    - incremental: mark +0.60 s, finish +0.13, full +0.20.
+  - So markbench's ratio, 1.02 to 1.07 across the three campaigns, varies
+    with FFGen's marking and sweeping, not with the bridge.
+- **Run time** still carries the barrier's struct copy.  fft takes 3.94 →
+  4.79 s in stw and 4.50 → 5.30 s in incremental.  Only the by-reference
+  `writeg` addresses that.
+
+**Open points after this change:**
+1. FFGen changes, for approval:
+   - by-reference `writeg` (the barrier, ~11 ns a write);
+   - `gather_roots`' single pass in `minor_run` (livegraph's `minor_rt`);
+   - a profile of FFGen's marking (`sliceg`, `mark_all`) against mode 0's
+     `mark_slice_at`, for markbench.
+2. Mode 0's glue zeroes and scans the whole forwarding array (see "Bridge
+   fixes done").
