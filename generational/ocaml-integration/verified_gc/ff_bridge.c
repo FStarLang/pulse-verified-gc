@@ -77,6 +77,8 @@
 #endif
 #include "../caml/misc.h"
 #include "../caml/mlvalues.h"
+#include "../caml/signals.h"     /* caml_request_minor_gc */
+#include "../caml/eventlog.h"    /* CAML_EV_COUNTER */
 
 #include "ff_bridge.h"
 
@@ -142,6 +144,10 @@ static uint64_t  fm_n, fm_select, fm_minor_rt, fm_writeback, fm_record, fm_fsz, 
  * often, take it by value.  VERGC_CHECK_HEAP=1 checks gh against
  * gc_gen_heap at every write. */
 static GC_Impl_FFGen_gcs ff_c;
+
+/* Fix B (the barrier, below): mode 0's ref_table threshold. */
+static size_t ff_rt_threshold;          /* minor_heap_wsz / 8 */
+static int    ff_rt_crossed = 0;        /* the request made */
 
 void vergc_ff_sync_heap(void) { ff_c.gh = gc_gen_heap; }
 
@@ -325,6 +331,7 @@ void vergc_ff_init(void) {
     ff_c.tcap = FF_TBL0;
     ff_c.tb = (uint64_t *)calloc(ff_c.tcap, sizeof(uint64_t));
     ff_c.tn = (size_t *)calloc(1, sizeof(size_t));
+    ff_rt_threshold = (size_t)(Caml_state->_minor_heap_wsz / 8);
     vergc_ff_sync_heap();
     ff_heap_words = (heap_size_u64 - zero_addr) / 8;
     size_t cards = (size_t)(ff_heap_words / 64 + 1);
@@ -385,6 +392,30 @@ static void ff_grow_table(void) {
     free(old);
 }
 
+/* The remembered table's threshold, as mode 0 has it (Fix B, §18.21).
+ * In mode 0, caml_modify fills caml_ref_table: 4.14's realloc_generic_table
+ * allocates it at the first entry with size minor_heap_wsz / 8 and limit
+ * = threshold; the entry made when it already holds size entries finds
+ * limit == threshold, requests a minor collection and sets limit = end.
+ * This runtime replaces caml_empty_minor_heap, so 4.14's clear_table
+ * (limit = threshold) never runs: alloc_gen.c resets only ptr after a
+ * minor collection, limit stays past the threshold, and every later fill
+ * grows the table without a request.  So mode 0 requests once per run, at
+ * the first time the table, since the last minor collection, holds more
+ * than minor_heap_wsz / 8 slots.  The same here, with FFGen's table (tn
+ * counts it from the last minor collection, minor_run resets it): once
+ * per run, when tn first exceeds minor_heap_wsz / 8 (_minor_heap_wsz is
+ * set once, before vergc_ff_init).  Only when the program will next poll
+ * does the collection run; the table keeps growing until then (grow_rt).
+ * ff_rt_threshold and ff_rt_crossed are declared with ff_c. */
+
+static void ff_rt_cross(void) {
+    ff_rt_crossed = 1;
+    CAML_EV_COUNTER (EV_C_REQUEST_MINOR_REALLOC_REF_TABLE, 1);
+    caml_gc_message (0x08, "ref_table threshold crossed\n");
+    caml_request_minor_gc ();
+}
+
 /* caml_modify / caml_initialize of a major field: writegr, given the
  * state's address (the old value darkened while marking, the value stored,
  * the slot remembered in the state's table when the block is scannable,
@@ -398,6 +429,7 @@ int vergc_ff_write(value *fp, value val) {
     if (__builtin_expect(ff_heap_check, 0)) { ff_check_field(a, obj); ff_check_sync(); }
     while (!GC_Impl_FFGen_writegr(&ff_c, obj, (a - obj) / 8, (uint64_t)val))
         ff_grow_table();
+    if (!ff_rt_crossed && *ff_c.tn > ff_rt_threshold) ff_rt_cross();
     return 0;
 }
 

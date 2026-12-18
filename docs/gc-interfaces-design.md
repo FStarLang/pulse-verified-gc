@@ -6687,6 +6687,8 @@ both modes.
      before the requested collection runs.
    - The experiment requested only once per run; the fix should follow
      4.14's rule exactly.
+     (Superseded 2026-12-18: Fix B follows mode 0's behaviour, one request
+     per run; see below.)
    - This is pacing glue.  Nothing verified depends on when a minor
      collection runs.
 2. **Darken the remembered targets at a cycle's start** (`ff_bridge.c`).
@@ -6715,4 +6717,117 @@ for no gain over the bridge change.
    Change 1 alters the minor-collection schedule of every program that
    writes many young values into major blocks.
 2. Unchanged: the record copy in `writegr`'s C text; mode 0's zeroing of
+   the whole forwarding array.
+
+**Fix B: mode 0's remembered-table request with `VERGC_FF=1` (2026-12-18).**
+This is change 1 above, in `ff_bridge.c` only.  There is no F* change and
+no change to mode 0.  Change 2 (Fix A) is not applied.
+
+*Which rule it follows: mode 0's, not 4.14's.*
+- **4.14's rule.**
+  - `add_to_ref_table` calls `caml_realloc_ref_table` when
+    `ptr >= limit`.
+  - `realloc_generic_table` (`runtime/minor_gc.c`) then does one of three
+    things:
+    - with no table yet, it allocates one of size `minor_heap_wsz / 8`
+      with `limit = threshold`;
+    - when `limit == threshold`, it prints "ref_table threshold crossed",
+      sets `limit = end` and calls `caml_request_minor_gc ()`;
+    - otherwise it doubles the size, again with `limit = end`.
+  - After every minor collection, `caml_empty_minor_heap` calls
+    `clear_table` (`ptr = base; limit = threshold;`).  That is what
+    re-arms the request.
+- **This runtime.**
+  - `caml_empty_minor_heap` is `verified_do_minor_gc ()`.  The stock body
+    is under `#if 0`, so `clear_table` never runs.
+  - After a minor collection, `alloc_gen.c` resets only `ptr`
+    (`Caml_state->_ref_table->ptr = Caml_state->_ref_table->base;`,
+    `:1599` and `:1946`).
+  - After the first request, `limit` stays at `end`.  Every later fill
+    takes the doubling branch, which makes no request.
+- **So mode 0 requests once per run.**  The request comes the first time
+  the table holds more than `minor_heap_wsz / 8` entries since a minor
+  collection.  On markbench, `v=0x08` shows one "threshold crossed" and
+  two "Growing ref_table".
+
+*The change.*
+- `vergc_ff_init` sets `ff_rt_threshold = Caml_state->_minor_heap_wsz / 8`
+  (`alloc_gen.c` sets that field once, before the call).
+- After `writegr`, `vergc_ff_write` checks
+  `!ff_rt_crossed && *ff_c.tn > ff_rt_threshold`.
+- The first time it holds, `ff_rt_cross` sets the flag and makes 4.14's
+  calls:
+  - `CAML_EV_COUNTER (EV_C_REQUEST_MINOR_REALLOC_REF_TABLE, 1)`;
+  - the same `v=0x08` message;
+  - `caml_request_minor_gc ()`.
+- The flag is never reset.  FFGen's table keeps growing (`grow_rt`) until
+  the program polls.  `minor_run` resets `tn`.
+- With `v=0x08`, ff0 and ff1 print "threshold crossed" once each on
+  markbench, livegraph and fft, and never on stress.
+- markbench's major collections now match: 16 (stw) and 25
+  (incremental) in both modes.
+- This is pacing glue.  Nothing verified depends on when a minor
+  collection runs.
+
+*Integration tests* (`tests/`, `make -i test` and `test-native`; stw and
+incremental; ff1 with `VERGC_CHECK_NURSERY=1 VERGC_CHECK_HEAP=1`, then ff1,
+then ff0):
+- All 12 runs exit 0, with 0 FAIL.
+- The only fatal error is the known bytecode `no_scan` finaliser refusal,
+  with ff1 and ff1-check in both modes.
+- The logs are identical to those before the change, leaving out timer
+  lines.
+
+*Benchmarks* (native, interleaved, all outputs match stock; AC power,
+load 2.8–3.5):
+
+| GC s, median (ratio to ff0) | ff0-stw | ff1-stw | ff0-inc | ff1-inc |
+|---|---|---|---|---|
+| markbench (5 runs) | 19.16 | 21.48 (1.121) | 20.59 | 19.96 (0.969) |
+| livegraph (3) | 1.36 | 1.15 (0.85) | 3.70 | 3.30 (0.89) |
+| fft (3) | 3.10 | 2.90 (0.94) | 3.43 | 3.58 (1.044) |
+| stress (3) | 0.28 | 0.23 (0.82) | 0.29 | 0.21 (0.72) |
+
+- **markbench, stw: 12% slower than ff0, so it fails the 5% rule.**
+  - This matches the experiment ("ff1 + (b) request", 1.125).
+  - Before Fix B, the extra short cycle hid part of cause (a).  With the
+    schedules now equal, (a) shows fully: ff1 starts each cycle from
+    about 57 roots against mode 0's thousands, and marks the list cells
+    in a costlier order.
+- **markbench, incremental: within the rule** (0.969; 1.055 before Fix B
+  in the experiment round).
+- **livegraph and stress: within the rule.**
+- **fft, incremental: 1.044, within the rule.**  Earlier rounds measured
+  1.00 and 0.92, so the spread is run-to-run noise.
+- **stress wall time: ff1 0.88–0.92 s against 0.72 s.**  This is outside
+  GC time and was there before Fix B (0.83 against 0.70 in an earlier
+  round).
+- The runs were slower overall than in the hx campaign (markbench ff0-stw
+  19.16 s against 15.37 s), so compare ratios within a row.
+
+**Open points after Fix B:**
+1. **Fix A (cause (a), darkening the remembered targets at a cycle's
+   start) is not applied.**
+   - It would pass `start_rt` values as roots that are not roots of the
+     program: the targets of slots the last minor collection rewrote.
+   - The model's roots would then differ from the program's, and some
+     garbage would survive a cycle.
+   - Mode 0 does the same today, but with `VERGC_FF=1` the run is meant
+     to be a run of the top model on the program's own roots.
+   - Without it, markbench stw stays about 12% over ff0 and fails the 5%
+     rule.  A fix inside the rule would have to give marking mode 0's
+     order without adding roots.
+2. **Mode 0 and 4.14 differ.**
+   - 4.14 re-arms the request after every minor collection
+     (`clear_table`).
+   - Mode 0, and now ff1, request once per run, because this runtime's
+     minor collection resets only `ptr`.
+   - Restoring 4.14's rule would mean `limit = threshold` in `alloc_gen.c`
+     after each minor collection, and the same re-arm in the bridge.
+   - That changes both modes' minor schedules, so it needs a decision and
+     a benchmark round of its own.
+   - FFGen's table also grows by `grow_rt`'s doubling, not by 4.14's
+     size-plus-reserve steps.  Only the table's memory differs; the
+     schedule does not.
+3. Unchanged: the record copy in `writegr`'s C text; mode 0's zeroing of
    the whole forwarding array.
