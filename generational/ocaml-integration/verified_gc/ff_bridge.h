@@ -24,6 +24,8 @@ bool     vergc_ff_full(const uint64_t *roots, value *const *locs, size_t n,
 /* Incremental (D5). */
 bool     vergc_ff_start(value *const *locs, size_t n, uint64_t *fa, uint64_t *q);
 bool     vergc_ff_slice(uint64_t budget);
+/* VERGC_MAJOR_STATS: the major roots the last start darkened. */
+extern size_t vergc_ff_last_roots;
 
 /* Called by runtime/weak.c and runtime/finalise.c at creation: fatal with
  * VERGC_FF=1, nothing otherwise. */

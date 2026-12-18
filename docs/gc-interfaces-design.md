@@ -6504,10 +6504,215 @@ markbench 5 runs, to separate noise from a gap.
 
 **Open points after this checkpoint:**
 1. markbench: GC time 8–10% over `VERGC_FF=0`, mostly FFGen's major
-   collection (marking, finishing, full).  Next, measure what differs with
+   collection (marking, finishing, full).  (Measured 2026-12-17, below:
+   two bridge differences, not FFGen.)  Next, measure what differs with
    the same marking code: the heap's layout after FFMinor's promotion,
    `mark_all`'s budget, and the start's darkening.
 2. The record copy in the C text of `writegr` stays (Pulse/KaRaMeL).  The
    compiled code reads only the fields it uses.
 3. Mode 0's glue zeroes and scans the whole forwarding array (see "Bridge
    fixes done").
+
+**markbench's major gap: measurements (2026-12-17).**  Measurements only:
+no F* change, no fix applied.  Open point 1 above.
+
+**What was added (kept, C only, behind `VERGC_MAJOR_STATS=1`).**  In
+`alloc_gen.c`:
+- `vergc-cycle:` lines, one per cycle at its end, both modes:
+  - the kind (`stw-full`, `inc`, or `inc-full` for the cycle a full
+    collection starts and finishes);
+  - the roots darkened at the start (mode 0: `root_count`; `VERGC_FF=1`:
+    the bridge's major roots, `vergc_ff_last_roots`);
+  - the words marked;
+  - the budgeted mark slices and the sum of their budgets, and the unbounded
+    mark calls;
+  - the time in mark slices, sweep slices, finishing and (stw) the full
+    collection.
+- `vergc-mctx:` lines at exit: the marking and sweeping, split by caller
+  (budgeted slice, unbounded slice, stw full collection), plus
+  `start_cycle`'s calls, time and roots.
+- `vergc-heap:` lines, only with `VERGC_HEAP_WALK=N` as well: a census of
+  the major heap after every Nth minor collection and at each cycle's end.
+  It gives:
+  - blocks and words, free blocks and words, the largest free block;
+  - the free list's length and words;
+  - for fields that point into the major heap: the share within 64 B, 4 KB
+    and 64 KB, the share pointing forward, and the mean log2 distance;
+  - for two-field list cells: the share whose tail points down, whose
+    stride equals the next cell's, and whose head or tail is within 4 KB.
+- In `ff_bridge.c`: `vergc_ff_last_roots`, the number of major roots the
+  last `start_rt`/`full_rt` darkened.
+
+The per-caller times inside `mark_slice`, `sweep_slice_impl` and
+`start_cycle` need timers inside the extracted C.  Those were in a scratch
+copy of the snapshot only, built with `make -C verified_gc
+SNAPSHOT=<copy>`.  The tree's snapshot was not changed, and the runtime was
+rebuilt from it afterwards (no `mark_slice_raw` or `vx_now` symbol in
+`ocamlrun` or the benchmarks).  Without the scratch build the `x*_ms`
+fields and the `vergc-mctx` lines read 0.
+
+**Runs.**
+- Native markbench, ff0 and ff1, stw and incremental, 3 interleaved runs
+  each (`bench.py campaign hx`).  The scratch timers were in.
+- One census run per mode, untimed.
+- Then three scratch experiments of 3 interleaved runs each (below).
+- All runs were under `caffeinate -i`, on AC power, with the load at
+  2.42–3.48.  Every run had stock's output.
+
+| hx campaign | GC ff0 (s) | GC ff1 (s) | Ratio |
+|---|---|---|---|
+| stw | 15.37 | 16.05 | 1.044 |
+| incremental | 16.47 | 17.73 | 1.077 |
+
+**1. The cycles (medians of the hx campaign).**
+
+| | stw ff0 | stw ff1 | inc ff0 | inc ff1 |
+|---|---|---|---|---|
+| cycles | 16 | 15 | 25 | 27 |
+| roots darkened per start | 18,222 | 57 | 7,307 | 57 |
+| words marked | 796 M | 725 M | 944 M | 1,025 M |
+| budgeted mark slices | — | — | 226 (411 M words, 3.08 s, 7.5 ns/word) | 212 (484 M words, 3.67 s, 7.6 ns/word) |
+| unbounded marks (finishing, full) | 16 (796 M, 12.99 s, 16.3 ns/word) | 15 (725 M, 13.74 s, 19.0 ns/word) | 6 (532 M, 10.38 s, 19.5 ns/word) | 6 (542 M, 10.70 s, 19.7 ns/word) |
+| sweep | 0.92 s | 0.83 s | 1.21 s | 1.27 s |
+| `start_cycle` | 1.1 ms | 0.01 ms | 0.9 ms | 0.03 ms |
+
+- markbench's five `Gc.full_major` calls, the part it times, cost the same
+  in both modes.  Each marks 102.1 M words in about 2.03 s (about
+  20 ns/word).
+- The gap is in the cycles of the build phase (`make_arr`):
+  - stw: ff1 spends 3.58 s marking 215 M words against ff0's 2.80 s for
+    285 M (16.6 against 9.8 ns/word).  That 0.78 s is about the whole of
+    the gap in marking (13.74 against 12.99 s).
+  - incremental: the cost per word is the same (7.5–7.6 ns budgeted,
+    19.5–19.7 unbounded).  ff1 runs two more cycles and marks 81 M more
+    words (+8.6%).
+- Overflows and rescans are 0 in both modes.
+
+**2. The heap after promotion.**  The census finds no difference that
+explains the gap.  At the same point in the run (minor collections 50,
+100, 200, 300, and the end), the two modes have:
+- the same blocks and words (102.1 M words, 21.05 M blocks at the end);
+- a free list of one or two blocks, with the largest free block nearly the
+  whole free space;
+- the same pointer distances: 0% within 64 B, 3.1–3.3% within 64 KB, about
+  33% pointing forward, mean log2 distance 19.9–20.0;
+- the same list-cell shape: 96.1% of tails point down, and 79.3–79.4%
+  have the same stride as the next cell.
+
+Both minor collections are the same Cheney BFS into the same
+`allocate`, from the same roots in the same order (stack roots, then the
+remembered slots).  FFGen's `writegr` remembers a slot on the same
+condition as `caml_modify`.  Resident memory differs by about 22 MB
+(879 MB against 902 MB).
+
+**3. How the drivers mark.**  The counts confirm the code:
+- `full_rt`/`finish_rt` → `mark_all` calls `sliceg` with `ones`
+  (`UINT64_MAX`).  This is one unbounded `mark_slice` per stw cycle: 15
+  calls for 15 cycles.
+- Mode 0's `full_gc` loops `major_slice(UINT64_MAX)`: one unbounded
+  `mark_slice` per cycle, 16 for 16.
+- The incremental finishes (`finish_cycle_now`, the full collections) are
+  6 unbounded calls in both modes.
+- The budgeted slices have the same budgets for the same work
+  (`slice_budget`).
+So `mark_all`'s budget and slice count are not the cause.
+
+**4. What causes the gap: two differences in how cycles are fed.**
+
+*(a) The roots darkened at a cycle's start (stw).*
+- Mode 0's `start_cycle` darkens `root_values`.  These are the program's
+  roots plus the targets of the remembered slots the minor collection just
+  rewrote: markbench's 1,024 list heads, about 2,350 roots a cycle.
+- `VERGC_FF=1` darkens only the major roots, about 57.  Each cycle starts
+  right after a minor collection has emptied FFGen's table, so
+  `start_rt`'s own `minor_run` has no remembered targets to add.
+- Marking then visits the list cells in a different order.  Starting from
+  the recently promoted heads follows the order in which promotion laid
+  the cells out, which is cheaper.
+- Scratch experiments, 3 interleaved runs each:
+  - Mode 0 darkening only the program's roots: its build-phase marking goes
+    from 10.0 to 18.3 ns/word.  ff1's is 18.4.
+  - ff1 with the bridge darkening the previous minor collection's
+    remembered targets (copied from the table before `minor_rt`; values
+    that are major blocks, added to the major roots): build-phase marking
+    8.6 ns/word.  stw GC time 14.28 s against ff0's 15.30 s and ff1's
+    15.92 s.
+  - Incremental does not change (ratio 1.069).
+
+*(b) The minor collection 4.14 requests when its remembered table fills
+(both modes, the cycle schedule).*
+- In mode 0, `make_arr`'s `Array.init (1 lsl 20)` writes 1 M young values
+  into a major array.  `caml_ref_table` crosses its threshold (minor heap
+  words / 8 = 32,768 entries).  `caml_realloc_ref_table` then requests a
+  minor collection ("ref_table threshold crossed"), and the table grows
+  twice.
+- With `VERGC_FF=1` those slots go into FFGen's table, which grows without
+  requesting anything.
+- So from the second cycle on, minor collections and cycles start at
+  different points in the program:
+  - at the second cycle's end, mode 0 holds 163,849 `Some` blocks and ff1
+    holds 262,152;
+  - ff1's heap carries about 0.2 M more words at each cycle's end.
+- The 4.14 pacing model then switches from short cycles (7–8 minor
+  collections) to long ones later: after minor collection 137 instead of
+  122.  That gives ff1 two more short cycles of 33–37 M words.
+- In stw it gives one cycle fewer (15 against 16).  With (a) unfixed, that
+  happens to hide part of (a).
+- Scratch experiment: the bridge requests one minor collection
+  (`caml_request_minor_gc`) when FFGen's table reaches minor heap words /
+  8.  ff1's cycle ends then match mode 0's to within 10 words (1,376,531
+  against 1,376,533 words at the second).
+
+| Experiment (3 runs, median GC s, ratio to ff0) | stw | incremental |
+|---|---|---|
+| ff0 | 17.54 | 18.92 |
+| ff1 | 18.03 (1.028) | 19.96 (1.055) |
+| ff1 + (b) request | 19.73 (1.125) | 19.02 (1.005) |
+| ff1 + (a) roots + (b) request | 17.71 (1.010) | 19.05 (1.007) |
+
+All times in this round were higher than in the hx campaign (run state),
+so compare the ratios within a row.  With both changes, ff1 runs mode 0's
+cycles (16 and 25), marks mode 0's words (796 M and 944 M) at mode 0's
+cost per word (18.7 and 16.4 ns), and is within 1% of `VERGC_FF=0` in
+both modes.
+
+**5. The fix: two bridge changes, no FFGen change.**
+1. **4.14's remembered-table trigger** (`ff_bridge.c`, the barrier).  When
+   FFGen's table grows past 4.14's threshold, request a minor collection
+   (`caml_request_minor_gc`), as `caml_realloc_ref_table` does for
+   `caml_ref_table`.
+   - The threshold starts at minor heap words / 8 and is re-armed at each
+     minor collection.
+   - It doubles when the table reaches the threshold plus 4.14's reserve
+     before the requested collection runs.
+   - The experiment requested only once per run; the fix should follow
+     4.14's rule exactly.
+   - This is pacing glue.  Nothing verified depends on when a minor
+     collection runs.
+2. **Darken the remembered targets at a cycle's start** (`ff_bridge.c`).
+   - Before `minor_rt`, keep the slot addresses of FFGen's table
+     (`tn` entries, a copy).
+   - At `ff_start` (`start_rt`/`full_rt`), add each slot's value that is a
+     major block to the major roots, after the program's.  This is mode 0's
+     root set.
+   - The added roots meet the same check as `ff_major_roots`'s (a block of
+     the major heap, `Gl.mr_ok`), which joins what the bridge trusts.
+   - Darkening them only keeps them one cycle longer if they are garbage.
+     Mode 0 does the same.
+   - Cost: a copy of the table's entries at each minor collection (about
+     3.6 K entries here), or only at the minor collection that precedes a
+     start.
+
+An FFGen alternative to 2: `startg` darkens all of `minor_run`'s roots
+(`rv`'s length, not `k0`), and the runtime starts a cycle with `start_rt`
+in place of the minor collection that precedes it, so that the table is
+still full.  That changes an FFGen function and the runtime's call order
+for no gain over the bridge change.
+
+**Open points after these measurements:**
+1. The two bridge changes above, then markbench and the 16 programs
+   (ff0/ff1, stw/incremental, 3 interleaved runs) against the 5% rule.
+   Change 1 alters the minor-collection schedule of every program that
+   writes many young values into major blocks.
+2. Unchanged: the record copy in `writegr`'s C text; mode 0's zeroing of
+   the whole forwarding array.

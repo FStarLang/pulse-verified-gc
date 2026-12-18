@@ -487,8 +487,11 @@ static size_t ff_major_roots(value *const *locs, size_t n) {
  * nursery empty (a minor collection has just run, and counted what it
  * promoted: nothing reads the forwarding array afterwards).  Both begin with
  * a minor collection of the empty nursery. */
+size_t vergc_ff_last_roots = 0;
+
 static bool ff_start(value *const *locs, size_t n, uint64_t *fa, uint64_t *q, int finish) {
     size_t km = ff_major_roots(locs, n);
+    vergc_ff_last_roots = km;
     uint64_t no_young = 0;
     return finish
         ? GC_Impl_FFRt_full_rt(ff_c, fa, q, &no_young, 0, pm_vals, km)

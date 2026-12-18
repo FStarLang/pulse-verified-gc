@@ -291,6 +291,157 @@ static void print_minor_split(void) {
             ms_n ? (double)ms_promoted / (double)ms_n : 0.0);
 }
 
+/* --- Major-cycle records and the heap census (VERGC_MAJOR_STATS=1;
+ *     design doc §18.21, markbench's major gap) ---
+ *
+ * vergc-cycle: one line a cycle, at its end: its kind (stw-full, inc, or
+ * inc-full: the cycle a full collection starts and finishes), the roots
+ * darkened at its start, the words marked, the budgeted mark slices and
+ * their budgets, the unbounded mark calls (a finish), and the time in mark
+ * slices and sweep slices (a finish's included), in finishing, and (stw)
+ * in the full collection; with
+ * x*_ms, the time inside mark_slice, sweep_slice_impl and start_cycle,
+ * which only a scratch build of the snapshot fills (vergc_mk_* below).
+ *
+ * vergc-mctx: at exit, by caller of the marking (1 a budgeted slice, 2 an
+ * unbounded slice: finishing, or an incremental full collection, 3 a stw
+ * full collection): calls, time, words marked, sweep calls and time.  Only
+ * a scratch build of the snapshot, instrumented in mark_slice and
+ * sweep_slice_impl, counts them; the tree's snapshot never does.
+ *
+ * vergc-heap (VERGC_HEAP_WALK=N as well): a census of the major heap after
+ * every Nth minor collection (after its promotion) and at the end of every
+ * cycle: blocks and their words, free blocks and words, the largest free
+ * block, the free list's length, and, over the scannable blocks' fields
+ * that point into the major heap, how far they point (within 64 bytes,
+ * 4 KB, 64 KB, and the mean of log2 of the distance). */
+int      vergc_mctx = 0;
+int      vergc_xstats = 0;
+uint64_t vergc_mk_ns[4], vergc_mk_calls[4], vergc_mk_words[4];
+uint64_t vergc_sw_ns[4], vergc_sw_calls[4];
+uint64_t vergc_sc_ns, vergc_sc_calls, vergc_sc_roots;
+
+typedef struct {
+    uint64_t roots, slices, budget, unbounded;
+    uint64_t mark_ns, sweep_ns, finish_ns, full_ns;
+    uint64_t xmk0, xsw0, xsc0;
+} cycle_rec;
+static cycle_rec cyc;
+static uint64_t  cyc_n;
+static int       cyc_full_inc = 0;    /* the cycle a full collection runs (incremental) */
+static int       cyc_in_finish = 0;   /* inside finish_cycle_now */
+static uint64_t  heap_walk_every = 0; /* VERGC_HEAP_WALK */
+static uint64_t  heap_walk_minors = 0;
+
+static uint64_t sum4(const uint64_t *a) { return a[0] + a[1] + a[2] + a[3]; }
+
+static void cycle_rec_start(uint64_t roots) {
+    memset(&cyc, 0, sizeof cyc);
+    cyc.roots = roots;
+    cyc.xmk0 = sum4(vergc_mk_ns);
+    cyc.xsw0 = sum4(vergc_sw_ns);
+    cyc.xsc0 = vergc_sc_ns;
+}
+
+static void cycle_rec_print(const char *kind, uint64_t marked) {
+    if (!vergc_xstats) return;   /* (stats_enabled is off inside a finish) */
+    fprintf(stderr, "vergc-cycle: n=%lu kind=%s roots=%lu marked=%lu slices=%lu budget=%lu "
+            "unbounded=%lu mark_ms=%.3f sweep_ms=%.3f finish_ms=%.3f full_ms=%.3f "
+            "xmark_ms=%.3f xsweep_ms=%.3f xstart_ms=%.3f\n",
+            (unsigned long)++cyc_n, kind, (unsigned long)cyc.roots, (unsigned long)marked,
+            (unsigned long)cyc.slices, (unsigned long)cyc.budget, (unsigned long)cyc.unbounded,
+            cyc.mark_ns / 1e6, cyc.sweep_ns / 1e6, cyc.finish_ns / 1e6, cyc.full_ns / 1e6,
+            (sum4(vergc_mk_ns) - cyc.xmk0) / 1e6, (sum4(vergc_sw_ns) - cyc.xsw0) / 1e6,
+            (vergc_sc_ns - cyc.xsc0) / 1e6);
+}
+
+static void print_mctx(void) {
+    if (sum4(vergc_mk_calls) == 0 && sum4(vergc_sw_calls) == 0) return;
+    for (int k = 0; k < 4; k++)
+        fprintf(stderr, "vergc-mctx: ctx=%d mark_calls=%lu mark_ms=%.3f mark_words=%lu "
+                "sweep_calls=%lu sweep_ms=%.3f\n", k, (unsigned long)vergc_mk_calls[k],
+                vergc_mk_ns[k] / 1e6, (unsigned long)vergc_mk_words[k],
+                (unsigned long)vergc_sw_calls[k], vergc_sw_ns[k] / 1e6);
+    fprintf(stderr, "vergc-mctx: start_calls=%lu start_ms=%.3f start_roots=%lu\n",
+            (unsigned long)vergc_sc_calls, vergc_sc_ns / 1e6, (unsigned long)vergc_sc_roots);
+}
+
+/* The census of the major heap (see above), walked header by header from
+ * zero_addr; the free list followed from its head. */
+static void heap_census(const char *at) {
+    uint64_t blocks = 0, words = 0, fblocks = 0, fwords = 0, maxfree = 0;
+    uint64_t ptrs = 0, n64 = 0, n4k = 0, n64k = 0, fwdp = 0;
+    /* two-field blocks whose second field points into the major heap (list
+     * cells, in markbench): their number, how many point to a lower address,
+     * how many have the same stride as their successor (a pattern the
+     * hardware prefetcher follows), and how many point within 4 KB */
+    uint64_t cells = 0, cdown = 0, csame = 0, cnear = 0, chead = 0;
+    double lsum = 0.0;
+    uint64_t h = zero_addr;
+    while (h + 8 <= heap_size_u64) {
+        uint64_t hd = *(const uint64_t *)(uintptr_t)h;
+        uint64_t wz = hd >> 10;
+        uint64_t col = (hd >> 8) & 3;
+        uint64_t next = h + 8 * (wz + 1);
+        if (next > heap_size_u64 || next <= h) break;
+        if (col == 2) {
+            fblocks++; fwords += wz + 1;
+            if (wz + 1 > maxfree) maxfree = wz + 1;
+        } else {
+            blocks++; words += wz + 1;
+            if ((hd & 0xff) == 0 && wz == 2) {
+                uint64_t t = *(const uint64_t *)(uintptr_t)(h + 16);
+                uint64_t o = h + 8;
+                if (t >= zero_addr + 8 && t < heap_size_u64 && (t & 7) == 0) {
+                    cells++;
+                    if (t < o) cdown++;
+                    uint64_t dd = t > o ? t - o : o - t;
+                    if (dd < 4096) cnear++;
+                    uint64_t t2 = *(const uint64_t *)(uintptr_t)(t + 8);
+                    if (t2 - t == t - o) csame++;
+                    uint64_t hv = *(const uint64_t *)(uintptr_t)o;
+                    uint64_t hdd = hv > o ? hv - o : o - hv;
+                    if (hdd < 4096) chead++;
+                }
+            }
+            if ((hd & 0xff) < No_scan_tag) {
+                for (uint64_t i = 1; i <= wz; i++) {
+                    uint64_t fa = h + 8 * i;
+                    uint64_t v = *(const uint64_t *)(uintptr_t)fa;
+                    if (v < zero_addr + 8 || v >= heap_size_u64 || (v & 7) != 0) continue;
+                    uint64_t d = v > fa ? v - fa : fa - v;
+                    ptrs++;
+                    if (v > fa) fwdp++;
+                    if (d < 64) n64++;
+                    if (d < 4096) n4k++;
+                    if (d < 65536) n64k++;
+                    lsum += d ? (double)(63 - __builtin_clzll(d)) : 0.0;
+                }
+            }
+        }
+        h = next;
+    }
+    uint64_t fl = 0, flw = 0;
+    uint64_t fp = *gc_gen_heap.fp_ref;
+    while (fp >= zero_addr + 8 && fp < heap_size_u64 && (fp & 7) == 0 && fl < 100000000) {
+        fl++;
+        flw += (*(const uint64_t *)(uintptr_t)(fp - 8) >> 10) + 1;
+        fp = *(const uint64_t *)(uintptr_t)fp;
+    }
+    fprintf(stderr, "vergc-heap: at=%s minor=%lu phase=%lu blocks=%lu words=%lu free_blocks=%lu "
+            "free_words=%lu max_free=%lu fl_len=%lu fl_words=%lu ptrs=%lu near64=%.4f "
+            "near4k=%.4f near64k=%.4f forward=%.4f log2d=%.2f cells=%lu cdown=%.4f csame=%.4f "
+            "cnear=%.4f chead=%.4f\n",
+            at, (unsigned long)heap_walk_minors, (unsigned long)gc_gen_heap.phase_ref->ps_kind,
+            (unsigned long)blocks, (unsigned long)words, (unsigned long)fblocks,
+            (unsigned long)fwords, (unsigned long)maxfree, (unsigned long)fl, (unsigned long)flw,
+            (unsigned long)ptrs, ptrs ? (double)n64 / ptrs : 0.0, ptrs ? (double)n4k / ptrs : 0.0,
+            ptrs ? (double)n64k / ptrs : 0.0, ptrs ? (double)fwdp / ptrs : 0.0,
+            ptrs ? lsum / ptrs : 0.0, (unsigned long)cells,
+            cells ? (double)cdown / cells : 0.0, cells ? (double)csame / cells : 0.0,
+            cells ? (double)cnear / cells : 0.0, cells ? (double)chead / cells : 0.0);
+}
+
 /* --- Heap initialization --- */
 
 static uint64_t env_u64(const char *name, uint64_t dflt, uint64_t min) {
@@ -377,7 +528,11 @@ static void read_major_mode(void) {
         slice_min_words = env_u64("VERGC_SLICE_MIN_WORDS", slice_min_words, 1);
     }
     stats_enabled = env_flag("VERGC_MAJOR_STATS") || env_flag("VERGC_SWEEP_STATS");
-    if (stats_enabled) { atexit(print_major_stats); atexit(print_minor_split); }
+    if (stats_enabled) {
+        atexit(print_major_stats); atexit(print_minor_split); atexit(print_mctx);
+        vergc_xstats = 1;
+        heap_walk_every = env_u64("VERGC_HEAP_WALK", 0, 0);
+    }
 }
 
 /* VERGC_CHECK_NURSERY (testing): before every verified minor collection,
@@ -876,10 +1031,24 @@ static int run_major_slice(uint64_t budget) {
     if (ov0 && !ov_seen) stat_overflows++;
     uint64_t r0 = *gc_gen_heap.mark_rescan;
     uint64_t t0 = stats_enabled ? now_ns() : 0;
+    uint64_t tx = vergc_xstats ? (stats_enabled ? t0 : now_ns()) : 0;
+    int mctx0 = vergc_mctx;
+    vergc_mctx = budgeted ? 1 : 2;
     PROF_START(major_gc);
     bool fin = vergc_ff ? vergc_ff_slice(budget) : major_slice(gc_gen_heap, budget);
     PROF_END(major_gc);
+    vergc_mctx = mctx0;
     if (stats_enabled) pause_add(was_marking ? &pause_mark : &pause_sweep, now_ns() - t0);
+    if (vergc_xstats) {   /* the cycle's record, finishing included */
+        uint64_t dt = now_ns() - tx;
+        if (cyc_in_finish) cyc.finish_ns += dt;
+        if (was_marking) {
+            if (budgeted) { cyc.slices++; cyc.budget += budget; } else cyc.unbounded++;
+            cyc.mark_ns += dt;
+        } else {
+            cyc.sweep_ns += dt;
+        }
+    }
     ov_seen = *gc_gen_heap.mark_overflow;
     if (was_marking) {
         if (budgeted) stat_mark_slices++;
@@ -950,6 +1119,8 @@ static void paced_slice(intnat howmuch) {
 static int count_cycle_end = 1;   /* 0: do_full_gc is finishing a cycle cut short */
 
 static void cycle_ended(void) {
+    cycle_rec_print(cyc_full_inc ? "inc-full" : "inc", cycle_marked);
+    if (heap_walk_every) heap_census("end");
     stat_cycles_done++;
     if (count_cycle_end) Caml_state->_stat_major_collections++;
     occ_end = cycle_marked + in_cycle;
@@ -971,7 +1142,9 @@ static void finish_cycle_now(uint64_t *counter) {
     uint64_t t0 = stats_enabled ? now_ns() : 0;
     int saved = stats_enabled;
     stats_enabled = 0;   /* time the finish as a whole */
+    cyc_in_finish = 1;
     while (!run_major_slice(UINT64_MAX)) { }
+    cyc_in_finish = 0;
     stats_enabled = saved;
     if (stats_enabled && counter != NULL) pause_add(&pause_finish, now_ns() - t0);
 }
@@ -1428,6 +1601,8 @@ static uint64_t do_minor_gc_core(void) {
     nursery_end();
     MS_LAP(MS_END);
     if (stats_enabled) { ms_n++; ms_promoted += promoted; }
+    heap_walk_minors++;
+    if (heap_walk_every && heap_walk_minors % heap_walk_every == 0) heap_census("minor");
 
     PROF_END(minor_gc_total);
     return promoted;
@@ -1442,11 +1617,15 @@ static uint64_t do_minor_gc_core(void) {
 static void start_major_cycle(void) {
     uint64_t t0 = stats_enabled ? now_ns() : 0;
     PROF_START(major_gc);
+    int mctx0 = vergc_mctx;
+    vergc_mctx = 0;
     if (!vergc_ff)
         start_cycle(gc_gen_heap, root_values, (size_t)root_count);
     else if (!vergc_ff_start(root_locs, (size_t)root_count, gc_fwd_arr, gc_queue))
         fatal_promotion_failed();   /* VERGC_FF=1: start_rt's OutOfRoom */
+    vergc_mctx = mctx0;
     PROF_END(major_gc);
+    if (vergc_xstats) cycle_rec_start(vergc_ff ? (uint64_t)vergc_ff_last_roots : (uint64_t)root_count);
     if (stats_enabled) pause_add(&pause_start, now_ns() - t0);
     stat_cycles++;
     cycle_mark_slices = 0;
@@ -1740,11 +1919,15 @@ static void do_full_gc_stw(void) {
         size_t n_slots = (size_t)(tbl->ptr - tbl->base);
         _Static_assert(sizeof(value *) == sizeof(uint64_t),
             "ref_table optimization requires LP64 (sizeof(value*)==8)");
+        if (vergc_xstats) cycle_rec_start(0);
+        vergc_mctx = 3;
         bool ok = vergc_ff
             ? vergc_ff_full(root_values, root_locs, (size_t)root_count, gc_fwd_arr, gc_queue,
                             &ff_promoted)
             : full_gc(gc_gen_heap, roots_for_gc, (size_t)root_count,
                           gc_fwd_arr, gc_queue, (uint64_t *)tbl->base, n_slots);
+        vergc_mctx = 0;
+        cyc.roots = vergc_ff ? (uint64_t)vergc_ff_last_roots : (uint64_t)root_count;
         if (!ok) {
             free(roots_for_gc);
             in_full_gc = 0;
@@ -1789,7 +1972,13 @@ static void do_full_gc_stw(void) {
         vergc_native_reset_young_ptr();
     #endif
 
-    if (stats_enabled) pause_add(&pause_full, now_ns() - t0);
+    if (stats_enabled) {
+        uint64_t dt = now_ns() - t0;
+        pause_add(&pause_full, dt);
+        cyc.full_ns = dt;
+        cycle_rec_print("stw-full", stw_live);
+        if (heap_walk_every) heap_census("end");
+    }
     in_full_gc = 0;
 }
 
@@ -1810,8 +1999,10 @@ static void do_full_gc(uint64_t *reason) {
     count_cycle_end = 0;
     finish_cycle_now(&stat_finish_full);
     count_cycle_end = 1;
+    cyc_full_inc = 1;
     begin_cycle_now();
     finish_cycle_now(NULL);
+    cyc_full_inc = 0;
     if (stats_enabled) pause_add(&pause_full, now_ns() - t0);
 }
 
