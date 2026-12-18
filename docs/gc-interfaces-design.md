@@ -6040,6 +6040,64 @@ the rule above does not cover it, but the run time shows it.
     copy (about 11 ns).
   - The remaining ~7 ns a write is the block-map lookup and the call.
 
+**Final route D round (2026-12-18, on a92d65fb).**  This is the same
+method and driver as D6, on the committed tree after every later step in
+this section: the bridge fixes, the no-scan skip, the FFGen checkpoint and
+Fix B.
+- The 16 programs, native, interleaved, `VERGC_FF=0` (ff0) and
+  `VERGC_FF=1` (ff1), stw and incremental.
+- 3 runs each, markbench 5: 200 runs.
+- All 200 exit 0 with stock's output.
+- All ran on AC power.  Load at each start: min 1.95, median 2.83,
+  max 3.49.
+- The major collections are equal in every pair except
+  durand-kerner-aberth stw (290 against 295).
+
+GC time, median seconds, ratio ff1/ff0, and run time, median seconds:
+
+| Program | stw ff0 GC | stw ff1 GC | ratio | inc ff0 GC | inc ff1 GC | ratio | stw ff0 run | stw ff1 run | inc ff0 run | inc ff1 run |
+|---|---|---|---|---|---|---|---|---|---|---|
+| hamming | 0.138 | 0.140 | 1.01 | 0.165 | 0.170 | 1.03 | 0.19 | 0.18 | 0.20 | 0.21 |
+| bt16 | 11.27 | 10.48 | 0.93 | 11.49 | 11.13 | 0.97 | 12.60 | 11.82 | 13.00 | 12.64 |
+| bt18 | 56.11 | 52.97 | 0.94 | 57.47 | 55.69 | 0.97 | 62.29 | 59.06 | 64.86 | 63.28 |
+| livemap | 14.16 | 14.35 | 1.01 | 18.30 | 18.16 | 0.99 | 16.09 | 16.25 | 20.17 | 20.18 |
+| livegraph | 1.071 | 1.010 | 0.94 | 3.230 | 2.941 | 0.91 | 2.54 | 2.62 | 4.75 | 4.64 |
+| markbench | 15.06 | 17.34 | **1.15** | 16.30 | 16.46 | 1.01 | 15.26 | 17.62 | 16.18 | 16.40 |
+| minilight | 0.718 | 0.502 | 0.70 | 0.730 | 0.536 | 0.73 | 1.60 | 1.38 | 1.62 | 1.43 |
+| bdd | 2.306 | 1.565 | 0.68 | 2.277 | 1.562 | 0.69 | 6.63 | 5.58 | 6.18 | 5.54 |
+| fft | 2.479 | 2.403 | 0.97 | 2.975 | 2.886 | 0.97 | 3.88 | 4.20 | 4.44 | 4.70 |
+| kb | 1.343 | 1.142 | 0.85 | 1.328 | 1.116 | 0.84 | 3.43 | 3.24 | 3.43 | 3.24 |
+| kb_no_exc | 0.776 | 0.733 | 0.94 | 0.762 | 0.731 | 0.96 | 1.81 | 1.77 | 1.86 | 1.77 |
+| game_of_life | 0.003 | 0.003 | n/a | 0.000 | 0.001 | n/a | 1.85 | 1.84 | 1.84 | 1.87 |
+| sequence_cps | 2.577 | 1.851 | 0.72 | 2.537 | 1.799 | 0.71 | 3.87 | 3.24 | 3.90 | 3.21 |
+| alloc | 1.229 | 0.918 | 0.75 | 1.244 | 0.867 | 0.70 | 1.69 | 1.40 | 1.70 | 1.32 |
+| durand-kerner-aberth | 0.588 | 0.447 | 0.76 | 0.537 | 0.411 | 0.77 | 0.98 | 0.82 | 0.90 | 0.77 |
+| stress | 0.244 | 0.151 | 0.62 | 0.242 | 0.160 | 0.66 | 0.65 | 0.72 | 0.64 | 0.74 |
+
+**The 5% rule (GC time, ff1 over ff0).**
+- **Over the rule: markbench stw, 1.15.**
+  - Every ff1 run (17.04–17.70 s) is slower than every ff0 run
+    (15.00–15.31 s).
+  - Known cause: cause (a) of "markbench's major gap" below.  ff1 starts
+    each cycle from the program's major roots (about 57), where mode 0
+    also darkens the targets of the remembered slots.  Marking then visits
+    the list cells in a costlier order.
+  - The fix for it (Fix A) is not applied: it would pass `start_rt`
+    values that are not roots of the program.
+  - Since Fix B, both modes run the same cycles, so the cost shows in
+    full.
+- game_of_life spends 0–3 ms in the GC, so it has no ratio.
+- **Every other program is within the rule in both modes**, most of them
+  below 1.  Mode 0's glue zeroes and scans the whole forwarding array at
+  each minor collection; `VERGC_FF=1` does so only over the window.
+- **Run time:**
+  - ff1 is slower on fft (1.08 stw, 1.06 incremental) and stress (1.11,
+    1.16), and on livegraph stw (1.03).
+  - These programs write many major fields.  What remains there is the
+    bridge's block-map lookup and FFGen's barrier, as at the FFGen
+    checkpoint.
+  - That time is outside GC time, so the rule does not cover it.
+
 **Open points after D6:**
 1. Approve, or not, the FFGen changes the measurements call for:
    - a by-reference `writeg` (and perhaps `alloc_rt`, not measured);
@@ -6831,3 +6889,42 @@ load 2.8–3.5):
      schedule does not.
 3. Unchanged: the record copy in `writegr`'s C text; mode 0's zeroing of
    the whole forwarding array.
+
+**`VERGC_FF` default and CI (2026-12-18).**
+
+*The default stays `VERGC_FF=0`.*
+- It is set in one place, `ff_read_mode_once` in
+  `verified_gc/ff_bridge.c`: unset, empty or `0` gives mode 0, `1` gives
+  `VERGC_FF=1`, and anything else gives mode 0 with a warning.
+- No Makefile, script or workflow sets it.
+- Why 0:
+  - `VERGC_FF=1` refuses finalisers, weak references and ephemerons when
+    they are created (FFGen's model has none).  OCaml's testsuite and many
+    programs use them.
+  - markbench stw is still 15% over mode 0 (the final round above, cause
+    (a), Fix A not applied).
+  - The writes cost more run time (fft, stress).
+
+*What CI covers.*
+- `testsuite.yml` (unchanged) runs with the default, `VERGC_FF=0`, in
+  stw and incremental: the integration tests (`make test`, `make
+  test-native`), the known gaps, then OCaml's testsuite against
+  `ci/expected-failures*.txt`.
+- `ff1-integration.yml` (new) runs the same integration tests with
+  `VERGC_FF=1`, in stw and incremental, through
+  `ci/run-ff1-integration.sh`.
+  - Each target runs under `make -i`, so a refused test does not stop the
+    rest.
+  - `ci/check_ff1_integration.py` then requires that the only failures
+    are those in `ci/expected-failures-ff1.txt`, each with its refusal
+    message, and that each of those still happens.
+  - The list has one entry: `test | no_scan | Fatal error: verified gen
+    GC: finalisers are not supported with VERGC_FF=1`.  It is `no_scan`'s
+    part 4, a `Gc.finalise`; its parts 1–3 and its stock run still run.
+  - The native tests have no refusals.
+- Not in CI with `VERGC_FF=1`:
+  - OCaml's testsuite;
+  - `VERGC_CHECK_HEAP=1` and `VERGC_CHECK_NURSERY=1`, which are run
+    locally at each checkpoint;
+  - the benchmarks.
+

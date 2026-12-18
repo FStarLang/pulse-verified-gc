@@ -1,0 +1,17 @@
+# Integration tests (generational/ocaml-integration/tests, `make test` and
+# `make test-native`) that VERGC_FF=1 refuses, in both major modes.
+#
+# VERGC_FF=1 runs the program as a run of FFGen's top model, which has no
+# finalisers, weak references or ephemerons: the runtime refuses them when they
+# are created (vergc_no_finalisers, vergc_no_weak in verified_gc/ff_bridge.c),
+# with a fatal error.  A test that creates one stops there.
+#
+# One entry a line, three fields separated by " | ":
+#   <make target> | <test, as its "--- " header names it> | <the refusal line>
+# ci/check_ff1_integration.py fails the job on any failure not listed here,
+# and on any entry that no longer fails (remove it then).
+#
+# no_scan: its part 4 ("a forged pointer does not keep its target alive")
+# registers a Gc.finalise on the forged pointer's target; parts 1-3 run first.
+# Its stock run (the differential check) still runs.
+test | no_scan | Fatal error: verified gen GC: finalisers are not supported with VERGC_FF=1
