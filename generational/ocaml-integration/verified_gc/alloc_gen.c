@@ -55,7 +55,7 @@
  *     configuration after the events so far), so the page invariant at
  *     every step is proved, not a condition of this bridge.  stw only for
  *     now (VERGC_MAJOR=incremental with pages is a fatal error).  The
- *     heap is laid out as pages by init3; every major allocation is
+ *     heap is laid out as pages by init_rt; every major allocation is
  *     alloc_rt (fields filled with Val_unit); caml_modify and
  *     caml_initialize on a major slot are write3, which keeps its own
  *     remembered table (grown by grow_rt when full), so in this mode
@@ -192,8 +192,6 @@ static void pages_measure_space(void);  /* pages: the space in use, after a full
 static int  pages_room_low(uint64_t bump);
 static void pages_start_cycle(void);            /* incremental: start3 */
 static int  pages_major_slice(uint64_t budget); /* incremental: slice3 / sweep_rt */
-/* pages mode start-up: init3 without zero_heap (pages/hook_allocate.py; trusted) */
-extern bool vergc_pages_init3_nozero(GC_Impl_Pages_TopMark_pcs c);
 static uint64_t    *gc_fwd_arr;
 static uint64_t    *gc_queue;         /* BFS queue for Cheney promotion (heap-allocated) */
 static uint8_t     *minor_base;      /* absolute address of minor heap buffer */
@@ -757,7 +755,7 @@ static void ensure_heap(void) {
     gc_gen_heap.major.size = major_bytes;
 
     /* Initialize major free list: one big blue block (first-fit only; in
-     * pages mode init3 lays the heap out as pages, and the first-fit free
+     * pages mode init_rt lays the heap out as pages, and the first-fit free
      * list is empty: nothing allocates from it). */
     uint64_t initial_fp = 0;
     if (!alloc_pages) {
@@ -1925,7 +1923,7 @@ static bool run_minor_collect(uint64_t *roots, size_t nroots,
  *
  * Every operation on the pages collector's state is one of the verified
  * wrappers of GC.Impl.Pages.TopMark / GC.Impl.Pages.TopRt, each from
- * crep3 to crep3 (design doc §18.15, §18.22): init3 at start-up, alloc_rt
+ * crep3 to crep3 (design doc §18.15, §18.22): init_rt at start-up, alloc_rt
  * for a major allocation, write3 (and grow_rt) for the barrier, minor_rt
  * for a minor collection (in every phase), full_rt for a stw cycle;
  * incremental, start3 to start a cycle (pages_start_cycle), slice3 for a
@@ -1936,10 +1934,10 @@ static bool run_minor_collect(uint64_t *roots, size_t nroots,
  * nursery to the used window during a collection).
  *
  * What the bridge owes in this mode (trusted, as with first-fit):
- *   - the start state: init3 runs without its zero_heap (the heap is
- *     calloc'd; see pages_init), so that the heap is zero is trusted, as
- *     first-fit's start state is;
- *   - the arrays of the state have the lengths init3 asks (pages_raw: one
+ *   - the start state: init_rt requires a zero heap (the heap is calloc'd;
+ *     see pages_init), so that the heap is zero is trusted, as first-fit's
+ *     start state is;
+ *   - the arrays of the state have the lengths init_rt asks (pages_raw: one
  *     page record per page, the word array w_len = 272 words, computed from
  *     GC.Impl.Pages.State's offsets below), the nursery and the mark cells
  *     are as in first-fit mode;
@@ -2002,15 +2000,15 @@ static void pages_init(void) {
     if (!vergc_pc.t.tpm || !vergc_pc.t.tw || !vergc_pc.pr || !vergc_pc.cr ||
         !vergc_pc.tb || !vergc_pc.tn || !pages_run_head)
         caml_fatal_error("verified gen GC: cannot allocate the pages state");
-    /* TRUSTED start-up (design doc §18.22, §18.13 item 4): init3 minus its
-     * zero_heap, from the build's hooked copy (pages/hook_allocate.py).
-     * zero_heap zeroes the spec heap [0, heap_size), which under the
-     * NULL-base trick is the whole address space below the heap; the major
-     * heap is calloc'd (ensure_heap), so [zero_addr, heap_size) is already
-     * zero, and the rest is init3's own code: the layout step `init`,
-     * pr := 0, cr := 0, minor_heap_reset, tn := 0. */
-    if (!vergc_pages_init3_nozero(vergc_pc))
-        caml_fatal_error("verified gen GC: VERGC_ALLOC=pages: init3 found no page");
+    /* Start-up: TopRt.init_rt (proved; design doc §18.22, option 2), init3
+     * without zeroing the heap.  Its precondition, a zero heap, is the
+     * trusted part, as init_rt's is for first-fit (ff_bridge.c): the major
+     * heap is calloc'd (ensure_heap) and nothing writes it before this call
+     * in pages mode.  (Zeroing it, as init3 does, would write the spec heap
+     * [0, heap_size), which under the NULL-base trick is the whole address
+     * space below the heap.) */
+    if (!GC_Impl_Pages_TopRt_init_rt(vergc_pc))
+        caml_fatal_error("verified gen GC: VERGC_ALLOC=pages: init_rt found no page");
     barrier_stats_init();
 }
 

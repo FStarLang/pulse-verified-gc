@@ -4,7 +4,8 @@
 /// ---------------------------------------------------------------------------
 ///
 /// Design doc §18.22 (vacuity rule).  `toprt_example` starts a fresh pages
-/// state (`CodePagesExample.fresh`) and performs, through the runtime's
+/// state on a zero heap, as the runtime does (`fresh_rt`, through
+/// `TopRt.init_rt`), and performs, through the runtime's
 /// wrappers (`GC.Impl.Pages.TopRt`), the first seven events of the pages
 /// incremental witness run (`PWIncB.es_inc`):
 ///   - A = [1; 1], B = [1] and C = [B] allocated with a constant Fill
@@ -72,6 +73,10 @@ module RT = GC.Impl.Pages.TopRt
 module CPE = GC.Impl.CodePagesExample
 module TM = GC.Impl.Pages.TopMinor
 module FA = GC.Gen.ForwardingArray
+module PAl = GC.Spec.Top.PagesAlloc
+module Ph = GC.Spec.Phase
+module MS = GC.Gen.MarkState
+module MSI = GC.Gen.Impl.MarkSlice
 
 #set-options "--fuel 0 --ifuel 1 --z3rlimit 20"
 
@@ -302,6 +307,89 @@ fn young_minor (c: PK.pcs) (#es: erased (list event))
 #pop-options
 
 /// ---------------------------------------------------------------------------
+/// A fresh state, started on a zero heap
+/// ---------------------------------------------------------------------------
+
+/// **A fresh pages state, started by `init_rt`** on a zero heap (as the
+/// runtime starts it, on its `calloc`'d heap): the run with no event;
+/// `false` when there is no page (the state is then dropped).
+fn fresh_rt (_: unit)
+  returns r: (bool & PK.pcs)
+  ensures (if fst r then PK.crep3 (snd r) Incremental [] ** pure (SZ.v (snd r).PK.tcap == 16) else emp)
+{
+  let hsz = SZ.uint64_to_sizet heap_size_u64;
+  let hd = CPE.new_arr 0uy hsz;
+  let major : heap_t = { data = hd; size = hsz };
+  rewrite (A.pts_to hd (Seq.create (SZ.v hsz) 0uy)) as (A.pts_to major.data PAl.zero_heap);
+  fold (is_heap major PAl.zero_heap);
+  let np = SZ.uint64_to_sizet (n_pages_u64 ());
+  let tpm = CPE.new_arr CPE.prec0 np;
+  let wl = SZ.uint64_to_sizet (w_len_u64 ());
+  let tw = CPE.new_arr 0UL wl;
+  let t : pstate_t = { tpm = tpm; tw = tw };
+  rewrite (A.pts_to tpm (Seq.create (SZ.v np) CPE.prec0)) as (A.pts_to t.tpm (Seq.create (SZ.v np) CPE.prec0));
+  rewrite (A.pts_to tw (Seq.create (SZ.v wl) 0UL)) as (A.pts_to t.tw (Seq.create (SZ.v wl) 0UL));
+  fold (pages_raw t);
+  let pr = CPE.new_ref 0uy;
+  let cr = CPE.new_ref 0UL;
+  let msz = SZ.uint64_to_sizet minor_heap_size_u64;
+  let md = CPE.new_arr 0uy msz;
+  let br = CPE.new_ref 0UL;
+  let minor : minor_heap_t = { data = md; size = msz; bump_ref = br };
+  rewrite (A.pts_to md (Seq.create (SZ.v msz) 0uy)) as (A.pts_to minor.data (Seq.create minor_heap_size 0uy));
+  rewrite (R.pts_to br 0UL) as (R.pts_to minor.bump_ref 0UL);
+  fold (is_minor minor (Seq.create minor_heap_size 0uy) 0UL);
+  let tb = CPE.new_arr 0UL CPE.tcap;
+  let tn = CPE.new_ref 0sz;
+  let sv = V.alloc 0UL 64sz;
+  let stk = create_stack sv 64sz;
+  let ovr = CPE.new_ref false;
+  let cur = CPE.new_ref 0UL;
+  let fld = CPE.new_ref 1UL;
+  let rsc = CPE.new_ref 0UL;
+  let mw = CPE.new_ref 0UL;
+  let c : PK.pcs = { PK.heap = major; PK.t = t; PK.pr = pr; PK.cr = cr; PK.mh = minor; PK.tb = tb;
+                     PK.tcap = CPE.tcap; PK.tn = tn; PK.stk = stk; PK.ovr = ovr; PK.mcur = cur; PK.mfld = fld;
+                     PK.mrc = rsc; PK.mwr = mw };
+  rewrite (is_heap major PAl.zero_heap) as (is_heap c.PK.heap PAl.zero_heap);
+  rewrite (pages_raw t) as (pages_raw c.PK.t);
+  rewrite (R.pts_to pr 0uy) as (R.pts_to c.PK.pr 0uy);
+  rewrite (R.pts_to cr 0UL) as (R.pts_to c.PK.cr 0UL);
+  rewrite (is_minor minor (Seq.create minor_heap_size 0uy) 0UL) as (is_minor c.PK.mh (Seq.create minor_heap_size 0uy) 0UL);
+  rewrite (A.pts_to tb (Seq.create (SZ.v CPE.tcap) 0UL)) as (A.pts_to c.PK.tb (Seq.create (SZ.v CPE.tcap) 0UL));
+  rewrite (R.pts_to tn 0sz) as (R.pts_to c.PK.tn 0sz);
+  rewrite (is_gray_stack stk (Seq.empty #obj_addr)) as (is_gray_stack c.PK.stk (Seq.empty #obj_addr));
+  rewrite (R.pts_to ovr false) as (R.pts_to c.PK.ovr false);
+  rewrite (R.pts_to cur 0UL) as (R.pts_to c.PK.mcur 0UL);
+  rewrite (R.pts_to fld 1UL) as (R.pts_to c.PK.mfld 1UL);
+  rewrite (R.pts_to rsc 0UL) as (R.pts_to c.PK.mrc 0UL);
+  rewrite (R.pts_to mw 0UL) as (R.pts_to c.PK.mwr 0UL);
+  MS.mark_cache_empty PAl.zero_heap Ph.Idle;
+  assert (pure (MS.no_pos == MSI.pos 0UL 1UL 0UL));
+  fold (PK.mstate c PAl.zero_heap Ph.Idle MP.scan_none);
+  let ok = RT.init_rt c Incremental;
+  if ok {
+    rewrite (if ok then PK.crep3 c Incremental []
+             else is_heap c.PK.heap PAl.zero_heap ** pages_raw c.PK.t ** R.pts_to c.PK.pr 0uy **
+                  R.pts_to c.PK.cr 0UL ** is_minor c.PK.mh (Seq.create minor_heap_size 0uy) 0UL **
+                  A.pts_to c.PK.tb (Seq.create (SZ.v CPE.tcap) 0UL) ** R.pts_to c.PK.tn 0sz **
+                  PK.mstate c PAl.zero_heap Ph.Idle MP.scan_none)
+         as (PK.crep3 c Incremental []);
+    rewrite (PK.crep3 c Incremental [] ** pure (SZ.v c.PK.tcap == 16))
+         as (if fst (true, c) then PK.crep3 (snd (true, c)) Incremental [] ** pure (SZ.v (snd (true, c)).PK.tcap == 16) else emp);
+    (true, c)
+  } else {
+    drop_ (if ok then PK.crep3 c Incremental []
+           else is_heap c.PK.heap PAl.zero_heap ** pages_raw c.PK.t ** R.pts_to c.PK.pr 0uy **
+                R.pts_to c.PK.cr 0UL ** is_minor c.PK.mh (Seq.create minor_heap_size 0uy) 0UL **
+                A.pts_to c.PK.tb (Seq.create (SZ.v CPE.tcap) 0UL) ** R.pts_to c.PK.tn 0sz **
+                PK.mstate c PAl.zero_heap Ph.Idle MP.scan_none);
+    rewrite emp as (if fst (false, c) then PK.crep3 (snd (false, c)) Incremental [] ** pure (SZ.v (snd (false, c)).PK.tcap == 16) else emp);
+    (false, c)
+  }
+}
+
+/// ---------------------------------------------------------------------------
 /// The example
 /// ---------------------------------------------------------------------------
 
@@ -417,7 +505,7 @@ fn toprt_example (_: unit)
 {
   if (U64.lte 12UL (n_pages_u64 ()) && 4 <= W.ywords) {
     PE.evs ();
-    let r = CPE.fresh ();
+    let r = fresh_rt ();
     let st = fst r;
     let c = snd r;
     if st {

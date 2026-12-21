@@ -5,8 +5,11 @@
 /// Design doc §18.22.  The runtime's pages mode drives the pages code
 /// through `GC.Impl.Pages.TopMark` (`crep3 c sty es`: the code's state
 /// represents the configuration after the events `es`), so the page
-/// invariant of every phase is proved, not trusted.  Five entry points
-/// adapt the wrappers to what the runtime can give; each keeps `crep3`:
+/// invariant of every phase is proved, not trusted.  Six entry points
+/// adapt the wrappers to what the runtime can give; each keeps `crep3`
+/// (the first establishes it):
+///   - `init_rt`: the start (`init3`) without zeroing the heap; its
+///     precondition is that the heap is zero (the runtime's `calloc`);
 ///   - `alloc_rt`: `EAlloc` with every field one word that is not a young
 ///     pointer (the runtime's `Val_unit`), so the Fill remembers nothing
 ///     and the table needs no room (`alloc3` asks for room for every
@@ -72,6 +75,7 @@ module Own = GC.Spec.Top.CodePagesOwn
 module FM0 = GC.Spec.Top.FFWMinor0
 module FA = GC.Gen.ForwardingArray
 module PT = GC.Impl.Pages.Top
+module II = GC.Impl.Pages.Init
 module IA = GC.Impl.Pages.AllocInc
 module PK = GC.Impl.Pages.TopMark
 module RA = GC.Spec.Top.RunApp
@@ -118,6 +122,91 @@ ghost fn good_of (c: PK.pcs) (#sty: erased style) (#es: erased (list event))
   unfold PK.crep3;
   with d b tv n. assert (is_minor c.PK.mh d b ** A.pts_to c.PK.tb tv ** R.pts_to c.PK.tn n);
   fold (PK.crep3 c sty es)
+}
+
+/// ---------------------------------------------------------------------------
+/// The start, on a zero heap
+/// ---------------------------------------------------------------------------
+
+/// **`Pages.Top.init_top` without its `zero_heap`**: the heap is zero on
+/// entry, so the layout step `init`, `pr := 0` and `cr := 0` remain.  (Under
+/// the runtime's NULL-base trick `zero_heap` would write every byte of the
+/// process below the end of the major heap; the runtime's heap is
+/// `calloc`'d instead.)
+fn init_top_zero (heap: heap_t) (t: pstate_t) (pr: R.ref U8.t) (cr: R.ref U64.t) (sty: erased style)
+  requires is_heap heap PAl.zero_heap ** pages_raw t ** R.pts_to pr 'p0 ** R.pts_to cr 'c0
+  returns ok: bool
+  ensures (if ok then PT.crep heap t pr cr sty []
+           else is_heap heap PAl.zero_heap ** pages_raw t ** R.pts_to pr 'p0 ** R.pts_to cr 'c0)
+{
+  let np = n_pages_u64 ();
+  if (U64.gt np 0UL) {
+    II.init heap t;
+    pr := 0uy;
+    cr := 0UL;
+    CP.init_cfg sty;
+    with g' st'. assert (is_heap heap g' ** pages_st t st');
+    rewrite (is_heap heap g') as (is_heap heap (CP.hof (CP.xc [])));
+    rewrite (pages_st t st') as (pages_st t (CP.sof (CP.xc [])).ps);
+    rewrite (R.pts_to pr 0uy) as (R.pts_to pr (CP.phase_code (CP.xc []).ph));
+    fold (PT.crep heap t pr cr sty []);
+    true
+  } else {
+    false
+  }
+}
+
+/// **The start, as the runtime calls it** (design doc §18.22, option 2):
+/// `TopMark.init3` on a heap that is zero on entry, without zeroing it.
+/// When there is a page, the initial configuration, an empty nursery and
+/// table; the mark state, set up off by the caller (stack empty, flag down,
+/// no position), stays off.  That the heap is zero is the caller's
+/// obligation (the runtime's `calloc`).
+fn init_rt (c: PK.pcs) (sty: erased style)
+  requires is_heap c.PK.heap PAl.zero_heap ** pages_raw c.PK.t ** R.pts_to c.PK.pr 'p0 ** R.pts_to c.PK.cr 'c0 **
+           is_minor c.PK.mh 'd 'b ** A.pts_to c.PK.tb 'tv ** R.pts_to c.PK.tn 'n **
+           PK.mstate c 'g Ph.Idle MP.scan_none ** pure (Seq.length 'tv == SZ.v c.PK.tcap)
+  returns ok: bool
+  ensures (if ok then PK.crep3 c sty []
+           else is_heap c.PK.heap PAl.zero_heap ** pages_raw c.PK.t ** R.pts_to c.PK.pr 'p0 ** R.pts_to c.PK.cr 'c0 **
+                is_minor c.PK.mh 'd 'b ** A.pts_to c.PK.tb 'tv ** R.pts_to c.PK.tn 'n **
+                PK.mstate c 'g Ph.Idle MP.scan_none)
+{
+  let ok = init_top_zero c.PK.heap c.PK.t c.PK.pr c.PK.cr sty;
+  if ok {
+    rewrite (if ok then PT.crep c.PK.heap c.PK.t c.PK.pr c.PK.cr sty []
+             else is_heap c.PK.heap PAl.zero_heap ** pages_raw c.PK.t ** R.pts_to c.PK.pr 'p0 ** R.pts_to c.PK.cr 'c0)
+         as (PT.crep c.PK.heap c.PK.t c.PK.pr c.PK.cr sty []);
+    unfold PT.crep;
+    with x cv. assert (is_heap c.PK.heap (CP.hof x) ** R.pts_to c.PK.cr cv);
+    fold (PT.crep c.PK.heap c.PK.t c.PK.pr c.PK.cr sty []);
+    minor_heap_reset c.PK.mh;
+    c.PK.tn := 0sz;
+    PK.init_side3 sty 'tv;
+    PK.ms_off c 'g (CP.hof (CP.xc [])) Ph.Idle (Own.pph (CP.xc []).ph) MP.scan_none;
+    rewrite (PK.mstate c (CP.hof (CP.xc [])) (Own.pph (CP.xc []).ph) MP.scan_none)
+         as (PK.mstate c (CP.hof (CP.xc [])) (Own.pph (CP.xc []).ph) (FG.spof (scan_of (CP.xc []))));
+    fold (PK.mof c []);
+    fold (PK.crep3 c sty []);
+    rewrite (PK.crep3 c sty [])
+         as (if ok then PK.crep3 c sty []
+             else is_heap c.PK.heap PAl.zero_heap ** pages_raw c.PK.t ** R.pts_to c.PK.pr 'p0 ** R.pts_to c.PK.cr 'c0 **
+                  is_minor c.PK.mh 'd 'b ** A.pts_to c.PK.tb 'tv ** R.pts_to c.PK.tn 'n **
+                  PK.mstate c 'g Ph.Idle MP.scan_none);
+    ok
+  } else {
+    rewrite (if ok then PT.crep c.PK.heap c.PK.t c.PK.pr c.PK.cr sty []
+             else is_heap c.PK.heap PAl.zero_heap ** pages_raw c.PK.t ** R.pts_to c.PK.pr 'p0 ** R.pts_to c.PK.cr 'c0)
+         as (is_heap c.PK.heap PAl.zero_heap ** pages_raw c.PK.t ** R.pts_to c.PK.pr 'p0 ** R.pts_to c.PK.cr 'c0);
+    rewrite (is_heap c.PK.heap PAl.zero_heap ** pages_raw c.PK.t ** R.pts_to c.PK.pr 'p0 ** R.pts_to c.PK.cr 'c0 **
+             is_minor c.PK.mh 'd 'b ** A.pts_to c.PK.tb 'tv ** R.pts_to c.PK.tn 'n **
+             PK.mstate c 'g Ph.Idle MP.scan_none)
+         as (if ok then PK.crep3 c sty []
+             else is_heap c.PK.heap PAl.zero_heap ** pages_raw c.PK.t ** R.pts_to c.PK.pr 'p0 ** R.pts_to c.PK.cr 'c0 **
+                  is_minor c.PK.mh 'd 'b ** A.pts_to c.PK.tb 'tv ** R.pts_to c.PK.tn 'n **
+                  PK.mstate c 'g Ph.Idle MP.scan_none);
+    ok
+  }
 }
 
 /// ---------------------------------------------------------------------------

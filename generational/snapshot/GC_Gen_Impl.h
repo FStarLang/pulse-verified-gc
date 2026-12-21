@@ -144,11 +144,11 @@ bool modify_field(gen_heap_t *ghr, uint64_t slot, uint64_t v);
 
 bool initialize_field(gen_heap_t *ghr, uint64_t slot, uint64_t v);
 
-uint64_t minor_read(minor_heap_t mh, uint64_t addr);
-
 extern size_t minor_heap_size_sz;
 
 void minor_heap_reset(minor_heap_t mh);
+
+uint64_t minor_read(minor_heap_t mh, uint64_t addr);
 
 void minor_write(minor_heap_t mh, uint64_t addr, uint64_t v);
 
@@ -582,6 +582,16 @@ typedef struct GC_Impl_Pages_TopMark_pcs_s
 GC_Impl_Pages_TopMark_pcs;
 
 uint8_t GC_Impl_Pages_TopRt_phase_rt(GC_Impl_Pages_TopMark_pcs c);
+
+bool
+GC_Impl_Pages_TopRt_init_top_zero(
+  heap_t heap,
+  GC_Impl_Pages_State_pstate_t t,
+  uint8_t *pr,
+  uint64_t *cr
+);
+
+bool GC_Impl_Pages_TopRt_init_rt(GC_Impl_Pages_TopMark_pcs c);
 
 void GC_Impl_Pages_TopRt_fill_const(heap_t heap, uint64_t o, uint64_t wz, uint64_t w);
 

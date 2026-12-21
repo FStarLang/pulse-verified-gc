@@ -107,6 +107,8 @@ extern void write_u64_le(uint8_t *x0, size_t x1, uint64_t x2);
 
 extern uint64_t read_u64_le(uint8_t *x0, size_t x1);
 
+uint64_t zero_addr1;
+
 static void write_word(heap_t h, uint64_t addr, uint64_t v)
 {
   size_t base = (size_t)addr;
@@ -118,8 +120,6 @@ static uint64_t read_word(heap_t h, uint64_t addr)
   size_t base = (size_t)addr;
   return read_u64_le(h.data, base);
 }
-
-uint64_t zero_addr1;
 
 static uint64_t f_address(uint64_t h_addr)
 {
@@ -775,86 +775,6 @@ static uint64_t cls_u64(uint64_t c)
                                                                                                                                                                                                                                                                                 : 128ULL;
 }
 
-static uint64_t n_slots_u64(uint64_t c)
-{
-  return
-    c == 0ULL ? 2048ULL
-              : c == 1ULL ? 1365ULL
-                          : c == 2ULL ? 1024ULL
-                                      : c == 3ULL ? 819ULL
-                                                  : c == 4ULL ? 682ULL
-                                                              : c == 5ULL ? 585ULL
-                                                                          : c == 6ULL ? 512ULL
-                                                                                      : c == 7ULL ? 409ULL
-                                                                                                  : c
-                                                                                                  ==
-                                                                                                    8ULL ? 341ULL
-                                                                                                         : c
-                                                                                                         ==
-                                                                                                           9ULL ? 292ULL
-                                                                                                                : c
-                                                                                                                ==
-                                                                                                                  10ULL ? 256ULL
-                                                                                                                        : c
-                                                                                                                        ==
-                                                                                                                          11ULL ? 240ULL
-                                                                                                                                : c
-                                                                                                                                ==
-                                                                                                                                  12ULL ? 215ULL
-                                                                                                                                        : c
-                                                                                                                                        ==
-                                                                                                                                          13ULL ? 186ULL
-                                                                                                                                                : c
-                                                                                                                                                ==
-                                                                                                                                                  14ULL ? 163ULL
-                                                                                                                                                        : c
-                                                                                                                                                        ==
-                                                                                                                                                          15ULL ? 146ULL
-                                                                                                                                                                : c
-                                                                                                                                                                ==
-                                                                                                                                                                  16ULL ? 128ULL
-                                                                                                                                                                        : c
-                                                                                                                                                                        ==
-                                                                                                                                                                          17ULL ? 124ULL
-                                                                                                                                                                                : c
-                                                                                                                                                                                ==
-                                                                                                                                                                                  18ULL ? 110ULL
-                                                                                                                                                                                        : c
-                                                                                                                                                                                        ==
-                                                                                                                                                                                          19ULL ? 97ULL
-                                                                                                                                                                                                : c
-                                                                                                                                                                                                ==
-                                                                                                                                                                                                  20ULL ? 87ULL
-                                                                                                                                                                                                        : c
-                                                                                                                                                                                                        ==
-                                                                                                                                                                                                          21ULL ? 77ULL
-                                                                                                                                                                                                                : c
-                                                                                                                                                                                                                ==
-                                                                                                                                                                                                                  22ULL ? 69ULL
-                                                                                                                                                                                                                        : c
-                                                                                                                                                                                                                        ==
-                                                                                                                                                                                                                          23ULL ? 63ULL
-                                                                                                                                                                                                                                : c
-                                                                                                                                                                                                                                ==
-                                                                                                                                                                                                                                  24ULL ? 56ULL
-                                                                                                                                                                                                                                        : c
-                                                                                                                                                                                                                                        ==
-                                                                                                                                                                                                                                          25ULL ? 50ULL
-                                                                                                                                                                                                                                                : c
-                                                                                                                                                                                                                                                ==
-                                                                                                                                                                                                                                                  26ULL ? 46ULL
-                                                                                                                                                                                                                                                        : c
-                                                                                                                                                                                                                                                        ==
-                                                                                                                                                                                                                                                          27ULL ? 41ULL
-                                                                                                                                                                                                                                                                : c
-                                                                                                                                                                                                                                                                ==
-                                                                                                                                                                                                                                                                  28ULL ? 37ULL
-                                                                                                                                                                                                                                                                        : c
-                                                                                                                                                                                                                                                                        ==
-                                                                                                                                                                                                                                                                          29ULL ? 34ULL
-                                                                                                                                                                                                                                                                                : 32ULL;
-}
-
 static uint64_t class_u64(uint64_t w)
 {
   return
@@ -1226,6 +1146,149 @@ static uint64_t class_u64(uint64_t w)
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      : 30ULL;
 }
 
+static uint64_t n_slots_u64(uint64_t c)
+{
+  return
+    c == 0ULL ? 2048ULL
+              : c == 1ULL ? 1365ULL
+                          : c == 2ULL ? 1024ULL
+                                      : c == 3ULL ? 819ULL
+                                                  : c == 4ULL ? 682ULL
+                                                              : c == 5ULL ? 585ULL
+                                                                          : c == 6ULL ? 512ULL
+                                                                                      : c == 7ULL ? 409ULL
+                                                                                                  : c
+                                                                                                  ==
+                                                                                                    8ULL ? 341ULL
+                                                                                                         : c
+                                                                                                         ==
+                                                                                                           9ULL ? 292ULL
+                                                                                                                : c
+                                                                                                                ==
+                                                                                                                  10ULL ? 256ULL
+                                                                                                                        : c
+                                                                                                                        ==
+                                                                                                                          11ULL ? 240ULL
+                                                                                                                                : c
+                                                                                                                                ==
+                                                                                                                                  12ULL ? 215ULL
+                                                                                                                                        : c
+                                                                                                                                        ==
+                                                                                                                                          13ULL ? 186ULL
+                                                                                                                                                : c
+                                                                                                                                                ==
+                                                                                                                                                  14ULL ? 163ULL
+                                                                                                                                                        : c
+                                                                                                                                                        ==
+                                                                                                                                                          15ULL ? 146ULL
+                                                                                                                                                                : c
+                                                                                                                                                                ==
+                                                                                                                                                                  16ULL ? 128ULL
+                                                                                                                                                                        : c
+                                                                                                                                                                        ==
+                                                                                                                                                                          17ULL ? 124ULL
+                                                                                                                                                                                : c
+                                                                                                                                                                                ==
+                                                                                                                                                                                  18ULL ? 110ULL
+                                                                                                                                                                                        : c
+                                                                                                                                                                                        ==
+                                                                                                                                                                                          19ULL ? 97ULL
+                                                                                                                                                                                                : c
+                                                                                                                                                                                                ==
+                                                                                                                                                                                                  20ULL ? 87ULL
+                                                                                                                                                                                                        : c
+                                                                                                                                                                                                        ==
+                                                                                                                                                                                                          21ULL ? 77ULL
+                                                                                                                                                                                                                : c
+                                                                                                                                                                                                                ==
+                                                                                                                                                                                                                  22ULL ? 69ULL
+                                                                                                                                                                                                                        : c
+                                                                                                                                                                                                                        ==
+                                                                                                                                                                                                                          23ULL ? 63ULL
+                                                                                                                                                                                                                                : c
+                                                                                                                                                                                                                                ==
+                                                                                                                                                                                                                                  24ULL ? 56ULL
+                                                                                                                                                                                                                                        : c
+                                                                                                                                                                                                                                        ==
+                                                                                                                                                                                                                                          25ULL ? 50ULL
+                                                                                                                                                                                                                                                : c
+                                                                                                                                                                                                                                                ==
+                                                                                                                                                                                                                                                  26ULL ? 46ULL
+                                                                                                                                                                                                                                                        : c
+                                                                                                                                                                                                                                                        ==
+                                                                                                                                                                                                                                                          27ULL ? 41ULL
+                                                                                                                                                                                                                                                                : c
+                                                                                                                                                                                                                                                                ==
+                                                                                                                                                                                                                                                                  28ULL ? 37ULL
+                                                                                                                                                                                                                                                                        : c
+                                                                                                                                                                                                                                                                        ==
+                                                                                                                                                                                                                                                                          29ULL ? 34ULL
+                                                                                                                                                                                                                                                                                : 32ULL;
+}
+
+static size_t sz_of(uint64_t i)
+{
+  return (size_t)i;
+}
+
+static void reset_state(GC_Impl_Pages_State_pstate_t t)
+{
+  uint64_t np = (heap_size_u640 - zero_addr1 - 16ULL) / 32768ULL;
+  uint64_t j = 0ULL;
+  uint64_t __anf00 = j;
+  bool cond = __anf00 < np;
+  while (cond)
+  {
+    uint64_t vj = j;
+    t.tpm[sz_of(vj)] =
+      (
+        (GC_Impl_Pages_State_prec){
+          .pcode = 0U,
+          .parg = 0ULL,
+          .sep = 1ULL,
+          .pfree_head = 0ULL,
+          .pnfree = 0ULL,
+          .pnext = 0ULL
+        }
+      );
+    j = vj + 1ULL;
+    uint64_t __anf0 = j;
+    cond = __anf0 < np;
+  }
+  uint64_t e = 62ULL + (uint64_t)(size_t)17U + 2ULL + (cls_u64(30ULL) + 1ULL) + 31ULL + 31ULL;
+  uint64_t k = 0ULL;
+  uint64_t __anf0 = k;
+  bool cond0 = __anf0 < e;
+  while (cond0)
+  {
+    uint64_t vk = k;
+    uint64_t ite;
+    if (vk < 62ULL + (uint64_t)(size_t)17U)
+      ite = 0ULL;
+    else if (vk == 62ULL + (uint64_t)(size_t)17U)
+      ite = 0ULL;
+    else if (vk == 62ULL + (uint64_t)(size_t)17U + 1ULL)
+      ite = 1ULL;
+    else if (vk < 62ULL + (uint64_t)(size_t)17U + 2ULL + (cls_u64(30ULL) + 1ULL))
+    {
+      uint64_t wh = vk - (62ULL + (uint64_t)(size_t)17U + 2ULL);
+      if (wh == 0ULL)
+        ite = 0ULL;
+      else
+        ite = class_u64(wh);
+    }
+    else if (vk < 62ULL + (uint64_t)(size_t)17U + 2ULL + (cls_u64(30ULL) + 1ULL) + 31ULL)
+      ite = cls_u64(vk - (62ULL + (uint64_t)(size_t)17U + 2ULL + (cls_u64(30ULL) + 1ULL)));
+    else
+      ite =
+        n_slots_u64(vk - (62ULL + (uint64_t)(size_t)17U + 2ULL + (cls_u64(30ULL) + 1ULL) + 31ULL));
+    t.tw[(size_t)vk] = ite;
+    k = vk + 1ULL;
+    uint64_t __anf0 = k;
+    cond0 = __anf0 < e;
+  }
+}
+
 static uint64_t class_at(GC_Impl_Pages_State_pstate_t t, uint64_t wh)
 {
   return t.tw[(size_t)(62ULL + (uint64_t)(size_t)17U + 2ULL + wh)];
@@ -1234,11 +1297,6 @@ static uint64_t class_at(GC_Impl_Pages_State_pstate_t t, uint64_t wh)
 static uint64_t read_avail(GC_Impl_Pages_State_pstate_t t, uint64_t c)
 {
   return t.tw[(size_t)c];
-}
-
-static size_t sz_of(uint64_t i)
-{
-  return (size_t)i;
 }
 
 static GC_Impl_Pages_State_prec read_slots(GC_Impl_Pages_State_pstate_t t, uint64_t i)
@@ -1450,64 +1508,6 @@ static void zero_heads(GC_Impl_Pages_State_pstate_t t)
 static void clear_lists(GC_Impl_Pages_State_pstate_t t)
 {
   zero_heads(t);
-}
-
-static void reset_state(GC_Impl_Pages_State_pstate_t t)
-{
-  uint64_t np = (heap_size_u640 - zero_addr1 - 16ULL) / 32768ULL;
-  uint64_t j = 0ULL;
-  uint64_t __anf00 = j;
-  bool cond = __anf00 < np;
-  while (cond)
-  {
-    uint64_t vj = j;
-    t.tpm[sz_of(vj)] =
-      (
-        (GC_Impl_Pages_State_prec){
-          .pcode = 0U,
-          .parg = 0ULL,
-          .sep = 1ULL,
-          .pfree_head = 0ULL,
-          .pnfree = 0ULL,
-          .pnext = 0ULL
-        }
-      );
-    j = vj + 1ULL;
-    uint64_t __anf0 = j;
-    cond = __anf0 < np;
-  }
-  uint64_t e = 62ULL + (uint64_t)(size_t)17U + 2ULL + (cls_u64(30ULL) + 1ULL) + 31ULL + 31ULL;
-  uint64_t k = 0ULL;
-  uint64_t __anf0 = k;
-  bool cond0 = __anf0 < e;
-  while (cond0)
-  {
-    uint64_t vk = k;
-    uint64_t ite;
-    if (vk < 62ULL + (uint64_t)(size_t)17U)
-      ite = 0ULL;
-    else if (vk == 62ULL + (uint64_t)(size_t)17U)
-      ite = 0ULL;
-    else if (vk == 62ULL + (uint64_t)(size_t)17U + 1ULL)
-      ite = 1ULL;
-    else if (vk < 62ULL + (uint64_t)(size_t)17U + 2ULL + (cls_u64(30ULL) + 1ULL))
-    {
-      uint64_t wh = vk - (62ULL + (uint64_t)(size_t)17U + 2ULL);
-      if (wh == 0ULL)
-        ite = 0ULL;
-      else
-        ite = class_u64(wh);
-    }
-    else if (vk < 62ULL + (uint64_t)(size_t)17U + 2ULL + (cls_u64(30ULL) + 1ULL) + 31ULL)
-      ite = cls_u64(vk - (62ULL + (uint64_t)(size_t)17U + 2ULL + (cls_u64(30ULL) + 1ULL)));
-    else
-      ite =
-        n_slots_u64(vk - (62ULL + (uint64_t)(size_t)17U + 2ULL + (cls_u64(30ULL) + 1ULL) + 31ULL));
-    t.tw[(size_t)vk] = ite;
-    k = vk + 1ULL;
-    uint64_t __anf0 = k;
-    cond0 = __anf0 < e;
-  }
 }
 
 static uint64_t page_hdr_u64(void)
@@ -2990,18 +2990,18 @@ bool initialize_field(gen_heap_t *ghr, uint64_t slot, uint64_t v)
   return off1 >= 8ULL && off1 < minor_heap_size_u64 && off1 % 8ULL == 0ULL;
 }
 
-uint64_t minor_read(minor_heap_t mh, uint64_t addr)
-{
-  size_t base = (size_t)addr;
-  return read_u64_le(mh.data, base);
-}
-
 size_t minor_heap_size_sz = (size_t)2048ULL;
 
 void minor_heap_reset(minor_heap_t mh)
 {
   zeroize(minor_heap_size_sz, mh.data);
   mh.bump_ref[0U] = 0ULL;
+}
+
+uint64_t minor_read(minor_heap_t mh, uint64_t addr)
+{
+  size_t base = (size_t)addr;
+  return read_u64_le(mh.data, base);
 }
 
 void minor_write(minor_heap_t mh, uint64_t addr, uint64_t v)
@@ -5049,6 +5049,39 @@ GC_Impl_FFForward_forward_if_minor(
 uint8_t GC_Impl_Pages_TopRt_phase_rt(GC_Impl_Pages_TopMark_pcs c)
 {
   return c.pr[0U];
+}
+
+bool
+GC_Impl_Pages_TopRt_init_top_zero(
+  heap_t heap,
+  GC_Impl_Pages_State_pstate_t t,
+  uint8_t *pr,
+  uint64_t *cr
+)
+{
+  uint64_t np = (heap_size_u640 - zero_addr1 - 16ULL) / 32768ULL;
+  if (np > 0ULL)
+  {
+    init(heap, t);
+    pr[0U] = 0U;
+    cr[0U] = 0ULL;
+    return true;
+  }
+  else
+    return false;
+}
+
+bool GC_Impl_Pages_TopRt_init_rt(GC_Impl_Pages_TopMark_pcs c)
+{
+  bool ok = GC_Impl_Pages_TopRt_init_top_zero(c.heap, c.t, c.pr, c.cr);
+  if (ok)
+  {
+    minor_heap_reset(c.mh);
+    c.tn[0U] = (size_t)0U;
+    return ok;
+  }
+  else
+    return ok;
 }
 
 void GC_Impl_Pages_TopRt_fill_const(heap_t heap, uint64_t o, uint64_t wz, uint64_t w)

@@ -3868,6 +3868,8 @@ wrappers), not silent assumptions:
   `tn := 0`, on a major heap from `calloc`.  That the heap is zero is
   trusted, as first-fit's start state is.  **To remove it (option 2):**
   zero from `zero_addr` in `Pages.Top` and its spec, after PR #66 merges.
+  (Done another way on 2026-12-21: `TopRt.init_rt` is proved and requires a
+  zero heap; only that precondition is trusted.  See §18.22.)
 - **Gap: the first-fit nursery's shape at a minor collection** (the
   user's decision, 2026-11-28, option (a) of §18.11).  The first-fit
   minor wrapper calls akhil's `minor_collect_with`, whose precondition
@@ -5380,6 +5382,19 @@ and nothing reads them.  So pages start-up is now trusted, like
 first-fit's (§18.5, §18.13 item 5).  **The later fix (option 2):**
 `Pages.Top` and its spec zero from `zero_addr`, not from 0, after PR #66
 merges; then the bridge calls `init3` itself.
+
+**Option 2, done another way (2026-12-21).**  Instead of changing where
+`Pages.Top` and its spec zero from, `GC.Impl.Pages.TopRt` has
+`init_top_zero` and `init_rt`.  They are `Pages.Top.init_top` and
+`TopMark.init3` without `zero_heap`, and they require that the heap is zero
+on entry (`is_heap heap PAl.zero_heap`), as first-fit's `FFRt.init_rt` does
+(§18.31).  `Pages.Top` and `TopMark` are unchanged.  `pages_init`
+(`alloc_gen.c`) calls the extracted `GC_Impl_Pages_TopRt_init_rt`, and
+`hook_allocate.py` no longer appends `vergc_pages_init3_nozero`.  So the
+start-up code is proved; the trusted part is only its precondition, that
+`calloc` zeroes the major heap and nothing writes it before the call.  The
+witness: `TopRtExample.toprt_example` now starts from `fresh_rt`, which
+calls `init_rt` on a zero heap.
 
 ### 18.23 The bridge in pages mode, stw (checkpoint 3, 2026-12-06)
 
