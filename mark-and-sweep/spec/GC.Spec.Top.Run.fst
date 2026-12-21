@@ -1,6 +1,7 @@
 /// ---------------------------------------------------------------------------
 /// GC.Spec.Top.Run - runs of a collector built from components, and the
-/// top-level theorem `gc_correct` (stated, not proved)
+/// top-level theorem `gc_correct` (stated here; proved in GC.Spec.Top.Correct,
+/// `gc_correct_ok`)
 /// ---------------------------------------------------------------------------
 ///
 /// A collector is a record of components `comps` (its heap and nursery types
