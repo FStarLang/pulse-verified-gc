@@ -993,7 +993,7 @@ word finishes the sweep).
 
 **Completeness over the phase** (`GC.Spec.SweepPhase.Completeness`,
 `GC.Gen.SweepPhase.Completeness` for the minor collection, and
-`GC.Gen.SweepPhase.Cycle` for a whole run) is the incremental counterpart of
+`GC.Gen.Run.Invariant` for a whole run of the cycle) is the incremental counterpart of
 `major_gc_unreachable_final_blue` and of the lossless sweep: *when the sweep
 ends, every word of a block that was dead when marking ended lies in a free
 block*, unless an allocation or a promotion since handed out a block over it,
@@ -1065,19 +1065,16 @@ directly.
 `since` is an argument of these lemmas.  Completeness alone is vacuous for a
 large `since` (the set of every address satisfies it); the converse alone is
 weak for a small one (the empty set satisfies it as long as nothing was
-handed out).  Stating both for one `since` bounds it from both sides, and
-`GC.Gen.SweepPhase.Cycle` fixes it outright: `cycle g0 g fp ph since` is a run
-of the sweep phase from `g0`, an inductive relation with one constructor per
-event (`Start`, `Slice`, `Alloc`, `Write`, `Minor`), each carrying that
-event's preconditions and fixing how `since` changes -- unchanged by a slice
-or a write, plus exactly the address `alloc_phase` returned for an
+handed out).  Stating both for one `since` bounds it from both sides, and a
+run fixes it outright: in `GC.Gen.Run.Invariant` a run of `GC.Gen.Run.Step`
+records, in its history (`GC.Gen.Run.History`), the addresses allocated or
+promoted since the cycle started (`allocated_during_cycle`) -- unchanged by a
+slice or a write, plus exactly the address the allocator returned for an
 allocation, plus exactly the blocks a minor collection made (its promoted
-copies).  `since` is an index of the run, so it cannot be chosen.  Every
-state of a run carries the account and its converse (`cycle_account`), and
-once the run is idle the equivalence holds with the run's `since`
-(`cycle_lossless`; its completeness half alone is `cycle_covered`, and
-`cycle_unreachable_covered` reads dead as unreachable).  The run lives with
-the generational spec because the minor collection is one of its events.
+copies).  It is a function of the run, so it cannot be chosen.  Every state
+of a run carries the account and its converse (`run_invariant_along`), and
+once the run is idle the equivalence holds with that set (`cycle_lossless`,
+per word; `cycle_survives`, per object).
 
 The "survivor or new" form was chosen over a per-object "dead ones are
 pending free or freed" invariant because every event already states what it
@@ -1840,54 +1837,36 @@ idle, every block that is not blue is in `snapshot`.  At the entry points:
 (`SPC.freed`: no block there, or a free block).
 
 **The run pins the snapshot.**  Stated of a set given as an argument,
-completeness is weak: the set of every address satisfies it.  As the sweep's
-run does for its `since` (`GC.Gen.SweepPhase.Cycle`), two runs fix it:
-
-- `GC.Gen.MarkPhase.Cycle.marking g0 rs g fp sp since`: a run of the
-  marking phase from the heap `start_cycle` was called on (`g0`, roots `rs`,
-  idle, nursery empty), with one constructor per event -- `Start` (root
-  darkening), `Slice` (a mark slice that stays marking), `Write` (the
-  barrier), `Alloc` (an allocation and the writes that initialise the new
-  object, `init_writes`), `Minor` -- each with the collector's state
-  (`GI.phase_shape`) as hypothesis and `since` fixed by the event.  The
-  snapshot is `MC.snapshot g0 rs since`.  Every state carries
-  (`mark_run_account`) the account and **snapshot-at-the-beginning**
-  (`MC.satb`): every object reachable at the start is a block in use, at its
-  size, and, if white, one the marker will reach (`MP.outside_refs_reached`
-  with the reachable objects as a fixed set of outside references -- the
-  marking invariant's lemmas keep that for any fixed set, the minor
-  collection's through `GMM.minor_keeps_marking_inv_with`; the deletion
-  barrier is what makes a write keep it; at the start the set of such blocks
-  contains the roots and is closed under the edges, which root darkening
-  keeps).  So at the hand-over (`MC.handover`) the black objects are the
-  snapshot's: everything reachable at the start is black, and everything
-  black is in the snapshot.
-- `GC.Gen.Cycle.major_cycle g0 rs g fp ph since`: the whole cycle -- a
-  marking run, the slice that hands over to the sweep, and a sweep run
-  (`GC.Gen.SweepPhase.Cycle.cycle`) from the heap and free list it handed
-  over; `since` is what both runs handed out.  Every state carries
-  `MPC.cycle_account` of the snapshot (`cycle_account`), and once idle:
+completeness is weak: the set of every address satisfies it.  A run of the
+collector and the program (`GC.Gen.Run.Step`: allocations, writes, minor
+collections, `start_cycle`, slices) fixes it: its history
+(`GC.Gen.Run.History`) records the heap and roots the cycle started from and
+the addresses allocated or promoted since, and the snapshot is what the
+roots reached at the start (`GMC.reachable_at_start`) and those addresses
+(`GC.Gen.MarkPhase.RunStart.snapshot`).  `GC.Gen.Run.Invariant` proves that
+every state of a run carries the run invariant (`run_invariant_along`): the
+account and its converse, and while marking **snapshot-at-the-beginning**
+(every object reachable at the start is a block in use, at its size, and,
+if white, one the marker will reach -- `MP.outside_refs_reached` with the
+reachable objects as a fixed set of outside references; the marking
+invariant's lemmas keep that for any fixed set, the minor collection's
+through `GMM.minor_keeps_marking_inv_with`; the deletion barrier is what
+makes a write keep it; root darkening establishes it,
+`GC.Gen.MarkPhase.RunStart.start_inv`).  Once the run is idle:
 
   **The incremental cycle is lossless, up to what it handed out**
   (`cycle_lossless`): a word of the heap lay in a block unreachable from the
-  roots when the cycle started (`unreachable_covered`: dead, or already
-  free) exactly when it lies in a free block at the end, or in a block the
-  run allocated or promoted -- the sweep run's per-word `cycle_lossless`
-  with the marked heap replaced by the start heap and dead at mark by
-  unreachable at the start; with nothing handed out, the stop-the-world
-  clause of `LL.sweep_lossless`.  It is per word because an address alone
-  does not show the space was reclaimed (a freed header may just be merged
-  into a free block).  Its proof composes the sweep run's with the hand-over
-  (`MC.handover`): the black blocks there are exactly the objects reachable
-  at the start, at their sizes, and the blocks marking handed out (black),
-  and the walk ends where it did at the start (`GC.Gen.MarkPhase.Walk`:
-  allocation at any phase and a minor collection while marking keep a
-  position of the walk).  Completeness alone is `cycle_covered`.  By
-  address: `cycle_complete` / `cycle_frees_unreachable` (every address
-  outside the snapshot is freed), the converse `cycle_survives` (every
-  object reachable at the start is a block in use at the end, at its size,
-  and not handed out again; from SATB at the hand-over and
-  `SPC.survived_at_idle`), and the two together `cycle_addresses_lossless`.
+  roots when the cycle started (dead, or already free) exactly when it lies
+  in a free block at the end, or in a block the cycle allocated or promoted;
+  with nothing handed out, the stop-the-world clause of `LL.sweep_lossless`.
+  It is per word because an address alone does not show the space was
+  reclaimed (a freed header may just be merged into a free block).  The
+  walk ends where it did at the start (`GC.Gen.MarkPhase.Walk`: allocation
+  at any phase and a minor collection while marking keep a position of the
+  walk).  Per object, `cycle_survives`: every object reachable at the start
+  is a block in use at the end, at its size, and not handed out again.
+  `idle_lossless` and `idle_survives` state both of any idle state that
+  carries the run invariant.
 
 **The trusted obligations.**  The account needs the program's writes to
 stay inside the snapshot: `MPC.cycle_write snapshot g x a v` --
@@ -1898,12 +1877,11 @@ roots obligation (the plan's option (a)) read against the cycle's start:
 OCaml's type safety -- the program obtains pointers only from its roots, by
 loading fields of objects it holds (`MPC.account_load`: a field of an object
 in the snapshot is in it), and by allocating (added to the snapshot).  It is
-not in `GB.modify_ok`: the runs take it as a hypothesis of the events it
-covers -- `Write`, the initialisation of a fresh object (`Alloc`:
-`SPM.fields_storable` at `outside_snapshot`), and the nursery half for a
-minor collection while marking (`Minor`: `minor_major_fields_not_free
-(outside_snapshot snapshot)`, what the nursery holds is in the snapshot) --
-as the sweep run takes the sweep's.  Nothing at runtime depends on it.
+not in `GB.modify_ok`: the run theorems take it as a hypothesis of the
+program's events (`stores_in_kept_along`: what an allocation's
+initialisation and a write store, and what they write into, is kept), which
+`GC.Gen.Run.Simulation` derives from the program's well-formedness.
+Nothing at runtime depends on it.
 SATB adds no obligation: it uses only the safety obligations the entry
 points already state (`MM.target_ok` in `GB.modify_ok`, and the roots
 reached at a minor collection, `GI.minor_keeps_marking_shape`'s).
@@ -1942,17 +1920,126 @@ immediate into `A`'s field (cutting `A -> B`), and two unbounded slices to
 `Idle`; then `U`, unreachable at the start, is freed, and `C` survives with
 its size, tag and field.
 
-**The runs' SPOT** (`GC.SPOT.MarkPhaseCycleAlloc`, on the same heap): a
-marking run that starts the cycle, allocates a one-field object while
-marking and initialises it with an immediate.  `since` is the new object,
-so the snapshot is `A`, `B`, `C` and the new object, not `U`; the run's
-invariants give that `U` is still a white block (never greyed) and that
-`A`, `B` and `C` are blocks in use that the marker will reach if white.
+**Not done**: no SPOT builds a whole run of the cycle to `Idle` and applies
+`cycle_lossless` (that needs concrete mark steps to the hand-over).
 
-**Not done**: the nursery's own events (allocation and writes into nursery
-objects) are not modelled, so the minor collection's obligation is a
-hypothesis of `Minor` rather than derived; and no SPOT builds a whole
-`major_cycle` to `Idle` (that needs concrete mark steps to the hand-over).
+#### Observational equivalence
+
+`GC.Gen.Run.Simulation` relates a real run (`GC.Gen.Run.Step`: the program's
+events and the collector's, in any interleaving) to the program's ideal run
+(`GC.Model.Ideal`: no collector, unlimited memory) through a map from blocks
+to object ids (`GC.Model.Represents`).  A program is a trace of one
+execution with its results: an `Alloc` records the id the new object gets,
+a `Read obj i c` the content `c` it returns, and a well-formed program
+records the ideal memory's (`wf_event`: the next id; what the field holds).
+The real `Read b i w` likewise records the word `w` it returns, which its
+step requires to be the word in field `i` of block `b`; the real
+`Alloc site tag size init a` records the block `a` it returns, where its
+step places the new object (in the major heap, properties (1)-(4) of
+`major_alloc_at` at `a`: any address meeting them may be recorded, and
+`alloc_phase_major_alloc_step` shows the allocator's does).  `translates` relates
+the events without their results, so that the results agree is proved, not
+assumed.  `GC.Gen.Run.Observation` states what that means for the program
+as an equality of traces:
+
+- the **program's trace** `results ps`: the contents the program's reads
+  record, in order;
+- the **real trace** `real_obs rn`: for each `Read b i w` of the run, the
+  word `w`, read back through the map at that point (`abs_content`).  In a scannable block, a word that points `k` words into a
+  block with id `id` becomes `Ptr { id; k }` and any other word stays a
+  `Word`; in a no-scan block the word stays raw.
+
+`observational_equivalence`: for a well-formed program and any run that
+carries it out (`executes`), `real_obs rn == results ps`: every read returns
+what the program records it returns, which is what it returns with no
+collector.  The proof goes by induction over the run.  Collector events add
+nothing to the real trace, and a read agrees
+(`read_returns_recorded`, from `reads_agree_state`), because the abstraction inverts
+`value_rep` (`abs_value_rep`).  That inversion needs a pointer to name exactly
+one block, at exactly one offset (`points_into_unique`: major bodies are
+disjoint, `GC.Gen.MarkState.bodies_disjoint`; nursery bodies are disjoint,
+`GC.Gen.Run.NurseryFrame.bodies_disjoint`; a major pointer is never young).
+It also needs a non-pointer word to point into no block, which holds because
+`Word`s lie outside both heaps (`outside_heaps`, trusted in `value_rep`).
+Corollaries:
+`same_program_same_obs` (two runs of the same program, whatever their
+schedules, incremental or stop the world, observe the same values) and
+`physical_equality` / `physical_equality_run` (two words holding valid ideal
+values are equal exactly when the values are, so `==` on real words is `==`
+on the program's values).  `GC.SPOT.Observation` computes the trace of the
+concrete run of `GC.SPOT.MutatorRun`: it is the one read, returning the
+written int, as the program records.
+
+#### Floating garbage
+
+Snapshot-at-the-beginning keeps everything reachable when a cycle starts,
+so an object that becomes garbage during a cycle survives that cycle's
+sweep.  `GC.Gen.Run.FloatingGarbage` bounds how long, against the ideal
+run of `GC.Gen.Run.Simulation` (an object is its allocation index; it is
+garbage when it is not reachable from the program's roots there):
+
+- **Garbage stays garbage** (`garbage_stays_garbage`, ideal side): a
+  well-formed event never makes an unreachable object reachable again
+  (an allocation gets a fresh id and is initialised with values the
+  program can reach, a write stores such a value, new roots are such
+  values).
+- **Garbage is freed by the end of the next cycle**
+  (`floating_garbage_freed`): a point of a run is a run `rn1` that the rest
+  of the run `rn2` extends (`run_append rn1 rn2`); if object `id` exists
+  and is unreachable after the program events `rn1` carries out, and `rn2`
+  starts a cycle and ends idle, no block of the real memory holds `id`.
+- **It never comes back** (`gone_stays_gone`): once no block holds an
+  allocated object, no block holds it at any later point, idle or not,
+  whatever the schedule: a block gets an id only from an allocation (the
+  next id) or from a promotion (the id of the nursery block it copies).
+  `floating_garbage_bound` combines the two.
+
+So an object's block is freed by the end of the first complete cycle that
+starts after the object becomes unreachable: garbage lives at most the
+rest of the cycle in progress plus one full cycle.  The proof is
+address-free: the id-level account of `GC.Gen.Run.IdAccounting` drops the
+object from its kept set at the cycle's start (it is not reachable, and the
+nursery is empty when a cycle starts, `GC.Gen.Run.Hoisted.nursery_ids`);
+afterwards only fresh allocations and promoted nursery objects join; and
+idle, the objects with a block are exactly the account's
+(`GC.Gen.Run.Hoisted.ids_at_idle`).  The SPOT (`GC.SPOT.FloatingGarbage`)
+drops an object with `SetRoots`: on a schedule with no cycle afterwards the
+account still has it (floating), with one it is gone and the reachable
+object stays; it states both of every idle run that carries the program
+out on those schedules.  No SPOT builds such a run concretely.
+
+#### Snapshot at the beginning
+
+`GC.Gen.Run.Snapshot` states snapshot-at-the-beginning for a whole cycle
+of an arbitrary run (any interleaving of program and collector events, any
+slice budgets), in terms of ids.  Cut the run at a cycle start: `rn1`
+carries out the program events `ps1`, the rest `rn2` is one whole cycle
+(`one_cycle`: its events begin with `StartCycle` and start no other cycle)
+and ends idle.  Then, for every object with a block at the cut,
+
+- **`snapshot_at_the_beginning`**: it has no block at the end of the cycle
+  exactly when it is not reachable in the ideal memory after `ps1`.  The
+  cycle frees exactly what was garbage when it started, which is what a
+  stop-the-world collection there would free.  The `<=` direction is
+  `floating_garbage_freed`; the `=>` direction
+  (`reachable_at_start_survives`, which needs no block at the cut) is the
+  snapshot: the cycle start sets the account's kept set to what is
+  reachable, no other cycle starts, so until the cycle ends the kept set
+  only grows (major allocations and promotions add to it; nothing else
+  changes it), and idle the objects with a block are exactly the account's
+  (`GC.Gen.Run.Hoisted.ids_at_idle`).
+- **`snapshot_hoisted`**: since ids are shared across runs of the same
+  program, the cycle frees the same objects in a run and in its hoisted run
+  (cut at the same point; `hoist_append`: hoisting commutes with the cut).
+  An object with a block at the cut in one has one in the other
+  (`live_ids_hoist`), and each frees it exactly when it was unreachable.
+
+The SPOT (`GC.SPOT.Snapshot`) extends the program of
+`GC.SPOT.FloatingGarbage` with a `SetRoots []` during the cycle: at the
+end, the object that was garbage at the start has no block, and the one
+that was reachable at the start still has one, though the program can no
+longer reach it (it floats until the next cycle); it states both of every
+idle run that carries the program out on that schedule.
 
 ## The minor collector
 

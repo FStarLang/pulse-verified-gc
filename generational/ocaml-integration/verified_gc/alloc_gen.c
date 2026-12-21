@@ -27,15 +27,20 @@
  * Major mode (VERGC_MAJOR, read once at start-up; VERGC_SWEEP is an alias,
  * VERGC_MAJOR wins when both are set):
  *   stw (default) — every major collection is full_gc: the cycle runs to its
- *     end at once, triggered when the words promoted or allocated directly in
- *     the major heap since the last one exceed half the heap.
+ *     end at once.  It runs where 4.14's incremental cycle would have ended:
+ *     the bridge keeps 4.14's pacing sum (P, from the words promoted or
+ *     allocated directly, on a model of 4.14's heap size: see "4.14's heap,
+ *     modelled" below) and collects once P reaches a whole cycle's work; and,
+ *     as a safety net for the fixed heap, once the words promoted or allocated
+ *     directly since the last collection would exceed half the heap.
  *   incremental   — 4.14's rhythm: the cycle runs in slices, marking and then
  *     sweeping, with the program running in between.  After every minor
- *     collection: at Idle, start_cycle when the trigger fires (the nursery is
+ *     collection: at Idle, start_cycle (4.14 starts a cycle at the first slice
+ *     after the last one ended, so cycles run back to back; the nursery is
  *     empty there, as start_cycle needs); otherwise one major_slice, whose
- *     budget the pacing computes (see "Pacing" below).  The trigger matters
- *     only at Idle: mid-cycle, memory pressure makes the slices bigger, it
- *     never finishes the cycle.  Finishing a cycle (4.14's
+ *     budget the pacing computes (see "Pacing" below).  Mid-cycle, memory
+ *     pressure makes the slices bigger, it never finishes the cycle.
+ *     Finishing a cycle (4.14's
  *     caml_finish_major_cycle: major_slice with an unbounded budget until
  *     idle, finish_cycle_now) happens only where the program needs a
  *     finished cycle or memory now: a full collection (Gc.full_major & co.,
@@ -109,11 +114,14 @@
 #include "../caml/address_class.h" /* for In_heap, caml_page_table_add */
 #include "../caml/memprof.h" /* for caml_memprof_renew_minor_sample */
 #include "../caml/gc.h"      /* for Caml_white, Caml_black */
-#include "../caml/major_gc.h" /* for caml_allocated_words, caml_major_window */
+#include "../caml/major_gc.h" /* for caml_allocated_words, caml_major_window,
+                                 caml_dependent_*, caml_extra_heap_resources */
+#include "../caml/startup_aux.h" /* for caml_init_heap_wsz */
 
 /* 4.14's pacing parameters, which Gc.set and OCAMLRUNPARAM set as usual:
  * caml_percent_free (space_overhead, `o`) and caml_major_window (`w`). */
 extern uintnat caml_percent_free;
+extern uintnat caml_major_heap_increment;  /* `i`, 4.14's heap increment (major_gc.c) */
 
 /* --- Patched externs from GC_Gen_Impl.c --- */
 #include "GC_Spec_ZeroAddr.h"  /* zero_addr, heap_size_u64 */
@@ -128,6 +136,9 @@ gen_heap_t          gc_gen_heap;
 static uint64_t    *gc_fwd_arr;
 static uint64_t    *gc_queue;         /* BFS queue for Cheney promotion (heap-allocated) */
 static uint8_t     *minor_base;      /* absolute address of minor heap buffer */
+static uint8_t     *nursery_data;    /* the whole nursery, as ensure_heap made it */
+static uint64_t     nursery_bytes;   /*   (minor_base and minor_heap_size_u64
+                                      *    differ only during a native window) */
 static int          heap_initialized = 0;
 static uint64_t    *minor_snapshot;   /* do_full_gc, stw: minor heap before full_gc */
 
@@ -143,45 +154,46 @@ uintnat vergc_minor_words_current(void) {
     return (uintnat)(*gc_gen_heap.minor.bump_ref / sizeof(value));
 }
 
-/* Root scanning: parallel arrays for roots and writeback locations.
- * They grow on demand: a deep stack can hold more pointer slots than any
- * fixed bound (issue #41).  The collector takes any root count: start_cycle
- * darkens the roots onto the persistent mark stack and raises its overflow
- * flag when they do not fit, and the mark slices then rescan the heap. */
-#define INITIAL_ROOT_CAP  ((size_t)1 << 12)
+/* Root scanning: parallel arrays for roots and writeback locations */
+/* Roots and remembered slots of one minor collection.  They grow as needed
+ * (doubling from 256K): a deep stack can hold more pointer slots than any
+ * fixed bound (issue #41: Sandmark's stacks and lazylist had 268K-304K stack
+ * roots), and a program that stores young values into many major blocks
+ * between two minor collections (tests/regression/pr7718: 10,000 arrays of
+ * 257 young pointers) has that many remembered slots; a fixed 256K was a
+ * fatal error.  The collector takes any root count: start_cycle darkens the
+ * roots onto the persistent mark stack and raises its overflow flag when
+ * they do not fit, and the mark slices then rescan the heap. */
+#define INIT_ROOTS  (1 << 18)
 static uint64_t   *root_values;
 static value     **root_locs;
 static size_t      root_count;
 static size_t      root_cap;
 
-static void grow_roots(void) {
-    size_t new_cap = root_cap == 0 ? INITIAL_ROOT_CAP : root_cap * 2;
-    if (new_cap <= root_cap || new_cap > SIZE_MAX / sizeof(uint64_t))
-        caml_fatal_error("verified gen GC: root buffer size overflow");
-    uint64_t *vals = (uint64_t *)realloc(root_values, new_cap * sizeof(uint64_t));
-    if (!vals)
-        caml_fatal_error("verified gen GC: cannot grow root buffer");
-    root_values = vals;
-    value **locs = (value **)realloc(root_locs, new_cap * sizeof(value *));
-    if (!locs)
-        caml_fatal_error("verified gen GC: cannot grow root buffer");
-    root_locs = locs;
-    root_cap = new_cap;
+static void root_reserve(void) {
+    if (root_count < root_cap) return;
+    size_t cap = root_cap == 0 ? INIT_ROOTS : root_cap * 2;
+    uint64_t *v = (uint64_t *)realloc(root_values, cap * sizeof(uint64_t));
+    if (v == NULL) caml_fatal_error("verified gen GC: cannot grow the root buffer");
+    root_values = v;
+    value **l = (value **)realloc(root_locs, cap * sizeof(value *));
+    if (l == NULL) caml_fatal_error("verified gen GC: cannot grow the root buffer");
+    root_locs = l;
+    root_cap = cap;
 }
 
-static inline void push_root(uint64_t v, value *loc) {
-    if (root_count >= root_cap) grow_roots();
-    root_values[root_count] = v;
-    root_locs[root_count] = loc;
-    root_count++;
-}
-
-/* stw: bytes promoted or allocated directly in the major heap
- * (verified_allocate) since the last major collection.  When this approaches
- * half the major heap, a full collection runs, so that promotion never finds
- * the heap full. */
-static uint64_t   bytes_promoted_since_major = 0;
+/* stw: words promoted (the minor collections' exact count) or allocated
+ * directly in the major heap (verified_allocate) since the last major
+ * collection.  When this would exceed half the major heap, a full collection
+ * runs, so that promotion never finds the heap full.  (It used to count each
+ * minor collection's whole nursery, not what it promoted, so that a program
+ * whose young objects all died still ran a full collection every few minor
+ * collections.) */
+static uint64_t   stw_since = 0;
 static int        in_full_gc = 0;  /* re-entrancy guard */
+
+/* The size 4.14's heap would have, in words (see "4.14's heap, modelled"). */
+static uint64_t   model_heap = 0;
 
 /* The mark counter: the words the mark slices blackened since start_cycle
  * (GC.Gen.Impl.gen_heap_t.mark_words; start_cycle zeroes it).  Read when
@@ -197,13 +209,12 @@ static int        major_incremental = 0;    /* VERGC_MAJOR=incremental */
  *   VERGC_SLICE_WORDS      — a fixed budget for every automatic slice, in
  *                            place of the computed one (testing: tiny slices).
  *                            0 (default): computed.
- *   VERGC_SLICE_MIN_WORDS  — the least budget of an automatic slice (default
- *                            4096); VERGC_SWEEP_MIN_WORDS is an alias.
- *   VERGC_TRIGGER_MIN_WORDS — the least allocation between two cycles
- *                            (default: an eighth of the heap). */
+ *   VERGC_SLICE_MIN_WORDS  — the least budget of a slice that has work to do
+ *                            (default 1: 4.14 has no floor; a slice with no
+ *                            work to do is skipped, as 4.14 does none);
+ *                            VERGC_SWEEP_MIN_WORDS is an alias. */
 static uint64_t   slice_words_fixed = 0;
-static uint64_t   slice_min_words = 4096;
-static uint64_t   trigger_min_words = 0;    /* set in ensure_heap */
+static uint64_t   slice_min_words = 1;
 
 /* Statistics, printed at exit with VERGC_MAJOR_STATS=1 (alias
  * VERGC_SWEEP_STATS). */
@@ -224,10 +235,12 @@ static uint64_t   stat_finish_mid_mark = 0; /* of those, finishes that started w
 /* Whole collections (stw: every major collection), by reason. */
 static uint64_t   stat_full_explicit = 0;   /* Gc.full_major, Gc.major, Gc.compact, policy change */
 static uint64_t   stat_full_alloc = 0;      /* a failed major allocation (after finishing) */
-static uint64_t   stat_full_other = 0;      /* the stw trigger, caml_trigger_verified_gc */
-static uint64_t   stat_trigger_overhead = 0;/* cycles started by the space_overhead trigger */
+static uint64_t   stat_full_paced = 0;      /* stw: 4.14's cycle would have ended (the pacing) */
+static uint64_t   stat_full_room = 0;       /* stw: the half-heap safety net */
+static uint64_t   stat_full_other = 0;      /* caml_trigger_verified_gc */
+static uint64_t   stat_trigger_minor = 0;   /* cycles started after a minor collection (back to back) */
+static uint64_t   stat_trigger_alloc = 0;   /* cycles started by direct major allocation at Idle */
 static uint64_t   stat_trigger_heap = 0;    /* cycles started by the heap-fraction safety net */
-static uint64_t   stat_trigger_clock = 0;   /* cycles started by the minor-allocation clock */
 static uint64_t   stat_trigger_explicit = 0;/* cycles started by Gc.major_slice at Idle */
 static uint64_t   stat_minor_mid_mark = 0;  /* minor collections while marking */
 static uint64_t   stat_alloc_mid_mark = 0;  /* major allocations while marking */
@@ -284,10 +297,11 @@ static void print_major_stats(void) {
         "vergc-major: mode=%s cycles=%lu cycles_done=%lu mark_slices=%lu "
         "sweep_slices=%lu marks_spanned=%lu words_marked=%lu words_swept=%lu "
         "finish_full=%lu finish_alloc=%lu finish_promote=%lu finish_mid_mark=%lu "
-        "full_explicit=%lu full_alloc=%lu full_other=%lu trigger_overhead=%lu trigger_heap=%lu "
-        "trigger_clock=%lu trigger_explicit=%lu minor_mid_mark=%lu alloc_mid_mark=%lu "
+        "full_explicit=%lu full_alloc=%lu full_paced=%lu full_room=%lu full_other=%lu "
+        "trigger_minor=%lu trigger_alloc=%lu trigger_heap=%lu "
+        "trigger_explicit=%lu minor_mid_mark=%lu alloc_mid_mark=%lu "
         "alloc_mid_sweep=%lu modify_mid_mark=%lu barrier_darken=%lu "
-        "overflows=%lu rescans=%lu\n",
+        "overflows=%lu rescans=%lu model_heap=%lu\n",
         major_incremental ? "incremental" : "stw",
         (unsigned long)stat_cycles, (unsigned long)stat_cycles_done,
         (unsigned long)stat_mark_slices, (unsigned long)stat_sweep_slices,
@@ -296,13 +310,15 @@ static void print_major_stats(void) {
         (unsigned long)stat_finish_full, (unsigned long)stat_finish_alloc,
         (unsigned long)stat_finish_promote, (unsigned long)stat_finish_mid_mark,
         (unsigned long)stat_full_explicit, (unsigned long)stat_full_alloc,
+        (unsigned long)stat_full_paced, (unsigned long)stat_full_room,
         (unsigned long)stat_full_other,
-        (unsigned long)stat_trigger_overhead, (unsigned long)stat_trigger_heap,
-        (unsigned long)stat_trigger_clock, (unsigned long)stat_trigger_explicit,
+        (unsigned long)stat_trigger_minor, (unsigned long)stat_trigger_alloc,
+        (unsigned long)stat_trigger_heap, (unsigned long)stat_trigger_explicit,
         (unsigned long)stat_minor_mid_mark, (unsigned long)stat_alloc_mid_mark,
         (unsigned long)stat_alloc_mid_sweep, (unsigned long)stat_modify_mid_mark,
         (unsigned long)stat_barrier_darken,
-        (unsigned long)stat_overflows, (unsigned long)stat_rescans);
+        (unsigned long)stat_overflows, (unsigned long)stat_rescans,
+        (unsigned long)model_heap);
     /* Pauses: count/mean/max, in microseconds. */
     fprintf(stderr, "vergc-pauses:");
     print_pause("minor", &pause_minor);
@@ -344,11 +360,26 @@ static void read_major_mode(void) {
     if (stats_enabled) atexit(print_major_stats);
 }
 
+/* VERGC_CHECK_NURSERY (testing): before every verified minor collection,
+ * walk the nursery it is given and abort unless minor_wf holds of it (see
+ * nursery_check_walk).  With VERGC_MAJOR_STATS too, the walks are counted on
+ * stderr at exit (only then, so that the check alone changes no output). */
+static int      nursery_check = 0;
+static uint64_t check_walks, check_nonempty, check_padded;
+
+static void print_nursery_check(void) {
+    fprintf(stderr, "vergc-nursery-check: walks=%lu nonempty=%lu padded=%lu\n",
+            (unsigned long)check_walks, (unsigned long)check_nonempty,
+            (unsigned long)check_padded);
+}
+
 static void ensure_heap(void) {
     if (heap_initialized) return;
     heap_initialized = 1;
     atexit(gc_print_profile);
     read_major_mode();
+    nursery_check = env_flag("VERGC_CHECK_NURSERY");
+    if (nursery_check && stats_enabled) atexit(print_nursery_check);
 
     /* --- Major heap --- */
     size_t major_words = 32 * 1024 * 1024;  /* 256 MB / 8 = 32M words */
@@ -358,7 +389,10 @@ static void ensure_heap(void) {
         if (w > 0) major_words = w;
     }
     size_t major_bytes = major_words * 8;
-    trigger_min_words = env_u64("VERGC_TRIGGER_MIN_WORDS", (uint64_t)major_words / 8, 0);
+    /* 4.14's initial heap (caml_init_major_heap: OCAMLRUNPARAM `h`, at least
+     * Heap_chunk_min), never more than ours. */
+    model_heap = caml_init_heap_wsz < Heap_chunk_min ? Heap_chunk_min : caml_init_heap_wsz;
+    if (model_heap > major_words) model_heap = major_words;
 
     uint8_t *major_base = (uint8_t *)calloc(1, major_bytes);
     if (!major_base)
@@ -443,6 +477,12 @@ static void ensure_heap(void) {
     }
     if (minor_words < (size_t)Max_young_wosize + 1)
         minor_words = (size_t)Max_young_wosize + 1;
+#ifdef NATIVE_CODE
+    /* One word more on native: room for the padding block of
+     * native_window_open below the blocks in every case (see there). */
+    if (minor_words < (size_t)Max_young_wosize + 2)
+        minor_words = (size_t)Max_young_wosize + 2;
+#endif
     size_t minor_sz = minor_words * 8;
     minor_heap_size_u64 = (uint64_t)minor_sz;
 
@@ -452,6 +492,8 @@ static void ensure_heap(void) {
     if (!minor_data)
         caml_fatal_error("verified gen GC: cannot allocate minor heap");
     minor_base = minor_data;
+    nursery_data = minor_data;
+    nursery_bytes = (uint64_t)minor_sz;
 
     gc_gen_heap.minor.data = minor_data;
     gc_gen_heap.minor.size = minor_sz;
@@ -565,7 +607,7 @@ static inline uint64_t mark_stack_len(void) {
     return (uint64_t)(gc_gen_heap.mark_stack.cap - *gc_gen_heap.mark_stack.top);
 }
 
-/* --- Accounting: allocation, occupancy, the trigger (incremental) --- */
+/* --- Accounting: allocation and occupancy (incremental) --- */
 /*
  * All in words (headers included).  `allocated` is what goes into the major
  * heap -- promoted copies and direct major allocations (caml_alloc_shr) --
@@ -587,7 +629,6 @@ static inline uint64_t mark_stack_len(void) {
 static uint64_t   pace_words = 0;
 static uint64_t   since_end = 0;
 static uint64_t   in_cycle = 0;
-static uint64_t   minor_since_end = 0;  /* words allocated in the nursery since the last cycle ended */
 static uint64_t   occ_end = 0;
 static uint64_t   cycle_marked = 0;     /* words marked by this cycle (0 until marking ends) */
 static int        cycle_mark_slices = 0;/* mark slices of this cycle */
@@ -604,28 +645,114 @@ static inline void account_alloc(uint64_t words) {
     in_cycle += words;
 }
 
-/* The trigger, at Idle only (incremental mode never starts a cycle mid-cycle):
- * 4.14's space_overhead -- start a cycle once the words allocated since the
- * last one ended exceed `caml_percent_free` percent of the words in use then
- * (at least VERGC_TRIGGER_MIN_WORDS) -- and, as a safety net for a heap of
- * fixed size, once the words in use (estimated, from above) exceed half the
- * heap: a cycle needs free memory to run in, about 2/3 of what is free when
- * it starts (see the pacing).  `extra` is a direct allocation about to be
- * made.  A third, slow clock stands in for 4.14's back-to-back cycles: a
- * cycle also starts once the nursery has allocated as many words as the
- * major heap has since the last one ended, so that a program whose garbage
- * all dies young still sees major cycles (and Gc.quick_stat's count move),
- * if rarely.  Returns 0 (no), 1 (space_overhead), 2 (safety net) or 3
- * (clock). */
-static int cycle_trigger(uint64_t extra) {
-    uint64_t pf = caml_percent_free == 0 ? 1 : caml_percent_free;
-    uint64_t a = since_end + extra;
-    uint64_t target = occ_end / 100 * pf + (occ_end % 100) * pf / 100;
-    if (target < trigger_min_words) target = trigger_min_words;
-    if (a >= target) return 1;
-    if (occ_end + a >= heap_words() / 2) return 2;
-    if (minor_since_end >= heap_words()) return 3;
-    return 0;
+/* --- 4.14's heap, modelled --- */
+/*
+ * 4.14 has no trigger: a cycle starts at the first slice after the last one
+ * ended, and how much a cycle may allocate (G below) is a fraction of its
+ * heap's size, Caml_state->stat_heap_wsz.  That heap starts small
+ * (caml_init_heap_wsz, OCAMLRUNPARAM `h`: 126,976 words by default) and grows
+ * only when an allocation finds no room, by max(the request plus
+ * space_overhead percent of it, caml_major_heap_increment -- 15% of the heap
+ * by default --, Heap_chunk_min) (memory.c, expand_heap; major_gc.c,
+ * caml_clip_heap_chunk_wsz).  Ours has the fixed size MIN_EXPANSION_WORDSIZE
+ * asks for, often far larger, so 4.14's formulas on our heap's size would
+ * collect far less often than 4.14 does, and the result would depend on the
+ * size given.  So the bridge keeps `model_heap`, the size 4.14's heap would
+ * have: it starts at 4.14's initial size and grows by 4.14's increments
+ * whenever the words in use (as each mode estimates them, from above) exceed
+ * it; it never shrinks (4.14 shrinks only by compaction, which this
+ * collector does not do) and never exceeds our heap.  Both modes pace on it.
+ */
+static inline double model_pf(void) {
+    return caml_percent_free == 0 ? 1.0 : (double)caml_percent_free;
+}
+
+/* 4.14's FM, the free memory a cycle starts with: heap * o / (100 + o). */
+static inline double model_fm(void) {
+    double pf = model_pf();
+    double fm = (double)model_heap * pf / (100.0 + pf);
+    return fm < 1.0 ? 1.0 : fm;
+}
+
+/* 4.14's MW, the marking work of a cycle: heap * 100 / (100 + o). */
+static inline double model_mw(void) {
+    double mw = (double)model_heap * 100.0 / (100.0 + model_pf());
+    return mw < 1.0 ? 1.0 : mw;
+}
+
+/* Grow the model to hold `in_use` words, as 4.14's expand_heap would. */
+static void model_heap_fit(uint64_t in_use) {
+    uint64_t cap = heap_words();
+    while (model_heap < in_use && model_heap < cap) {
+        uint64_t need = in_use - model_heap;
+        uint64_t step = caml_major_heap_increment > 1000
+                        ? (uint64_t)caml_major_heap_increment
+                        : model_heap / 100 * (uint64_t)caml_major_heap_increment;
+        uint64_t over = need + need / 100 * (uint64_t)model_pf();
+        if (step < over) step = over;
+        if (step < (uint64_t)Heap_chunk_min) step = (uint64_t)Heap_chunk_min;
+        model_heap = step > cap - model_heap ? cap : model_heap + step;
+    }
+}
+
+/* 4.14's P for one slice: the share of a cycle's work that `words` words
+ * promoted or allocated directly call for (G = 2 * FM / 3 of them make a
+ * whole cycle), at least the share caml_extra_heap_resources (custom blocks'
+ * out-of-heap resources, caml_adjust_gc_speed) and caml_dependent_allocated
+ * (caml_alloc_dependent_memory) call for.  Consumes those two, as 4.14's
+ * slice does. */
+static double slice_p(double words, double fm) {
+    double pf = model_pf();
+    double p = words * 3.0 / 2.0 / fm;
+    if (caml_dependent_size > 0) {
+        double dp = (double)caml_dependent_allocated * (100.0 + pf)
+                    / (double)caml_dependent_size / pf;
+        if (p < dp) p = dp;
+    }
+    if (p < caml_extra_heap_resources) p = caml_extra_heap_resources;
+    caml_extra_heap_resources = 0.0;
+    caml_dependent_allocated = 0;
+    return p;
+}
+
+/* --- Pacing (stw): where 4.14's cycle would end --- */
+/*
+ * Stop-the-world, a cycle is a single full_gc, so 4.14's slices cannot be
+ * run; the bridge sums their P instead (one slice at each minor collection,
+ * and one for each minor heap's worth of direct major allocation, where 4.14
+ * requests one) and collects when the sum reaches what a 4.14 cycle takes:
+ * 0.4 * L / MW to mark L live words (4.14's slices mark P * MW / 0.4 words),
+ * and 0.6 * U / H to sweep the U words in use of its heap of H words (its
+ * slices sweep P * H / 0.6 words, and a free block costs one step).  L is
+ * the words the last collection marked; U is as below.
+ *
+ * The words in use, for the model's growth, are what 4.14 would hold: the
+ * live words, what was allocated since, and the garbage the last collection
+ * freed at once but 4.14 frees only when its sweep reaches it (none of it
+ * before marking ends, then in proportion to the sweep's progress).
+ */
+static uint64_t   stw_pending = 0;   /* words promoted or allocated directly since the last slice */
+static double     stw_p = 0.0;       /* the sum of P since the last collection */
+static uint64_t   stw_live = 0;      /* words the last collection marked */
+static uint64_t   stw_freed = 0;     /* words the last collection freed */
+static int        stw_due = 0;       /* 4.14's cycle would have ended: collect at the next chance */
+
+/* One 4.14 slice, for the words pending plus `extra` (words promoted or
+ * allocated directly, not yet in stw_since); returns whether 4.14's cycle
+ * would have ended. */
+static int stw_slice(uint64_t extra) {
+    uint64_t words = stw_pending + extra;
+    stw_pending = 0;
+    double swept = (stw_p - 0.4 * (double)stw_live / model_mw()) / 0.6;
+    if (swept < 0.0) swept = 0.0;
+    if (swept > 1.0) swept = 1.0;
+    uint64_t in_use = stw_live + stw_since + extra
+                      + (uint64_t)((double)stw_freed * (1.0 - swept));
+    model_heap_fit(in_use);
+    stw_p += slice_p((double)words, model_fm());
+    double h = (double)model_heap;
+    double used = (double)in_use < h ? (double)in_use : h;
+    return stw_p >= 0.4 * (double)stw_live / model_mw() + 0.6 * used / h;
 }
 
 /* --- Pacing (incremental): 4.14's caml_major_collection_slice --- */
@@ -643,12 +770,18 @@ static int cycle_trigger(uint64_t extra) {
  * smoothed over caml_major_window slices (a ring of buckets advanced by the
  * minor collections' clock), with a work credit for forced slices
  * (Gc.major_slice).  4.14 takes FM = heap * pf / (100 + pf) (pf =
- * caml_percent_free), MW = heap * 100 / (100 + pf) and SW = heap, its heap
- * growing to keep that so.  Ours is a fixed heap, so FM is also bounded by
- * what is free (from above: heap - words in use, estimated from above, at
- * least heap / 64), and MW is the words in use when the cycle started (all
- * marking can scan, in mark-budget words).  The cycle then ends after about
- * G words are allocated, whatever the heap's size.
+ * caml_percent_free), MW = heap * 100 / (100 + pf) and SW = heap, at each
+ * slice, its heap growing as it needs.  Ours takes FM and MW on the model of
+ * 4.14's heap (above), which grows as the words in use (estimated from above)
+ * do; FM is also bounded by what our fixed heap had free when the cycle
+ * started (heap - words in use, estimated from above, at least heap / 64).
+ * SW is the model's size too (4.14's SW is its heap's size).  Both sweeps
+ * count a block's words as work, a free block's included, and go at most one
+ * block over the budget, so a large free block costs one step: on a heap
+ * with much free space the sweep ends before P sums to 0.6, in 4.14 as here.
+ * (With our fixed heap's size as SW, the sweep ended several times sooner
+ * than 4.14's on a large heap, and cycles ran that much more often.)  A
+ * slice whose P is 0 does nothing, as in 4.14.
  */
 #define VERGC_MAX_WINDOW 50
 static double     ring[VERGC_MAX_WINDOW];
@@ -657,8 +790,7 @@ static int        ring_index = 0;
 static double     gc_clock = 0.0;
 static double     work_credit = 0.0;
 static double     p_backlog = 0.0;
-static double     cycle_fm = 1.0;       /* FM, for the current cycle */
-static double     cycle_mw = 1.0;       /* MW, for the current cycle */
+static double     cycle_free = 1.0;     /* our heap's free words when the cycle started (estimated from below) */
 
 /* caml_major_window as Gc.set left it, the ring spread over it when it
  * changed (4.14's caml_set_major_window). */
@@ -674,28 +806,31 @@ static void sync_window(void) {
     ring_index = 0;
 }
 
+/* FM for the current slice: 4.14's, on the model, bounded by what our heap
+ * had free when the cycle started. */
+static inline double cycle_fm(void) {
+    double fm = model_fm();
+    return fm > cycle_free ? cycle_free : fm;
+}
+
 /* The fraction of the cycle's work that `words` allocated words call for. */
 static inline double work_fraction(double words) {
-    return words * 3.0 / 2.0 / cycle_fm;
+    return words * 3.0 / 2.0 / cycle_fm();
 }
 
-/* Fix the cycle's estimates when it starts: FM and MW (above). */
+/* Fix what the cycle may use of our heap when it starts. */
 static void cycle_estimates(void) {
     double h = (double)heap_words();
-    double pf = caml_percent_free == 0 ? 1.0 : (double)caml_percent_free;
-    double in_use = (double)occupancy_now();
-    double fm = h * pf / (100.0 + pf);
-    double free_lb = h - in_use;
+    double free_lb = h - (double)occupancy_now();
     if (free_lb < h / 64.0) free_lb = h / 64.0;
-    if (fm > free_lb) fm = free_lb;
-    cycle_fm = fm < 1.0 ? 1.0 : fm;
-    cycle_mw = in_use < 1.0 ? 1.0 : in_use;
+    cycle_free = free_lb < 1.0 ? 1.0 : free_lb;
 }
 
-/* The words of work for a slice whose share of the cycle is `p`. */
+/* The words of work for a slice whose share of the cycle is `p`; 0: none. */
 static uint64_t slice_budget(double p) {
-    double w = vergc_marking() ? p * cycle_mw / 0.4 : p * (double)heap_words() / 0.6;
     if (slice_words_fixed != 0) return slice_words_fixed;
+    if (!(p > 0.0)) return 0;
+    double w = (vergc_marking() ? model_mw() / 0.4 : (double)model_heap / 0.6) * p;
     if (w < (double)slice_min_words) return slice_min_words;
     if (w >= 1.8e19) return UINT64_MAX - 1;
     return (uint64_t)w;
@@ -727,7 +862,10 @@ static int run_major_slice(uint64_t budget) {
         if (ov0 && !*gc_gen_heap.mark_overflow) stat_rescans++;
         else if (r0 == 0 && *gc_gen_heap.mark_rescan != 0) stat_rescans++;
         if (!vergc_marking()) {
-            /* Marking ended in this slice: the sweep starts at the first block. */
+            /* Marking ended in this slice: the sweep starts at the first block.
+             * The words in use peak here (nothing is freed before the sweep),
+             * so 4.14's heap would have grown to hold them. */
+            model_heap_fit(occupancy_now());
             cycle_marked = *mark_words_ref;
             stat_words_marked += cycle_marked;
             if (cycle_mark_slices > 1) stat_marks_spanned++;
@@ -747,8 +885,7 @@ static int run_major_slice(uint64_t budget) {
  * the work to free about howmuch words), not idle. */
 static void paced_slice(intnat howmuch) {
     sync_window();
-    double p = work_fraction((double)pace_words);
-    if (p < caml_extra_heap_resources) p = caml_extra_heap_resources;
+    double p = slice_p((double)pace_words, cycle_fm());
     p += p_backlog;
     p_backlog = 0.0;
     if (p > 0.3) { p_backlog = p - 0.3; p = 0.3; }
@@ -776,8 +913,8 @@ static void paced_slice(intnat howmuch) {
         if (work_credit > 1.0) work_credit = 1.0;
     }
     pace_words = 0;
-    caml_extra_heap_resources = 0.0;
-    run_major_slice(slice_budget(filt_p));
+    uint64_t budget = slice_budget(filt_p);
+    if (budget != 0) run_major_slice(budget);
 }
 
 /* The end of a cycle (the sweep reached the end of the heap).  Stock counts a
@@ -785,12 +922,13 @@ static void paced_slice(intnat howmuch) {
  * major_collections for a collection to have happened, so the incremental
  * mode counts it here rather than when the cycle starts (stw counts it in
  * do_full_gc, where the cycle also ends). */
+static int count_cycle_end = 1;   /* 0: do_full_gc is finishing a cycle cut short */
+
 static void cycle_ended(void) {
     stat_cycles_done++;
-    Caml_state->_stat_major_collections++;
+    if (count_cycle_end) Caml_state->_stat_major_collections++;
     occ_end = cycle_marked + in_cycle;
     since_end = 0;
-    minor_since_end = 0;
     in_cycle = 0;
     cycle_marked = 0;
 }
@@ -820,8 +958,8 @@ static void finish_cycle_now(uint64_t *counter) {
  * above) leaves room for twice that, go on; otherwise walk the free list
  * (stopping as soon as there is enough) and finish the cycle -- marking and
  * the sweep: finishing only the marking frees nothing -- if it holds less.
- * At Idle the free list is the whole of the free memory, and the trigger has
- * kept the heap at most about half full. */
+ * At Idle the free list is the whole of the free memory (and idle lasts only
+ * until this minor collection, which starts the next cycle). */
 static void ensure_room_for_promotion(uint64_t bytes) {
     if (vergc_idle()) return;
     uint64_t need = 2 * (bytes / 8);
@@ -861,12 +999,56 @@ static void scan_minor_root(value root, value *root_ptr) {
         translated = (uint64_t)(uintptr_t)root;
     }
 
-    push_root(translated, root_ptr);
+    root_reserve();
+    root_values[root_count] = translated;
+    root_locs[root_count] = root_ptr;
+    root_count++;
 }
+
+#ifdef DEBUG
+/* Debug-only audit of what the verified minor_collect asks of a root that is
+ * not a nursery offset (GC.Gen.MinorCollectForwarding.Helpers.
+ * roots_valid_for_minor_collection): it must *name* a live major block --
+ * either the block itself, or an interior pointer into a closure (the entry
+ * point of a non-first function of a promoted `let rec ... and ...`), whose
+ * Infix_tag header encodes the offset back to the enclosing closure
+ * (Infix_offset_hd = Wosize_hd * sizeof(value)) and lies inside it.
+ *
+ * Only roots inside the verified major heap are audited.  A value outside it
+ * (native code's static data, for instance) is passed through by
+ * scan_minor_root untouched; the verified code never dereferences it, but it
+ * is outside what the specification covers.  Compiled out of release
+ * builds. */
+static void debug_check_major_roots(void) {
+    size_t i;
+    for (i = 0; i < root_count; i++) {
+        uint64_t r = root_values[i];
+        header_t hd;
+        if (r < minor_heap_size_u64) continue;              /* nursery offset */
+        if (r < zero_addr + 8 || r >= heap_size_u64) continue; /* not ours */
+        CAMLassert(r % 8 == 0);
+        hd = *(header_t *)(uintptr_t)(r - 8);
+        if (Tag_hd(hd) == Infix_tag) {
+            uint64_t off = (uint64_t)Wosize_hd(hd) * 8;
+            uint64_t p = r - off;
+            header_t phd;
+            CAMLassert(Wosize_hd(hd) >= 2);
+            CAMLassert(p >= zero_addr + 8 && p < r);
+            phd = *(header_t *)(uintptr_t)(p - 8);
+            CAMLassert(Tag_hd(phd) == Closure_tag);
+            CAMLassert(r < p + (uint64_t)Wosize_hd(phd) * 8);
+            hd = phd;
+        }
+        CAMLassert(Tag_hd(hd) != Infix_tag);
+        CAMLassert(Color_hd(hd) != Caml_blue);
+        (void)hd;
+    }
+}
+#endif
 
 static void collect_minor_roots_and_refs(void) {
     root_count = 0;
-    if (root_cap == 0) grow_roots();  /* never hand the collector NULL */
+    root_reserve();   /* allocated even when there are no roots */
     caml_do_roots(scan_minor_root, 1);
 
     /* Inter-generational pointers (ref_table entries) are absolute
@@ -883,10 +1065,17 @@ static void collect_minor_roots_and_refs(void) {
             uint64_t v64 = (uint64_t)(uintptr_t)v;
             if (is_minor_absolute((value)v64)) {
                 uint64_t off = v64 - (uint64_t)(uintptr_t)minor_base;
-                push_root(off, NULL);
+                root_reserve();
+                root_values[root_count] = off;
+                root_locs[root_count] = NULL;
+                root_count++;
             }
         }
     }
+
+#ifdef DEBUG
+    debug_check_major_roots();
+#endif
 }
 
 static void fatal_promotion_failed(void) {
@@ -981,6 +1170,146 @@ static void vergc_native_reset_young_ptr(void);
 #endif
 void verified_do_minor_gc(void);     /* forward decl */
 
+/* --- The nursery the verified minor collection is given --- */
+
+/* The verified minor collection (minor_collect, and full_gc's) requires
+ * minor_wf of the nursery it is given (GC.Gen.MinorHeap): from offset 0, a
+ * chain of headers, none of wosize 0 and none Infix_tag, each block within
+ * bump, landing exactly on bump.  The nursery is gc_gen_heap.minor (data,
+ * size, bump_ref) with minor_base_addr and minor_heap_size_u64, and the
+ * copies krmlinit_globals derives from the size (minor_heap_size_sz,
+ * queue_size_sz); the interface also asks (max_young_wosize + 1) * 8 <=
+ * minor_heap_size (GC.Gen.Base).
+ *
+ * Bytecode allocates bottom-up through bump_ref, so the nursery as
+ * ensure_heap made it is that chain.  Native code allocates top-down: the
+ * blocks run from young_ptr to young_alloc_end (stock's layout; see
+ * docs/gc-interfaces-design.md, 18.9), and offset 0 of the whole nursery is
+ * below them.  So, for the length of each verified minor collection, native
+ * code gives it the window that holds just the blocks (native_window_open),
+ * and restores the whole nursery after (native_window_close).  The window
+ * is closed whenever anything else runs: pacing, the barrier
+ * (modify_field reads minor_base_addr and minor_heap_size_u64) and the
+ * program all see the whole nursery. */
+#define VERGC_WINDOW_MIN ((uint64_t)(Max_young_wosize + 1) * 8)
+
+/* VERGC_CHECK_NURSERY: the walk minor_chain_valid and minor_chain_no_infix
+ * make (wosize = header >> 10, tag = header & 0xFF), and the nursery's
+ * configuration, checked before the verified collection runs. */
+static void nursery_check_walk(void) {
+    const uint8_t *d = gc_gen_heap.minor.data;
+    uint64_t size = minor_heap_size_u64;
+    uint64_t bump = *gc_gen_heap.minor.bump_ref;
+    uint64_t pos = 0;
+    if (d != minor_base || (uint64_t)(uintptr_t)d != minor_base_addr ||
+        (uint64_t)gc_gen_heap.minor.size != size ||
+        (uint64_t)minor_heap_size_sz != size || (uint64_t)queue_size_sz != size / 8 ||
+        size % 8 != 0 || size < 32 || size < VERGC_WINDOW_MIN ||
+        bump % 8 != 0 || bump > size)
+        caml_fatal_error("verified gen GC: nursery check: bad configuration "
+                         "(size %lu, bump %lu)", (unsigned long)size, (unsigned long)bump);
+    while (pos + 8 <= bump) {
+        uint64_t hd = *(const uint64_t *)(d + pos);
+        uint64_t wz = hd >> 10;
+        if (wz == 0)
+            caml_fatal_error("verified gen GC: nursery check: wosize 0 at offset %lu "
+                             "(bump %lu)", (unsigned long)pos, (unsigned long)bump);
+        if ((hd & 0xFF) == Infix_tag)
+            caml_fatal_error("verified gen GC: nursery check: Infix_tag header at "
+                             "offset %lu", (unsigned long)pos);
+        if (wz > (bump - pos) / 8 - 1)
+            caml_fatal_error("verified gen GC: nursery check: block at offset %lu "
+                             "(wosize %lu) passes bump %lu", (unsigned long)pos,
+                             (unsigned long)wz, (unsigned long)bump);
+        pos += (wz + 1) * 8;
+    }
+    if (pos != bump)
+        caml_fatal_error("verified gen GC: nursery check: walk ends at %lu, not bump %lu",
+                         (unsigned long)pos, (unsigned long)bump);
+    check_walks++;
+    if (bump != 0) check_nonempty++;
+}
+
+#ifdef NATIVE_CODE
+/* The window: base young_ptr, size and bump the bytes used.  When those are
+ * fewer than VERGC_WINDOW_MIN, a padding block goes just below young_ptr:
+ * one dead Abstract_tag (no-scan) block, nothing points to it, bringing the
+ * size to VERGC_WINDOW_MIN, or to 16 bytes of padding when only 8 would be
+ * needed (the chain allows no wosize 0).  That fits: the nursery has at
+ * least VERGC_WINDOW_MIN + 8 bytes (ensure_heap), so below young_ptr there
+ * are nursery - used >= pad bytes.  An empty nursery: the top
+ * VERGC_WINDOW_MIN bytes, bump 0, no block written.  A full one needs no
+ * padding (used = the nursery >= VERGC_WINDOW_MIN). */
+static void native_window_open(void) {
+    uint8_t *ptr = (uint8_t *)Caml_state->_young_ptr;
+    uint8_t *lo  = (uint8_t *)Caml_state->_young_alloc_start;
+    uint8_t *hi  = (uint8_t *)Caml_state->_young_alloc_end;
+    uint8_t *base;
+    uint64_t size, bump;
+    if (ptr < lo || ptr > hi || ((uintptr_t)ptr & 7) != 0)
+        caml_fatal_error("verified gen GC: young_ptr outside the nursery at a minor collection");
+    uint64_t used = (uint64_t)(hi - ptr);
+    if (used == 0) {
+        base = hi - VERGC_WINDOW_MIN;
+        size = VERGC_WINDOW_MIN;
+        bump = 0;
+    } else {
+        uint64_t pad = 0;
+        if (used < VERGC_WINDOW_MIN) {
+            pad = VERGC_WINDOW_MIN - used;
+            if (pad < 16) pad = 16;
+        }
+        if (pad > (uint64_t)(ptr - lo))
+            caml_fatal_error("verified gen GC: no room below the nursery's blocks "
+                             "for the padding block");
+        base = ptr - pad;
+        if (pad != 0) {
+            *(header_t *)base = Make_header(Wsize_bsize(pad) - 1, Abstract_tag, 0);
+            if (nursery_check) check_padded++;
+        }
+        size = used + pad;
+        bump = size;
+    }
+    gc_gen_heap.minor.data = base;
+    gc_gen_heap.minor.size = (size_t)size;
+    minor_base = base;
+    minor_base_addr = (uint64_t)(uintptr_t)base;
+    minor_heap_size_u64 = size;
+    *gc_gen_heap.minor.bump_ref = bump;
+    krmlinit_globals();
+}
+
+/* The whole nursery again.  The collection emptied it (bump 0); young_ptr
+ * is reset by the caller (vergc_native_reset_young_ptr). */
+static void native_window_close(void) {
+    if (nursery_check && *gc_gen_heap.minor.bump_ref != 0)
+        caml_fatal_error("verified gen GC: nursery check: bump %lu after a collection",
+                         (unsigned long)*gc_gen_heap.minor.bump_ref);
+    gc_gen_heap.minor.data = nursery_data;
+    gc_gen_heap.minor.size = (size_t)nursery_bytes;
+    minor_base = nursery_data;
+    minor_base_addr = (uint64_t)(uintptr_t)nursery_data;
+    minor_heap_size_u64 = nursery_bytes;
+    *gc_gen_heap.minor.bump_ref = 0;
+    krmlinit_globals();
+}
+#endif
+
+/* Around every verified minor collection: the root gathering (which turns
+ * nursery addresses into offsets) to the roots' write-back. */
+static inline void nursery_begin(void) {
+#ifdef NATIVE_CODE
+    native_window_open();
+#endif
+    if (nursery_check) nursery_check_walk();
+}
+
+static inline void nursery_end(void) {
+#ifdef NATIVE_CODE
+    native_window_close();
+#endif
+}
+
 /* Core minor GC implementation, at the collector's phase.  Leaves the
  * rewritten roots in root_values (so start_cycle can darken them right
  * after) and returns the words promoted.  A promotion failure is fatal. */
@@ -988,6 +1317,8 @@ static uint64_t do_minor_gc_core(void) {
 
     PROF_INC(minor_gc_count);
     PROF_START(minor_gc_total);
+
+    nursery_begin();
 
     /* 1. Collect roots */
     PROF_START(root_scan);
@@ -1054,6 +1385,8 @@ static uint64_t do_minor_gc_core(void) {
     /* 7. Clear ref_table */
     Caml_state->_ref_table->ptr = Caml_state->_ref_table->base;
 
+    nursery_end();
+
     PROF_END(minor_gc_total);
     return promoted;
 }
@@ -1083,9 +1416,9 @@ static void start_major_cycle(void) {
     if (*gc_gen_heap.mark_overflow && !ov_seen) { stat_overflows++; ov_seen = 1; }
 }
 
-/* A minor collection, then the start of a cycle (incremental, Idle): what a
- * trigger outside a minor collection does (a direct major allocation,
- * Gc.major_slice at Idle, a full collection).  The minor collection runs even
+/* A minor collection, then the start of a cycle (incremental, Idle): how a
+ * cycle starts outside a minor collection (a direct major allocation's
+ * slice or the safety net, Gc.major_slice at Idle, a full collection).  The minor collection runs even
  * when the nursery is empty: it gathers the roots start_cycle darkens. */
 static void begin_cycle_now(void) {
     ensure_heap();
@@ -1102,7 +1435,6 @@ static void begin_cycle_now(void) {
     uint64_t promoted = do_minor_gc_core();
     if (stats_enabled) pause_add(&pause_minor, now_ns() - t0);
     account_alloc(promoted);
-    minor_since_end += bump / 8;
     gc_clock += (double)bump / (double)minor_heap_size_u64;
     start_major_cycle();
 #ifdef NATIVE_CODE
@@ -1116,15 +1448,13 @@ static void do_minor_gc(void) {
     if (*gc_gen_heap.minor.bump_ref == 0) return;  /* nothing to collect */
 
     /* stw: a full GC before the minor collection when the words promoted or
-     * allocated directly since the last one exceed half the heap (bump_before
-     * a conservative upper bound on what this one promotes), so that the
-     * heap never fills with garbage a promotion then fails on. */
+     * allocated directly since the last one, plus the nursery (an upper
+     * bound on what this one promotes), would exceed half the heap, so that
+     * the heap never fills with garbage a promotion then fails on. */
     if (!major_incremental && !in_full_gc) {
         uint64_t bump = *gc_gen_heap.minor.bump_ref;
-        uint64_t major_size = heap_size_u64 - zero_addr;
-        uint64_t threshold = major_size / 2;
-        if (bytes_promoted_since_major + bump > threshold) {
-            do_full_gc(&stat_full_other);
+        if (stw_due || stw_since * 8 + bump > (heap_size_u64 - zero_addr) / 2) {
+            do_full_gc(stw_due ? &stat_full_paced : &stat_full_room);
             if (*gc_gen_heap.minor.bump_ref == 0) return;
         }
     }
@@ -1135,34 +1465,34 @@ static void do_minor_gc(void) {
 
     if (!major_incremental) {
         uint64_t t0 = stats_enabled ? now_ns() : 0;
-        do_minor_gc_core();
+        uint64_t promoted = do_minor_gc_core();
         if (stats_enabled) pause_add(&pause_minor, now_ns() - t0);
-        /* Track promoted bytes (approximate by the minor bump value) */
-        bytes_promoted_since_major += bump_before;
+        /* 4.14's slice after the minor collection, summed (stw_slice).  If
+         * its cycle would have ended, the collection runs at the start of
+         * the next minor collection or direct major allocation, not here:
+         * native code is still inside vergc_native_run_minor_collection,
+         * whose young_ptr is reset only after this returns. */
+        if (!in_full_gc && stw_slice(promoted)) stw_due = 1;
+        stw_since += promoted;
         return;
     }
 
     /* Incremental: 4.14's rhythm.  The minor collection runs at the phase
      * (mid-cycle, possibly after finishing the cycle for room); then, at
-     * Idle, the trigger may start a cycle -- the nursery is empty now, as
-     * start_cycle needs -- and otherwise a slice runs, marking or sweeping. */
+     * Idle, a cycle starts -- the nursery is empty now, as start_cycle needs;
+     * 4.14's slice after a minor collection starts one whenever it finds the
+     * collector idle -- and otherwise a slice runs, marking or sweeping. */
     if (vergc_marking()) stat_minor_mid_mark++;
     ensure_room_for_promotion(bump_before);
     uint64_t t0 = stats_enabled ? now_ns() : 0;
     uint64_t promoted = do_minor_gc_core();
     if (stats_enabled) pause_add(&pause_minor, now_ns() - t0);
     account_alloc(promoted);
-    minor_since_end += bump_before / 8;
     gc_clock += (double)bump_before / (double)minor_heap_size_u64;
     if (in_full_gc) return;
     if (vergc_idle()) {
-        int why = cycle_trigger(0);
-        if (why != 0) {
-            if (why == 1) stat_trigger_overhead++;
-            else if (why == 2) stat_trigger_heap++;
-            else stat_trigger_clock++;
-            start_major_cycle();
-        }
+        stat_trigger_minor++;
+        start_major_cycle();
     } else {
         paced_slice(-1);
     }
@@ -1201,12 +1531,11 @@ void vergc_native_minor_startup_init(void) {
  * young_alloc_end); bump_ref counts bytes used, bottom-up.  The two
  * conventions differ in DIRECTION, but "how many bytes are in use" is the
  * same number in both.
-
- * Setting bump_ref to number of bytes used would mean that minor heap is occupied
- * from [0, bump_ref) - but that is not the case as native code fills the minor heap 
- * from high end. But, our verified gc only uses bump_ref to know how many bytes are used
- * and never walks from [0, bump_ref] - so this is safe to do until we make our verified gc
- * match the native code's allocation direction.
+ *
+ * Outside a collection bump_ref is only that count (the pacing and the
+ * statistics read it).  The verified collection itself walks [0, bump) of
+ * the nursery it is given, so it is given the window native_window_open
+ * makes, whose offset 0 is the first block (or the padding block).
  */
 static void vergc_sync_bump_ref_from_young_ptr(void) {
      uint64_t used_bytes = (uint64_t)((uint8_t *)Caml_state->_young_alloc_end
@@ -1323,6 +1652,8 @@ static void do_full_gc_stw(void) {
             (double)(*gc_gen_heap.minor.bump_ref / sizeof(value));
     }
 
+    nursery_begin();
+
     /* Build the minor-collection root set: OCaml roots plus remembered slots. */
     PROF_START(root_scan);
     collect_minor_roots_and_refs();
@@ -1348,12 +1679,14 @@ static void do_full_gc_stw(void) {
      * header cannot be read afterwards.  It also zeroizes the minor heap, so
      * keep a copy of the minor headers for promoted_words. */
     if (minor_snapshot == NULL) {
-        minor_snapshot = (uint64_t *)malloc((size_t)minor_heap_size_u64);
+        /* The whole nursery: a native window is at most that. */
+        minor_snapshot = (uint64_t *)malloc((size_t)nursery_bytes);
         if (!minor_snapshot)
             caml_fatal_error("verified gen GC: cannot allocate minor snapshot");
     }
     memcpy(minor_snapshot, minor_base, (size_t)minor_heap_size_u64);
 
+    uint64_t promoted_full;
     {
         struct caml_ref_table *tbl = Caml_state->_ref_table;
         size_t n_slots = (size_t)(tbl->ptr - tbl->base);
@@ -1366,16 +1699,34 @@ static void do_full_gc_stw(void) {
             in_full_gc = 0;
             fatal_promotion_failed();
         }
-        count_promoted_words(promoted_words(minor_snapshot));
+        promoted_full = promoted_words(minor_snapshot);
+        count_promoted_words(promoted_full);
     }
 
     PROF_START(writeback);
     write_back_forwarded_roots();
     PROF_END(writeback);
 
+    nursery_end();
+
     Caml_state->_ref_table->ptr = Caml_state->_ref_table->base;
-    /* The cycle has ended: the heap is the live data. */
-    bytes_promoted_since_major = 0;
+    /* The cycle has ended: the heap is the live data, the words the mark
+     * counted (start_cycle zeroed it).  4.14's pacing starts a new cycle
+     * (stw_slice): what it would still hold of the garbage freed now is the
+     * words in use before, estimated, less the live words. */
+    {
+        uint64_t marked = *mark_words_ref;
+        uint64_t before = stw_live + stw_since + promoted_full;
+        stat_words_marked += marked;
+        stw_freed = before > marked ? before - marked : 0;
+        stw_live = marked;
+        stw_since = 0;
+        stw_pending = 0;
+        stw_p = 0.0;
+        stw_due = 0;
+        caml_extra_heap_resources = 0.0;
+        caml_dependent_allocated = 0;
+    }
 
     free(roots_for_gc);
     PROF_END(major_gc);
@@ -1401,7 +1752,13 @@ static void do_full_gc(uint64_t *reason) {
     (*reason)++;
     if (!major_incremental) { do_full_gc_stw(); return; }
     uint64_t t0 = stats_enabled ? now_ns() : 0;
+    /* Cycles run back to back, so one is nearly always in progress here.  It
+     * is finished, but the program is shown one major collection, the whole
+     * one below, as stock's Gc.major / Gc.full_major / Gc.compact show one
+     * (tests/gc_explicit.ml). */
+    count_cycle_end = 0;
     finish_cycle_now(&stat_finish_full);
+    count_cycle_end = 1;
     begin_cycle_now();
     finish_cycle_now(NULL);
     if (stats_enabled) pause_add(&pause_full, now_ns() - t0);
@@ -1476,12 +1833,13 @@ static uint64_t allocate_timed(mlsize_t wosize, uint8_t tag) {
 /* verified_allocate, VERGC_MAJOR=incremental.  allocate allocates at the
  * collector's phase: black while marking; mid-sweep black in front of the
  * cursor (the sweep keeps it), white behind it.  Before it:
- *   - at Idle, the trigger (phase-aware: never mid-cycle) may start a cycle
- *     (a minor collection and start_cycle);
- *   - mid-cycle, once a minor heap's worth of words has been allocated since
- *     the last slice, a paced slice (4.14 requests one there, from
- *     caml_alloc_shr: a program allocating only major blocks still drives
- *     the cycle).
+ *   - once a minor heap's worth of words has been allocated since the last
+ *     slice, 4.14 requests a slice (caml_alloc_shr), so that a program
+ *     allocating only major blocks still drives the cycle: at Idle that slice
+ *     starts a cycle (a minor collection and start_cycle), mid-cycle it is a
+ *     paced slice;
+ *   - at Idle, a cycle also starts if the words in use (estimated from above)
+ *     would reach half our heap: a safety net for its fixed size.
  * On failure:
  *   1. mid-cycle, finish the cycle (garbage is not on the free list until
  *      the sweep reaches it) and retry;
@@ -1492,11 +1850,11 @@ static void *verified_allocate_incremental(mlsize_t wosize, uint8_t tag) {
     uint64_t words = (uint64_t)wosize + 1;
     if (!in_full_gc) {
         if (vergc_idle()) {
-            int why = cycle_trigger(words);
+            int why = pace_words >= minor_heap_size_u64 / 8 ? 1
+                    : occupancy_now() + words >= heap_words() / 2 ? 2 : 0;
             if (why != 0) {
-                if (why == 1) stat_trigger_overhead++;
-            else if (why == 2) stat_trigger_heap++;
-            else stat_trigger_clock++;
+                if (why == 1) stat_trigger_alloc++;
+                else stat_trigger_heap++;
                 begin_cycle_now();
             }
         } else if (pace_words >= minor_heap_size_u64 / 8) {
@@ -1557,15 +1915,25 @@ void *verified_allocate(mlsize_t wosize, uint8_t tag) {
     if (major_incremental) return verified_allocate_incremental(wosize, tag);
 
     /* stw: a proactive full GC on the same 50% threshold as do_minor_gc().
-     * Direct major allocations count toward bytes_promoted_since_major
-     * (below), so a heap filled by large blocks that are then dropped still
-     * triggers a full collection before the next minor collection has to
-     * promote into it (issue #34). */
-    uint64_t alloc_bytes = ((uint64_t)wosize + 1) * 8;
+     * Direct major allocations count toward stw_since (below), so a heap
+     * filled by large blocks that are then dropped still triggers a full
+     * collection before the next minor collection has to promote into it
+     * (issue #34).  Otherwise, once a minor heap's worth of words has been
+     * allocated directly since the last slice, 4.14 requests a slice
+     * (caml_alloc_shr): its P is summed (stw_slice), and the collection runs
+     * if 4.14's cycle would have ended -- before allocating, since the new
+     * block is not initialised until this returns. */
+    uint64_t words = (uint64_t)wosize + 1;
+    int sliced = 0;
     if (!in_full_gc) {
-        uint64_t major_size = heap_size_u64 - zero_addr;
-        if (bytes_promoted_since_major + alloc_bytes > major_size / 2)
-            do_full_gc(&stat_full_other);
+        if (stw_due) {
+            do_full_gc(&stat_full_paced);
+        } else if ((stw_since + words) * 8 > (heap_size_u64 - zero_addr) / 2) {
+            do_full_gc(&stat_full_room);
+        } else if (stw_pending + words >= minor_heap_size_u64 / 8) {
+            sliced = 1;
+            if (stw_slice(words)) do_full_gc(&stat_full_paced);
+        }
     }
 
     uint64_t result = allocate_timed(wosize, tag);
@@ -1593,7 +1961,8 @@ void *verified_allocate(mlsize_t wosize, uint8_t tag) {
     }
 
     PROF_INC(major_alloc_count);
-    bytes_promoted_since_major += alloc_bytes;
+    stw_since += words;
+    if (!sliced) stw_pending += words;
 
     /* allocate returns an absolute object address (first field = header + 8)
      * via the major heap's NULL-base trick.  The OCaml runtime finalizes the
@@ -1635,7 +2004,10 @@ void verified_major_collection_slice(intnat howmuch) {
  * finished cycle as it does on stock -- one major collection counted. */
 void verified_do_full_gc(void) {
     ensure_heap();
+    /* One collection, the whole one below: not also a paced one first. */
+    stw_due = 0;
     verified_do_minor_gc();
+    stw_due = 0;
     do_full_gc(&stat_full_explicit);
 }
 
