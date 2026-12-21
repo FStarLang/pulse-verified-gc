@@ -1211,6 +1211,72 @@ makes on live blocks (`Obj.set_tag`, `Lazy`'s forwarding,
 `caml_update_dummy`) are outside the model of program events (they keep the
 colour bits; `tests/incremental_mark.ml` forces lazy values mid-mark).
 
+### Trusted C edge: what the bridge must supply
+
+This covers `VERGC_FF=1` (`ff_bridge.c`) and `VERGC_ALLOC=pages` (the "Pages
+mode" section of `alloc_gen.c`).  The end theorems (`ff_gen_end`,
+`pages_mark_end` in `mark-and-sweep/impl/GC.Impl.CodeEnd.fst`) hold of the
+run the code's state represents.  They rest on the wrappers' preconditions
+that the representation does not give (`GC.Impl.CodeEnd.fst:15-19`).
+
+**Which wrappers C calls.**  First-fit calls `GC.Impl.FFGen` directly only
+for `yallocg` (`ff_bridge.c:383`), `writegr` (`ff_bridge.c:436`) and
+`sliceg` (`ff_bridge.c:552`).  The rest go through the `GC.Impl.FFRt`
+adapters, which keep the FFGen preconditions or add to them: `init_rt`,
+`alloc_rt`, `grow_rt`, `minor_rt`, `start_rt`, `full_rt`, `sweep_rt`,
+`phase_rt`.  `ywriteg`/`ywritegr` have no C caller.  `rootsg` and `readg`
+are ghost.  Pages mode calls `TopRt.alloc_rt`, `grow_rt`, `minor_rt`,
+`sweep_rt` and `full_rt`, and `TopMark.write3r`, `start3` and `slice3`.  At
+start-up it calls `vergc_pages_init3_nozero`, not `TopMark.init3`.
+
+Paths below: `.c` files are in this directory; `.fst`/`.fsti` files are in
+`mark-and-sweep/` or `generational/`.
+
+#### 1. Met
+
+| item | wrappers | why it holds (file:line) |
+|---|---|---|
+| The run has not stopped (`enabled`, `GC.Spec.Top.Run.fst:158-159`). | every `CodeRun.allowed` | A failed minor collection, start or full collection is fatal: `alloc_gen.c:2573-2574`, `2625`, `2930`, `2942`, `2459`. |
+| The phase is Marking. | `FFGen.sliceg` | `ff_bridge.c:550-552` calls it only when `phase_rt` returns `k >= 2`, which `GC.Impl.FFRt.fst:142-146` proves means Marking. |
+| The phase is Sweeping. | `FFRt.sweep_rt` (`FFGen.sweepg`) | `ff_bridge.c:553` is reached only when `k` is neither 0 nor `>= 2`, so `k == 1`, which means Sweeping (`FFRt.fst:146`). |
+| The phase is Marking. | `TopMark.slice3` | `alloc_gen.c:2481` runs only when `vergc_marking()` (`*pr == 1`, `alloc_gen.c:957-958`).  That is the cell `TopRt.phase_rt` reads, and 1 means Marking (`GC.Impl.Pages.TopRt.fst:98-100`, `106`). |
+| The phase is Sweeping. | pages `TopRt.sweep_rt` | `alloc_gen.c:2485` runs only when the collector is neither Idle (`alloc_gen.c:1218`) nor Marking, so `*pr == 2`. |
+| The phase is Idle. | `start_rt`/`full_rt` (`startg`), `start3`, pages `full_rt` | Full collections go through `do_full_gc_stw`, which is stw only (`alloc_gen.c:3063`).  `start_major_cycle` is guarded by `vergc_idle()` (`alloc_gen.c:2732`), or reached through `begin_cycle_now`, whose callers check Idle (`3167`, `3307`) or finish the cycle first (`3070-3073`). |
+| The young roots are empty (`k0 = 0`). | `start_rt`/`full_rt`, `start3`, pages `full_rt` | These are always called right after a successful minor collection, which empties the nursery: `ff_bridge.c:558`, `alloc_gen.c:2659-2663`, `2927-2938`. |
+| `Seq.length yv == k0`. | `minor_rt` (FF, pages) | `k0` counts the entries copied into `py_vals`: `ff_bridge.c:470-481`, `alloc_gen.c:2392-2400`. |
+| The forwarding array has length `fwd_array_size` and the queue `queue_size`.  Both are `minor_heap_size / 8` (`generational/spec/GC.Gen.ForwardingArray.fsti:34`, `44`). | `minor_rt`, `start_rt`, `full_rt`, `start3` (FF and pages) | Both arrays are allocated once, at the full nursery size: `calloc(queue_size_sz)` at `alloc_gen.c:872`, `877`, after `minor_heap_size_u64` is set at `844`.  The extracted code reads them only below `queue_size_sz` / `GC_Impl_Pages_TopMinor_fsz`, which `krmlinit_globals` recomputes as `minor_heap_size_u64 / 8` (`generational/snapshot/krmlinit.c:25`, `32`).  `minor_heap_size_u64` changes only at `alloc_gen.c:1687` (native window open) and `1703` (close, back to the full nursery).  The window is never larger than the nursery (`alloc_gen.c:1662-1683`).  Resizing the nursery after start-up is fatal (`ocaml-4.14-verified-gen/runtime/minor_gc.c:147`).  So the arrays are never shorter than required.  With the default 262144-word nursery, 262144 entries are allocated; the window requires between 257 (`VERGC_WINDOW_MIN`, `alloc_gen.c:1605`) and 262144. |
+| The table's array has length `tcap`. | `init_rt` (`initg`), `init3` | `ff_bridge.c:337-338`; `alloc_gen.c:1990-1991`. |
+| The new table has length `ncap`, and `tcap <= ncap`. | `grow_rt` (FF, pages) | `ncap = 2 * tcap`, and C allocates `ncap` words: `ff_bridge.c:391-395`, `alloc_gen.c:2090-2094`. |
+| The mark state is Idle at `scan_none`: an empty stack, the overflow flag down, `cur == 0`, `rc == 0`.  `fld` is not constrained (`generational/spec/GC.Gen.MarkState.fsti:77-78`, `120-121`, `126-127`; `GC.Spec.MarkPhase.fsti:132`; the stack is empty when `top == cap`, `common/impl/GC.Impl.Stack.fst:48-60`). | `init_rt` (`initg`), `init3` | `*mark_top = mark_cap` with `mark_cap > 0`, the storage, flag and positions are `calloc`'d, and `mark_field = 1`: `alloc_gen.c:801-823`.  Nothing writes these cells before the init calls (`alloc_gen.c:824-921`).  Pages mode uses the same cells (`alloc_gen.c:1995-2000`).  The phase cell may hold any value (`FFRt.fst:198`, `TopMark.fst:241`). |
+| The Fill word is `concv v` and is not a young pointer. | `alloc_rt` (FF, pages) | C passes `Val_unit` (1), which is odd, so not young (`GC.Spec.Top.Word.fst:48-49`): `ff_bridge.c:368`, `alloc_gen.c:2217-2218`. |
+| Size `>= 1` and tag `< 256`. | `alloc_rt` (FF, pages) | A size of 0 becomes 1 (`alloc_gen.c:3215`); the tag is a `uint8_t`. |
+| Size between 1 and `Max_young_wosize`; the fill array `ws` has length `wz`, all `Val_unit`. | `yallocg` | Bad sizes are fatal (`alloc_gen.c:3084`).  `ws` is ghost (`GC.Impl.FFGen.fst:613`); the C argument is a bare pointer.  The first `wz` words of `ff_unit_fill` (`ff_bridge.c:375-382`, all `Val_unit`) are that array.  The extracted code reads only `fs[0..wz-1]` (`GC_Impl_Pages_TopMinor_yfill`), and `wz <= max_young_wosize_u64 = Max_young_wosize` (`ff_bridge.c:358`). |
+| The page records have length `n_pages`. | `init3` (its copy) | `pages_np` uses the same formula as `n_pages`: `alloc_gen.c:1983` vs `GC.Spec.Pages.Layout.fst:99`. |
+
+#### 2. Trusted by design (`GC.Impl.CodeEnd.fst:15-19`)
+
+| item | wrappers | what C does today |
+|---|---|---|
+| **The program's obligations at each major write** (`CodeRun.allowed` for `EWrite (Major o) i v`, `GC.Spec.Top.Run.fst:200-202`): `obj` is the block holding the field, `i < wz`, the block is reachable, not a closure, and `value_ok v` when it is scannable. | `FFGen.writegr`, `TopMark.write3r` | C finds the block from the field's address with trusted glue: `ff_block_of` (`ff_bridge.c:234-252`) or `pages_block_of` (`alloc_gen.c:2041-2070`).  Only with `VERGC_CHECK_HEAP=1` does it check the block: first-fit checks recorded, not no-scan, not free, not infix, field in range (`ff_bridge.c:260-277`); pages checks page code, not free, field in range (`alloc_gen.c:2074-2087`).  Reachability, the closure tag and `value_ok v` are never checked. |
+| **Program obligations at allocation**: `tag <> infix_tag` (`Run.fst:195-198`). | `alloc_rt` (FF, pages), `yallocg` | Major allocations: only `CAMLassert(tag != Infix_tag)` (`alloc_gen.c:3228`), so checked in debug builds only.  Young allocations through `yallocg`: not checked. |
+| **The program's root and read events** (`ERoots`, `ERead`: every root `value_ok`; a read from a reachable block, `Run.fst:205-207`). | `FFGen.rootsg`, `readg`; `TopMark.roots3`, `read3` | Ghost.  C makes no call, and nothing checks these. |
+| **Young roots in the model's order** (`yv == LV.yroots (ycabs cyng) croots`). | `minor_rt` (FF, pages) | C keeps the roots below `minor_heap_size_u64`, in `caml_do_roots` order (`scan_minor_root`, `alloc_gen.c:1373-1398`), plus the young targets of `caml_ref_table` slots outside both heaps (`alloc_gen.c:1441-1467`).  The selection is at `ff_bridge.c:473-481` and `alloc_gen.c:2396`.  Not checked. |
+| **Major roots** (`mr_ok`, `GC.Spec.Top.CodeFFGlue.fst:652`, `GC.Spec.Top.CodePagesOwn.fst:233`): exactly the major words of the model's roots. | `start_rt`/`full_rt`, `start3`, pages `full_rt` | `ff_major_roots` (`ff_bridge.c:508-521`) and `pages_major_roots` (`alloc_gen.c:2425-2437`) keep the aligned root values in `[zero_addr + 8, heap_size)`.  Not checked against the model's roots. |
+| **The Fill's words**: the model's Fill is `Val_unit`; the program then initialises the fields with raw stores of values that are not young. | `alloc_rt` (FF, pages) | Stated as trusted at `ff_bridge.c:47-49` and `alloc_gen.c:1946-1949`.  The raw stores go through no wrapper.  Not checked. |
+| **Memory changes with no matching event: native young allocation.** | every wrapper (`crepg` / `crep3`) | Native code's inline fast paths bump `young_ptr` without calling `yallocg` (`ff_bridge.c:16-17`).  Not checked. |
+| **Memory changes with no matching event: raw young stores.** | every wrapper | `vergc_modify` / `vergc_initialize` store directly into any field outside the major heap (`alloc_gen.c:2850-2851`, `2866`).  `ywriteg` is never called.  Not checked. |
+| **Memory changes with no matching event: the runtime's header writes** (intern.c re-tiling a block it allocated, `Obj.set_tag`). | every wrapper | Stated as trusted at `ff_bridge.c:50-51`.  For first-fit's block map, `ff_block_of` records the values intern.c lays out inside one block as it finds them (`ff_bridge.c:241-250`).  Not checked otherwise. |
+| **The state passed is the one the last postcondition named** (`crepg c`, `crep3 c`). | every wrapper | The state is kept whole (`ff_bridge.c:152`, `alloc_gen.c:188`).  But its nursery record is refreshed from `gc_gen_heap`: `vergc_ff_sync_heap` (`ff_bridge.c:158`) runs when the native window opens and closes (`alloc_gen.c:1690`, `1706`), and pages mode resets `vergc_pc.mh` before every call (`alloc_gen.c:2019`, `2026`).  With `VERGC_CHECK_HEAP=1`, first-fit compares `ff_c.gh` with `gc_gen_heap` at every write (`ff_bridge.c:160-164`, `435`).  Nothing checks it against the previous postcondition. |
+| **The heap is zero at start-up.** | `init_rt` (`initg`) | The major heap is `calloc`'d in `ensure_heap` and not written before `init_rt` (`ff_bridge.c:34-35`).  Not checked. |
+| **`SZ.fits(k0 + tcap)`, `SZ.fits(k0 + km)`.** | `minor_rt`, `start_rt`/`full_rt`, `start3`, pages `full_rt` | Not checked: `ff_bridge.c:483`, `535-536`; `alloc_gen.c:2414`, `2456`, `2938`. |
+
+#### 3. Open
+
+| item | where |
+|---|---|
+| Pages start-up does not run the proved `TopMark.init3` (`GC.Impl.Pages.TopMark.fst:240-248`).  It runs `vergc_pages_init3_nozero` (`GC_Gen_Impl_hooked.c:6042-6053`, called at `alloc_gen.c:2012`), a copy of `init3` without the heap zeroing, marked trusted at `alloc_gen.c:2005-2011`.  As a result, the length of `pages_raw`'s word array (`w_len`, `GC.Impl.Pages.State.fst:212`, `343-346`) is also unchecked.  C hard-codes it as 272 (`alloc_gen.c:1968`, `1986`), derived by hand in the comment at `alloc_gen.c:1965-1967`. | `alloc_gen.c:2005-2013` |
+| `style_ok` (`GC.Spec.Top.Run.fst:170-171`: in a `Sequential` run, mutator events only at Idle) cannot be judged.  `sty` is erased, and C does not say which style a run is.  In stw mode, cycles only ever run whole (`full_rt`); in incremental mode the answer depends on `sty`. | all `CodeRun.allowed` preconditions |
+
 ### The runtime patch and stock's major collector
 
 The patched runtime never runs stock's mark or sweep: `Gc.major`,
