@@ -210,7 +210,7 @@ let slot_at (o: U64.t) (m k wz: nat)
   = CM.slot_word_hp m k
 
 /// The address of field `vk` of the block whose first field is at `o`: its
-/// overflow checks proved here, in a small context (design doc §18.20).
+/// overflow checks proved here, in a small context (design doc §18.30).
 inline_for_extraction
 let field_addr (o vk wz: U64.t)
   : Pure U64.t (requires U64.v vk < U64.v wz /\ U64.v o + 8 * U64.v wz <= SB.heap_size)
@@ -722,7 +722,7 @@ fn fill_roots (heap: heap_t) (tb: A.array U64.t) (n: SZ.t) (yr: A.array U64.t) (
 #pop-options
 
 /// **The roots of the promotion, in one pass** (pgc-pinc's design doc
-/// §18.28; here for FFGen, §18.21): the program's young roots `yv`, then
+/// §18.28; here for FFGen, §18.31): the program's young roots `yv`, then
 /// the table's young words, written into `ra`, which has room for the whole
 /// table; returns how many.  This is `count_young` and `fill_roots` in one
 /// pass over the table.

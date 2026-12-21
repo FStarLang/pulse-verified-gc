@@ -3,7 +3,7 @@
 /// contracts are not vacuous
 /// ---------------------------------------------------------------------------
 ///
-/// Design doc §18.21 (route D, checkpoint D2; vacuity rule).  `ffrt_example`
+/// Design doc §18.31 (route D, checkpoint D2; vacuity rule).  `ffrt_example`
 /// starts a fresh first-fit state from a zero heap (`FFRt.init_rt`) and
 /// performs, through the runtime's wrappers, the first seven events of the
 /// first-fit incremental witness run (`FFWInc.es_inc`):

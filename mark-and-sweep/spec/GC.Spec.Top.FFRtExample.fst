@@ -3,7 +3,7 @@
 /// wrappers' example
 /// ---------------------------------------------------------------------------
 ///
-/// Design doc §18.21 (route D, checkpoint D2; vacuity rule).  The example
+/// Design doc §18.31 (route D, checkpoint D2; vacuity rule).  The example
 /// (`GC.Impl.FFRtExample`) runs the runtime's wrappers (`GC.Impl.FFRt`)
 /// and minor collections with one young root.  Here what it needs of the
 /// model, for any run of the first-fit code in the incremental style (as

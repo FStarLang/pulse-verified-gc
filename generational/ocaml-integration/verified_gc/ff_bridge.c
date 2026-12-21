@@ -1,6 +1,6 @@
 /* ff_bridge.c — VERGC_FF=1: the first-fit collector driven through the
  *               verified wrappers of GC.Impl.FFRt and GC.Impl.FFGen
- *               (design doc §18.21, route D).
+ *               (design doc §18.31, route D).
  *
  * VERGC_FF (read once at start-up):
  *   0, unset or empty (default) — alloc_gen.c's path, unchanged: akhil's
@@ -30,7 +30,7 @@
  * window of native code, root gathering (caml_do_roots), pacing, the
  * statistics.  Its hooks are single branches on vergc_ff.
  *
- * What this file owes, trusted (design doc §18.21 "What stays trusted"):
+ * What this file owes, trusted (design doc §18.31 "What stays trusted"):
  *   - the start state: init_rt requires a zero heap; ensure_heap calloc's
  *     it and, in this mode, writes nothing into it before init_rt;
  *   - the field's block: writeg is given the block holding the field and
@@ -113,19 +113,25 @@ void vergc_ff_read_mode(int incremental) {
 }
 
 /* Weak references, ephemerons and finalisers (runtime/weak.c,
- * runtime/finalise.c call these at creation): refused with VERGC_FF=1,
- * whose model has none; nothing changes with VERGC_FF=0. */
+ * runtime/finalise.c call these at creation): refused with VERGC_FF=1 and
+ * with VERGC_ALLOC=pages, whose models have none (the pages message is
+ * pages-promotion-runtime's); nothing changes otherwise. */
 void vergc_no_weak(void) {
     ff_read_mode_once();
     if (vergc_ff)
         caml_fatal_error("verified gen GC: weak references and ephemerons are "
                          "not supported with VERGC_FF=1");
+    if (vergc_pages_requested())
+        caml_fatal_error("verified gen GC: weak references and ephemerons are "
+                         "not supported");
 }
 
 void vergc_no_finalisers(void) {
     ff_read_mode_once();
     if (vergc_ff)
         caml_fatal_error("verified gen GC: finalisers are not supported with VERGC_FF=1");
+    if (vergc_pages_requested())
+        caml_fatal_error("verified gen GC: finalisers are not supported");
 }
 
 /* --- The state the wrappers are given --- */
@@ -392,7 +398,7 @@ static void ff_grow_table(void) {
     free(old);
 }
 
-/* The remembered table's threshold, as mode 0 has it (Fix B, §18.21).
+/* The remembered table's threshold, as mode 0 has it (Fix B, §18.31).
  * In mode 0, caml_modify fills caml_ref_table: 4.14's realloc_generic_table
  * allocates it at the first entry with size minor_heap_wsz / 8 and limit
  * = threshold; the entry made when it already holds size entries finds

@@ -3851,9 +3851,23 @@ wrappers), not silent assumptions:
   in `generational/PATCHES.md`.
 - **Policy:** when to slice, sweep, promote or finish a cycle (pacing,
   triggers, `ensure_room_for_promotion`).  The theorems hold for every
-  order of events, so policy needs no proof, only that it calls wrappers.
+  order of events, so policy needs no proof, only that it calls wrappers.  In pages
+  mode the bridge also checks, before a minor collection, that the page
+  heap has room for two nurseries (free pages, not free slots), and
+  otherwise finishes the cycle or runs a full collection (§18.23,
+  §18.24).
 - **Missing runtime features:** finalisers, weak references and ephemerons
-  fail early (commit e56328ed); nothing about them is claimed.
+  fail early: `runtime_gen.patch` refuses them at creation, in
+  `caml_ephemeron_create` and `generic_final_register` (§18.29);
+  nothing about them is claimed.
+- **The pages start state** (the user's decision, 2026-12-05, §18.22).
+  The runtime starts pages mode with `init3` minus its `zero_heap`
+  (`vergc_pages_init3_nozero`, appended to the build's hooked copy of the
+  C by `verified_gc/pages/hook_allocate.py`; the snapshot is unchanged):
+  the layout step `init`, `pr := 0`, `cr := 0`, `minor_heap_reset`,
+  `tn := 0`, on a major heap from `calloc`.  That the heap is zero is
+  trusted, as first-fit's start state is.  **To remove it (option 2):**
+  zero from `zero_addr` in `Pages.Top` and its spec, after PR #66 merges.
 - **Gap: the first-fit nursery's shape at a minor collection** (the
   user's decision, 2026-11-28, option (a) of §18.11).  The first-fit
   minor wrapper calls akhil's `minor_collect_with`, whose precondition
@@ -3872,6 +3886,21 @@ wrappers), not silent assumptions:
   heap and the mark state only.  Removing it is option (c) of §18.11 (our
   own Pulse promotion, which asks the guards only at the addresses it
   forwards).  **Removed** on 2026-11-29 (§18.14).
+- **First-fit's invariant at the runtime's minor collection** (the
+  user's decision, 2026-12-01, option B+ of §18.20).  When the runtime
+  calls our first-fit minor collection (`GC.Impl.FFMinorGen.minor_collect`,
+  under `VERGC_MINOR=ff`), the caller supplies, beside akhil's
+  `minor_collect` precondition, `FFWrite.fshape (iph ph) s fp`: every
+  block in use has a field (`FFAlloc.nz`), and, idle, the sweep's
+  invariant at a finished cursor (in particular no two adjacent free
+  blocks); while marking or sweeping, the walk reaches the end of the
+  heap.  akhil's collector state does not state it, though his runtime
+  keeps it (his `allocate` asks wosize >= 1, the bridge maps a request of
+  0 to 1, and his sweep coalesces).  It is checked at run time under
+  `VERGC_CHECK_HEAP=1` (a walk of the major heap before each minor
+  collection).  **To remove it (B++):** prove that akhil's other entry
+  points (`allocate`, the barrier, `start_cycle`, `major_slice`, heap
+  set-up) keep `fshape`, in our own modules.
 
 ### 18.6 akhil's run model, and what can be reused
 
@@ -4486,7 +4515,10 @@ platform and the build), these are all of them:
    `startg` only (§18.5).  **Removed** on 2026-11-29 (§18.14);
 5. the start state: the first-fit start (`initg`) takes akhil's record
    with the mark state off at Idle (the bridge allocates it so); the pages
-   starts take any heap and arrays of the right lengths;
+   starts take any heap and arrays of the right lengths.  At run time the
+   pages start is `init3` without `zero_heap`, on a `calloc`'d heap, so
+   that the heap is zero there is trusted too, like first-fit's start
+   (2026-12-05, §18.5, §18.22);
 6. termination: Pulse proves partial correctness, so the end theorems are
    about the states the code reaches; the wrappers' loops are not proved
    to terminate.
@@ -5002,7 +5034,1440 @@ module` lines (496 before plus `FFWCoalHeap`, `FFWCoal` and `T1Phys`),
 (`GC.Impl.ArrayWord`, `GC.Spec.ZeroAddr`, Pulse/F* library), the same as
 at step 2.
 
-### 18.20 Young words as the runtime stores them (pages wrappers, 2026-12-12)
+### 18.20 The runtime's first-fit minor collection: `FFMinorGen` (checkpoint 1, 2026-12-01)
+
+Goal: the OCaml runtime's minor collection, for first-fit, calls our
+`GC.Impl.FFMinor.minor_collect` (exactly the model's `collect (fftal ph)`,
+§18.14) instead of akhil's `minor_collect_with`; `VERGC_MINOR` chooses,
+with akhil's the default until the benchmarks pass.  The bridge holds
+akhil's collector state (`GC.Gen.Impl.gc_state`), so the call goes through
+an adapter with his `minor_collect` contract (the user's option (B)).
+Update (2026-12-03): the benchmarks passed; see section 18.21.  In the merged runtime (runtime-select, decision 1 of 2026-12-21) the default minor collection is akhil's, and VERGC_MINOR=ff is opt-in.
+
+**The extra condition (option B+, the user's decision 2026-12-01).**  Our
+collection's precondition includes the first-fit allocator's invariant
+`(fftal ph).inv = FFWrite.fshape ph`, and akhil's state does not give it:
+- every block in use has a field (`FFAlloc.nz`), in every phase -- his
+  invariants (`well_formed_heap_with`, `major_heap_shape`, `phase_shape`)
+  have no such clause, though his `allocate` asks wosize >= 1;
+- idle, the sweep's invariant at a finished cursor (`FFAlloc.ishape`,
+  including `no_adjacent_free`); his idle shape
+  (`collection_heap_shape`) does not state coalescing.
+So an adapter with exactly his contract is not provable.  B+ adds
+`FFWrite.fshape (iph ph) s fp` as the one extra precondition and gives it
+back in the postcondition; it is a new trusted condition of the bridge
+(§18.5), checked at run time under `VERGC_CHECK_HEAP=1`.  B++ (later)
+proves akhil's other entry points keep it; option (C), generalising
+FFForward/FFMinor over the invariant, was declined (it changes modules in
+the open PR).
+
+**New modules.**
+- `GC.Spec.Top.FFMinorGen` (spec):
+  - `failed_oom`: a failed promotion (`Promote.Fail.failed (fftal ph)`) is
+    akhil's `cheney_oom` at `gph ph`: the first refused allocation,
+    carried to his loop state (`FFCheney.toc`), is an attempt of his run
+    (`cheney_attempts`) whose promotion fails (`promote_fails_for`).  By
+    induction through the root, field and scan loops, with his equation
+    lemmas and `FFCheney.one_eq`/`fields_eq`/`roots_eq`.  Needs no shape.
+  - `closure_no_oom`: a promotion that did not fail is his
+    `cheney_no_oom` (the converse of `FFCheney.no_oom_closure`): from
+    `PromoteFail.promote_failed` (every root and every queued object's
+    fields covered, the queue's invariant) to `fwd_well_formed`.
+  - `iph`, akhil's phase as the model's, and `iph_eq`
+    (`gph (iph ph) == ph`, `ffree_of (iph ph) == phase_free ph`).
+- `GC.Impl.FFMinorGen` (Pulse): `minor_collect gh roots nroots fwd_arr
+  queue slots nslots`, with akhil's `GC.Gen.Impl.minor_collect` pre and
+  post verbatim (`gc_state` at `'ph 'sp`, `minor_slots_ok`,
+  `minor_collect_post_with 'ph (phase_free 'ph)`, the marking roots
+  condition), plus `fshape (iph 'ph)` before and after.  `pre_of`: his
+  state gives `Loop.cpre` (his nursery shape includes `minor_infix_wf`),
+  the guards (`gd_of_complete`) and the remembered set for
+  `ffree_of = phase_free`.  `post_eqs`: our result is his
+  (`FFCheney.collect_eq`, `promote_all_eq`), which keeps his shape
+  (`CheneyGeneric.cheney_collect_with_preserves_shape`), and the
+  invariant is kept (`Collect.collect_inv`).  `post_flag`: the two
+  lemmas above and the isomorphism.  The collector-state lemmas are
+  copies of akhil's private ones in `GC.Gen.Impl.fst`
+  (`minor_collect_keeps_shape`, `mark_cache_minor_at`,
+  `mark_state_minor`, `minor_collect_with_isomorphism_post`); his modules
+  are unchanged.
+
+**Checks.**  Each module on its own (`tools/try-module.sh`, no `--retry`,
+`--z3refresh` for the impl module), seeds 0/1/2: spec 10.8/10.4/7.7 s,
+impl 10.3/13.4/14.4 s.  No admits or assumes; rlimit at most 40.  In
+`ROOT_MODULES`.  Full clean `gmake -k -j3 verify` of the worktree before
+the change (nothing else running): 654 files, 499 `Verified module`
+lines; one error, the known Darwin timeout in akhil's
+`GC.Gen.Run.NurseryFrame` line 185.
+
+**Witness (2026-12-02).**  `GC.Impl.FFMinorGen.init_pre`: the initial
+heap at Idle (`FFAlloc.init_heap`, one free block; the empty nursery
+`m_empty`; no roots, no remembered slots, a zero forwarding array) meets
+the adapter's precondition: akhil's `phase_shape … Idle scan_none`, his
+`minor_slots_ok`, and `fshape (iph Idle)`.  The rest of `gc_state` is
+memory the bridge allocates.  `m_empty` is `noextract` (a spec value).
+Seeds 0/1/2: 7.9/7.7/7.8 s, no retry, `--z3refresh`.
+
+### 18.21 Extraction and the bridge (checkpoint 2, 2026-12-02)
+
+**Extraction.**  `GC.Impl.FFMinorGen` is a Custard entry module and an
+API module of the main C bundle.  With `--ext fly_deps` F* takes one file,
+and the adapter is not a dependency of `GC.Gen.Impl.Barrier`, so the
+extraction's root is now `GC.Gen.Impl.Extract`, a module that only names
+both (it extracts to nothing; in the generational `ROOT_SRC` and the root
+`ROOT_MODULES`).  `GC.Impl.FFMinor` and `GC.Impl.FFForward` are API
+modules too: as internal (static) functions KaRaMeL gave them the short
+names `minor_collect`, `scan_loop`, `forward_if_minor` and renamed akhil's
+public ones (`minor_collect0`, ...) instead.  As API modules they keep
+their prefix (`GC_Impl_FFMinor_*`, `GC_Impl_FFForward_*`).  The bridge
+calls `GC_Impl_FFMinorGen_minor_collect`.
+
+**Snapshot.**  Split at blank lines, every block of the old snapshot is in
+the new one byte for byte (the "KaRaMeL invocation" line aside), in every
+file; some of akhil's declarations moved in `GC_Gen_Impl.h`.  The
+additions are the 14 functions of FFMinorGen, FFMinor and FFForward (in
+`GC_Gen_Impl.c` and `.h`).  `krmlinit.c` is not copied (the snapshot keeps
+its own).
+
+**Bridge** (`verified_gc/alloc_gen.c`).
+- `VERGC_MINOR=akhil|ff|compare` (default ff since 2026-12-03, akhil
+  before; an unknown value is ff, with a warning): every verified minor
+  collection goes through `run_minor_collect`.  `compare` runs akhil's,
+  restores the inputs, runs ours and compares the flag, major heap, free
+  list head, phase record, bump, cleared nursery, roots and forwarding
+  array; a difference is fatal.  Ours is kept.  It copies the heap twice
+  per collection: for tests only.  Its buffers grow with the heap,
+  nursery and forwarding array (a first version sized them once and
+  `gc_explicit.native`, which resizes the nursery, overran them).
+- `VERGC_CHECK_HEAP=1`, in every mode, before every minor collection: a
+  walk of the major heap that ends exactly at its end, every block in use
+  has wosize >= 1, and at Idle no two adjacent blocks are both free (the
+  B+ condition above).
+- The stw full collection runs `full_gc`'s body itself, in every mode
+  (the user's decision 2026-12-02): `run_minor_collect`, `start_cycle`,
+  `major_slice(UINT64_MAX)` until idle.  The minor heap snapshot it kept
+  for counting promoted words is gone: they are counted right after the
+  minor step, as in `do_minor_gc_core`.
+- `VERGC_MINOR_STATS=1`: a `vergc-minor:` line at exit, with the mode,
+  the promoted words, the comparisons, and count/mean/max microseconds of
+  the verified call alone, the whole minor collection and the whole full
+  collection.
+
+**Tests (2026-12-02).**  `make test` and `make test-native` under
+`VERGC_MINOR=compare` and `=ff`, each with `VERGC_MAJOR=stw` and
+`incremental`, all with `VERGC_CHECK_NURSERY=1 VERGC_CHECK_HEAP=1`: all
+eight pass (correctness tests, smoke tests, the five differential checks
+against stock).  Compare found no difference between the two collections.
+Bytecode compare runs take 8-17 minutes (two copies of the heap per
+collection); ff runs 8 s-2 min.
+
+**OCaml testsuite (checkpoint 3, 2026-12-02).**  `VERGC_MINOR=ff
+VERGC_CHECK_HEAP=1`, as testsuite.yml (world.opt and ocamltest built under
+the mode, `make all`, TIMEOUT=300), stw then incremental, on this Mac:
+both modes 2929 passed, 54 failed, 6 errors, 41 skipped of 3141;
+`testsuite_report.py`: 0 new failures, and 6 expected failures now pass in
+both modes (eintr.ml bytecode and native, output-complete-obj test.ml
+1.1.1 and 2.1.1, typing-modules merge_constraint.ml,
+unboxed-primitive-args test.ml).  The same six pass under
+`VERGC_MINOR=akhil` on the same build, so they are not our collection's
+doing; the list's reasons for them (MAX_ROOTS, which `alloc_gen.c` no
+longer has; -output-complete-obj packaging) look stale or specific to
+Linux CI.  The expected-failure lists are unchanged.
+
+**Benchmarks (checkpoint 4, 2026-12-02).**  Native, the 16 programs of
+pgc-pages-rt's `tools/pages-bench.py` with its heap sizes, akhil against
+ff in stw and incremental, 3 interleaved runs (configuration order
+reversed on the middle run), each started at a 1-minute load below 2.5
+(1.79-2.50, median 2.28), medians; every output equal to stock's.
+livegraph runs out of major heap in stw at 16 M words under both
+collections, so it was rerun (all four configurations) at 32 M words.
+- ff's minor pause mean, GC time, wall time and peak RSS are at most
+  akhil's +0.4% in every program and mode (wall: 0.75-1.004; GC time:
+  0.68-1.001; mean pause: 0.67-1.000; RSS: 0.73-1.000).
+- The median of the worst minor pause is above akhil's by more than 5%
+  in five cases: markbench stw 1.15 and inc 1.65, bt18 inc 1.08, fft inc
+  1.10, livegraph stw 1.18.  In the first four the worst pause varies
+  about 2x between runs of one configuration (akhil markbench stw:
+  5.3/9.9/6.1 ms) and the ranges overlap; in livegraph stw ff's three
+  (5.5/6.5/9.1 ms) are all at or above akhil's (5.4/5.6/5.6 ms).
+
+**Default ff (2026-12-03).**  `VERGC_MINOR` unset (or unknown) is now ff;
+`akhil` and `compare` stay selectable.  After the rebuild, `make test` and
+`make test-native` with `VERGC_MINOR` unset, `VERGC_CHECK_NURSERY=1
+VERGC_CHECK_HEAP=1`, stw and incremental: all four pass (stw 121 s and
+24 s, incremental 63 s and 30 s); `VERGC_MINOR_STATS` reports mode=ff
+when unset.
+
+The five worst-pause cases above, rerun: native, 7 interleaved runs each
+(akhil and ff alternating which goes first), each started at a 1-minute
+load below 2.5 (1.90-2.50, median 2.33), livegraph at 32 M words; all 70
+outputs equal to stock's.  Worst minor pause, median [range] in ms:
+
+| Case | akhil | ff | ff ÷ akhil |
+|---|---|---|---|
+| markbench stw | 6.33 [4.97-9.19] | 5.69 [4.00-8.43] | 0.90 |
+| markbench inc | 6.31 [5.22-13.05] | 5.19 [4.81-10.16] | 0.82 |
+| bt18 inc | 9.13 [6.75-74.16] | 6.59 [3.98-44.49] | 0.72 |
+| fft inc | 4.90 [4.47-9.24] | 4.94 [3.89-7.75] | 1.01 |
+| livegraph stw | 5.69 [4.51-8.51] | 5.13 [3.40-5.68] | 0.90 |
+
+None is above akhil's by more than 5%; every pair of ranges overlaps, and
+the spread within one configuration (up to 11x in bt18 inc, one outlier
+run each) is far larger than any difference between them, so the
+checkpoint-4 flags were noise.  In the same runs ff's mean minor pause is
+0.88-1.002 of akhil's, and wall time 0.92-1.004.
+
+
+### 18.22 The runtime's pages mode through the wrappers: `TopRt` (step B, checkpoints 1-2, 2026-12-03)
+
+Goal of step B: the OCaml runtime's pages mode (`VERGC_ALLOC=pages`)
+calls our verified page promotion for every minor collection, in every
+phase and both modes, with no unverified glue.  The user's route B: the
+runtime drives the pages code through `GC.Impl.Pages.TopMark` (§18.15),
+whose `crep3 c sty es` (the code's state represents the configuration
+after the events `es`) is the precondition of every wrapper and the
+postcondition of the one before, so the page invariant of every phase is
+proved and none is a trusted condition of the bridge.  `TopMark` and the
+other modules of PR #66 are unchanged.
+
+**Extraction (checkpoint 1).**  `TopMark` (and now `TopRt`) are Custard
+entry modules, named by `GC.Gen.Impl.Extract`, and API modules of the
+main bundle; so are `Pages.Minor`, `Pages.Cheney` and `Pages.Forward`
+(else their `minor_collect`, `scan_loop`, `scan_one` and
+`forward_if_minor` take the short names and akhil's become `*0`, as with
+`FFMinor`, §18.21) and `Pages.TopMinor` (else its `fsz`, the forwarding
+array's length, is a static folded from the spec's 2048-byte nursery; as
+the public `GC_Impl_Pages_TopMinor_fsz` the snapshot's `krmlinit.c`
+resets it from the runtime's nursery size, checkpoint 3).  `GC.Spec.Heap`
+is no longer extracted without its prefix: it put no symbol in the C
+before, and the wrappers call its `hd_address`, which clashed with
+`GC.Impl.Heap`'s.  Every block of the old snapshot is in the new
+extraction byte for byte; only functions were added; the C compiles with
+the runtime's flags.
+
+**The adapter, `GC.Impl.Pages.TopRt` (checkpoint 2).**  What the runtime
+needs and the wrappers do not offer as they are; each function keeps
+`crep3`:
+- `alloc_rt c wz tag w v`: `EAlloc wz tag [v; ...; v]` (`ealloc`, the Fill
+  `rep wz v`), every field the word `w = concv v`, not a young pointer
+  (the runtime passes `Val_unit`).  `alloc3` asks the table for room for
+  every field (`tcap - n >= wz`), a million entries for `Array.make` of a
+  million; a Fill with no young word remembers nothing
+  (`ynew_const`: `CodeMinor.ynew_s` is empty), so `alloc_rt` does not
+  touch the table.  It is `Pages.Top.alloc_top` with a constant Fill
+  (`fill_const`) and `TopMark.alloc_side3` for the rest of `crep3`.
+  Returns the block, or 0 when the heap has no room (no change).
+- `grow_rt c nt ncap`: the table copied into the caller's array `nt`
+  (`ncap >= tcap`); returns the state with the new table
+  (`with_tbl c nt ncap`); the old array is the caller's again.
+  `caml_modify` cannot run a minor collection (its C callers hold unrooted
+  values), so a full table grows, as 4.14's does, and `write3` is retried.
+  (`tbl_prefix`: the table is its first `n` words.)
+- `minor_rt c fa q yr k0 mr`: `EMinor` by `minor_run3` (the collection of
+  the phase, `Pages.Minor.minor_collect` at `CM.mtal`), then the first
+  `k0` words of its roots, the rewritten young roots, copied back into
+  `yr` in order (`roots_back`, from `Own.roots_after`), and its vector
+  freed (`minor3` frees them unread).  False is the model's `OutOfRoom`
+  (`stopped3`).
+- `sweep_rt c budget`: up to `budget` steps of `sweep3`, `EEnd` included;
+  true when the sweep has ended (idle), and always when `budget >
+  n_pages` (`sweep_moves`: each step moves the cursor past a unit; from
+  the last page on, the step is the end).
+- `full_rt`: a whole cycle at once (stw): `start3`, one unbounded
+  `slice3` (it ends marking and hands over), then `sweep_rt` with a budget
+  of `n_pages + 1`; `cycled`: the run after the start, then the rest of
+  the cycle with a hand-over, idle again.  Never fails on an empty
+  nursery.
+- `phase_rt`: the phase code (0 idle, 1 marking, 2 sweeping; akhil's
+  `ps_kind` numbers them 0 idle, 1 sweeping, 2 marking), which tells the
+  bridge which wrapper it may call.
+`nextu_ge`, `allowed_last` and `sweep_moves` are copies of
+`CodePagesExample`'s, so that `TopRt` does not depend on the witness
+run's modules.
+
+**Witness (vacuity rule).**  `GC.Impl.Pages.TopRtExample.toprt_example`,
+with `GC.Spec.Top.PagesRtExample` for the model's side: on a fresh state
+(`CodePagesExample.fresh`), the first seven events of the pages
+incremental witness run (`PWIncB.es_inc`): A = [1; 1], B = [1] and C = [B]
+by `alloc_rt`; K (a closure with an infix header) by `alloc3`; the table
+moved from 16 to 32 words by `grow_rt`; A.0 := B and B.0 := the infix
+pointer into K by `write3`; roots [A].  Then `full_rt` on the roots [A],
+which does not fail (the nursery is empty; `CodePagesExample.start7`).
+Then a cycle step by step with a minor collection with one young root in
+each phase (`young_minor`: roots dropped, a young block holding 1
+allocated by `yalloc3`, then `minor_rt` with that block's word as its one
+young root, `Own.kof` = 1): marking (after `start3`), sweeping (after an
+unbounded `slice3`), idle (after `sweep_rt` with budget `n_pages + 1`).
+The model's side: `last_step`, `nil_allowed` (`ERoots []` is allowed in
+any phase), `yalloc_ok`, and `yroot_word` (after that allocation from no
+roots, the promotion's young roots are one word, 8 below the bump
+pointer).  A collection that promotes needs a major allocation, which
+the model does not promise here, so from the first of those on the run
+goes on only while each collection succeeds.
+
+**Checks.**  `GC.Impl.Pages.TopRt`, `GC.Spec.Top.PagesRtExample` and
+`GC.Impl.Pages.TopRtExample` each verify at `--z3seed` 0, 1 and 2,
+without `--retry` (`RETRY=" "`), with the Makefile's flags
+(`--z3refresh` included for the impl modules); rlimits 40 or below, no
+admits or assumes.  `PagesRtExample`'s slowest query at seed 1 takes
+0.07 s (`--query_stats`; the module 6.7 s); `TopRtExample` takes about
+70 s, F* at about 1.6 GB.  (A seed run that took three hours did so
+because the machine slept, dark wakes only; none of the checks is slow.)
+`TopRt` and `TopRtExample` are in `ROOT_MODULES` (`PagesRtExample` is
+checked as the witness's dependency).
+
+**Young words as the runtime stores them (checkpoint 3, 2026-12-04; this
+branch only, not PR #66).**  The model's young pointer is a nursery
+offset (`Word.is_young_w`: aligned, `8 <= w < minor_heap_size`), but OCaml
+stores a young value in a field as its absolute address
+(`minor_base_addr + offset`).  akhil's code reads such a word through
+`GB.to_minor_offset_u64` (his barrier's `GC.Gen.Barrier.is_young`,
+`Pages.Cheney`'s field scan, `UpdatePtrs.rewrite_heap_slots`); the proofs
+equate the two forms by the trusted `GB.to_minor_offset_stable_above_minor`
+(`compat.c`; `CodeFFMinor.young_eq` rests on it).  Two of the pages
+wrappers tested the stored word as an offset, so at run time:
+- `TopMark.write3`'s remember test (`TM.young_u64 w && not (TM.young_u64
+  old)`) would never remember a major-to-young store;
+- `TopMinor.count_young` and `fill_roots` (`ysel_u64`) would add no
+  remembered slot's young target to the promotion's roots, so a block
+  reachable only from a remembered slot would not be promoted.
+The witness runs never store a young value into a major block, so they
+did not show it.  The user's choice (option 2 of two; the other was
+translating in the bridge): the tests translate first, as akhil's barrier
+does.  `TopMinor.young_tr` and `ysel_tr` are `young_u64` and `ysel_u64` of
+`to_minor_offset_u64 w`, with the same refinements, proved by `tmo_id`
+(`to_minor_offset w == w`, from `to_minor_offset_in_minor_range` and the
+trusted `to_minor_offset_stable_above_minor`).  `write3` remembers by
+`young_tr`; `count_young` counts by `ysel_tr`, and `fill_roots`' `push_if`
+pushes the translated word (the offset; in the model the same word).  No
+statement changed; `young_u64` and `ysel_u64` are unchanged (`alloc2`'s
+and `alloc3`'s Fill and `GC.Impl.FFGen` still use them: the runtime's
+`alloc_rt` fills with `Val_unit`).  The trust is the one akhil's
+generational code already has; nothing new is trusted.
+
+Checks: `GC.Impl.Pages.TopMinor` and `GC.Impl.Pages.TopMark` at seeds 0, 1
+and 2, one at a time, without `--retry`, with `--z3refresh`, nothing else
+running: TopMinor 204, 219, 227 s; TopMark 365, 350, 329 s.  The new
+functions' largest query uses 0.54 of 40 (`fill_roots`); `write3`'s
+5.8 of 40.  Not changed, and the closest to the limit: `TopMinor.alloc2`
+up to 34.2/40 (86%, seed 2; 64% at seeds 0 and 1) and `TopMark.alloc3` up
+to 30.5/40 (76%, seed 0).  Their dependents (`.depend`), seed 0, no `--retry`, the Makefile's flags:
+`GC.Impl.Pages.TopRt` 86 s, `GC.Impl.FFGen` 249 s, `GC.Impl.CodeEnd` 18 s,
+`GC.Impl.CodePagesExample` 59 s, `GC.Impl.Pages.TopRtExample` 66 s,
+`GC.Impl.CodeExample` 23 s, `GC.Gen.Impl.Extract` 2 s; no query failed,
+the largest 22.3/40 (`FFGen.allocg`).  (The first run of three of them
+took 1-2 hours each because the machine slept with its lid closed, which
+`caffeinate -i` does not prevent; they spent under 30 s in Z3, and were
+rerun awake.)
+
+**The start-up is trusted (checkpoint 3, 2026-12-05; the user's
+decision, option 1 of two).**  `init3` is `init_top` (`zero_heap`, then
+the layout step `init`, `pr := 0`, `cr := 0`) followed by
+`minor_heap_reset` and `tn := 0`.  `zero_heap` writes zero to the spec
+heap `[0, heap_size)`; under the bridge's NULL-base trick (`heap.data =
+NULL`, every offset an absolute address, §18.21) that is every byte of
+the process below the end of the major heap, and the first pages run
+crashed in it.  The build's hooked copy of the C
+(`verified_gc/pages/hook_allocate.py`, which writes
+`GC_Gen_Impl_hooked.c` from the snapshot; the snapshot is unchanged)
+appends `vergc_pages_init3_nozero`: `init3` minus `zero_heap`, the same
+calls in the same order.  The script checks that `init3` and `init_top`
+have exactly the bodies it was written against, so a change to either
+stops the build.  The major heap comes from `calloc`, so it is zero on
+`[zero_addr, heap_size)`, the only part the collector reads or writes;
+the model's initial heap also calls the bytes below `zero_addr` zero,
+and nothing reads them.  So pages start-up is now trusted, like
+first-fit's (§18.5, §18.13 item 5).  **The later fix (option 2):**
+`Pages.Top` and its spec zero from `zero_addr`, not from 0, after PR #66
+merges; then the bridge calls `init3` itself.
+
+### 18.23 The bridge in pages mode, stw (checkpoint 3, 2026-12-06)
+
+`VERGC_ALLOC=pages` (stw only; with `VERGC_MAJOR=incremental` it is a
+fatal error for now) runs the runtime's major heap through the verified
+wrappers of `TopMark` and `TopRt`; first-fit mode (`VERGC_ALLOC` unset or
+`firstfit`) is unchanged.
+
+**The bridge** (`verified_gc/alloc_gen.c`, "Pages mode"):
+- start-up: the page state's arrays from `calloc` (a page record per page,
+  `w_len` = 272 words, the remembered table of 1024 entries, the phase,
+  cursor and length cells), akhil's mark cells reused, then `init3`
+  without `zero_heap` (trusted, §18.22);
+- a major allocation (`caml_alloc_shr`, direct or by the runtime) is
+  `alloc_rt` with `Val_unit`; 0 is the usual failure path (a full
+  collection and a retry, then `Out_of_memory`);
+- `caml_modify`, `caml_initialize` (and `caml_array_fill` through them) on
+  a major field is `write3`, its block found from the field's address
+  (`pages_block_of`: pool arithmetic, or the run's head page from a cache
+  checked against the page records, then a header walk), the table grown
+  by `grow_rt` and `write3` retried when it is full; the runtime's
+  `caml_ref_table` gets nothing;
+- a minor collection is `minor_rt` on the young roots (the roots that are
+  nursery offsets, in `caml_do_roots` order, plus static slots that
+  `caml_ref_table` remembered), written back in order;
+- a full collection is `minor_rt` then `full_rt` on the major roots
+  (`Own.mr_ok`), with no young root;
+- the phase predicates read `pr` (TopMark's codes 0/1/2 = idle, marking,
+  sweeping; akhil's `ps_kind` numbers sweeping 1 and marking 2);
+- `krmlinit.c` sets `GC_Impl_Pages_TopMinor_fsz` from the runtime's
+  nursery (`minor_heap_size / 8`).
+`VERGC_MINOR` in pages mode: `pages` (the default), `akhil` and
+`compare`.  `akhil` runs akhil's `minor_collect` on the page heap, its
+promotions sent to `alloc_rt` by a hooked `allocate` (the build's copy of
+the C, `pages/hook_allocate.py`), with each remembered slot's young value
+added to its roots (it promotes from roots only, as in first-fit mode);
+TEST ONLY, UNVERIFIED, never the default.  `compare` runs it, restores
+the input, runs ours, and stops unless the heap, the page records and
+words, the phase, the bump, the table and the young roots agree.
+
+**`TopMinor` for extraction.**  KaRaMeL could not extract `write3` with
+`young_tr` and `ysel_tr` inlined (a `let` inside `&&`, Warning 11).  With
+the user's approval `inline_for_extraction` was dropped from both and
+their bodies bind `let x = to_minor_offset_u64 w` first; no statement or
+proof changed.  `TopMinor` and its 8 dependents verified at seeds 0, 1
+and 2.  `make snapshot`: every old block byte-identical, only additions.
+
+**`caml_ref_table` in pages mode (audit).**  Every runtime path that
+touches it:
+- `memory.c` `caml_initialize`, `caml_modify`, and `array.c`
+  `caml_array_fill` (through them): `vergc_initialize`/`vergc_modify`
+  return 0 for a major field (`write3` remembered it), so they add only
+  slots outside both heaps (static data);
+- `minor_gc.c` table set-up, `caml_alloc_table` and
+  `caml_realloc_ref_table`: growth for those static slots only;
+- `minor_gc.c` reset in `caml_set_minor_heap_size`: unreachable after
+  start-up; the stock `caml_empty_minor_heap` uses are inside `#if 0`, and
+  `caml_empty_minor_heap` and `memprof.c` call the verified minor
+  collection;
+- `major_gc.c` (stock marking and ephemerons) and `compact.c` (an
+  assertion): unreachable, the verified collector runs instead;
+- `weak.c` (`ephe_ref_table`): weak references and ephemerons are not
+  supported in any mode (§18.5); `obj.c` truncate is disabled;
+- the bridge: `collect_minor_roots_and_refs` reads it (static slots as
+  roots, written back), the minor and full collections empty it, and only
+  first-fit passes it to the collector as slots.
+Raw stores into a new block (`caml_alloc_small`, `caml_alloc_shr`
+callers) of values that are not young are trusted, as with first-fit.
+
+**Room for a promotion (policy).**  `alloc_exact_promotion` (60% of a
+4M-word heap live, then garbage churn) failed in pages mode: the
+promotion found no free page.  The page dump at the failure showed 613
+pages of class 108 (the dropped victims) and 323 full pages of class 65
+(the churn), none free, before the first full collection was due.  Not
+the verified code (the failure is the model's `OutOfRoom`), nor a lost
+block: the stw safety net counts words promoted since the last full
+collection, which is first-fit's space but not a page heap's (a slot
+rounds up to its class, at most 1.11 times; a page's tail; a partly used
+page per class), so with 60% live it fired too late.  The bridge now
+measures the page heap's space in use after each full collection and, in
+pages mode, also runs a full collection before a minor one when that
+space plus 1.15 times the words promoted since and the nursery, plus a
+page per class, exceeds the heap (`pages_room_low`; not right after a
+full collection).  The test then passes at 60%, 65% and 70% fill.  (Checkpoint 4 made the estimate stricter: no credit for free slots, the
+room of two nurseries, and an exact count of the free pages when it is
+tight: §18.24.)
+
+**Tests** (`make test`, `make test-native`; 35 and 17 sections):
+`VERGC_ALLOC=pages VERGC_CHECK_NURSERY=1` under `VERGC_MINOR=pages` and
+`compare`, and the first-fit default: all pass.  Under `compare`, our
+minor collection equals akhil's byte for byte at every collection
+(binarytrees 12: 342 collections, the words promoted equal to
+first-fit's).
+
+**Measurements** (native, stw, median of 3 interleaved runs, 1-minute
+load 2.21-2.48 at each start, every output equal to stock's; first-fit
+= `VERGC_MINOR=ff`, pages = `VERGC_ALLOC=pages`; heaps as in the earlier
+allocator comparison; start-up RSS = an empty program with the same
+heap; GC time = the runtime's minor and full pauses):
+
+| Program | wall s ff / pages | GC s ff / pages | start-up RSS MB ff / pages | peak RSS MB ff / pages |
+|---|---|---|---|---|
+| bdd (72 MB heap) | 5.92 / 6.17 (1.04) | 1.65 / 1.94 (1.18) | 2 / 13 | 28 / 32 (1.15) |
+| minilight (32 MB) | 1.53 / 1.63 (1.06) | 0.56 / 0.67 (1.21) | 1 / 7 | 13 / 15 (1.20) |
+| bt16 (512 MB) | 11.91 / 11.98 (1.01) | 10.40 / 10.57 (1.02) | 9 / 75 | 525 / 483 (0.92) |
+
+The barrier (`VERGC_BARRIER_STATS=1`, timed runs): bdd makes 22.6 M
+major-field writes, minilight 0.1 M, bt16 none.  On bdd the lookup plus
+`write3` take about 0.4 s after the clock's own cost (about 6% of the
+run; rough, the clock costs most of what it measures); minilight 0.2%.
+The wall-time gap equals the GC-time gap on both (bdd 0.25 s against
+0.29 s), so the pages barrier costs about what first-fit's does.
+Start-up memory: `init` writes a header into every 32 KB page, which
+touches one 4 KB OS page in eight: an empty program holds about an
+eighth of the heap (75 MB of a 512 MB heap).  The peak is no worse (bt16
+lower), but a small program with a large fixed heap pays it; a lazy
+layout (a page's header written on first use) would change the verified
+`init` and is not done.
+
+### 18.24 Pages in incremental mode (checkpoint 4, 2026-12-06)
+
+`VERGC_ALLOC=pages VERGC_MAJOR=incremental` now runs; the stw pages mode
+and first-fit (both modes) are unchanged.  Every operation is still one
+of the verified wrappers, each from `crep3` to `crep3`, at the runtime's
+4.14 pacing (`paced_slice`, the same code first-fit mode uses):
+- **the start of a cycle** (`start_major_cycle`, after the minor
+  collection that the trigger or `begin_cycle_now` runs): `minor_rt` has
+  promoted the nursery and the young roots are written back, so
+  `pages_start_cycle` calls `start3` with no young root and the major
+  roots (`pages_major_roots`, as `full_rt` is given them in stw).  `start3`
+  runs a minor collection of its own first (of the empty nursery; it
+  cannot fail: `cyng == ms0 ==> ok`) and does not return rewritten roots,
+  which is why the runtime's minor collection is `minor_rt` beforehand.
+  It runs inside `nursery_begin`/`nursery_end`; native code resets
+  `young_ptr` first, so that the window sees the empty nursery;
+- **a mark slice**: `slice3` with the slice's budget in words of marking
+  work; a finish passes `UINT64_MAX`, which ends marking (`slice3`'s
+  `GI.unbounded` clause) and hands over to the sweep;
+- **a sweep slice**: `sweep_rt` with the budget in pages (`budget / 4096 +
+  1` steps; a step sweeps a page or a run); a finish passes `n_pages + 1`
+  steps, which ends the sweep (`sweep_rt`'s `budget > n_pages ==> fin`);
+- **a minor collection** in any phase: `minor_rt`, as in stw (the model's
+  `EMinor` keeps the phase; its copies black while marking);
+- the barrier (`write3`, which darkens the old value while marking) and
+  allocation (`alloc_rt`) are stw's.
+The phase is read from `pr` (0/1/2 = idle, marking, sweeping).
+`vergc_allocation_color` in pages mode is now `alloc_ph`'s rule: black
+while marking, white otherwise, mid-sweep included (in stw it answered
+black whenever not idle, which never mattered there).
+
+**Room.**  First-fit's incremental check (`ensure_room_for_promotion`)
+walks its free list, which is empty in pages mode.  Pages mode uses
+`pages_room_low` with the words promoted or allocated since the last
+cycle ended (`since_end`; the space is measured in `cycle_ended`).  When
+it is low before a minor collection, a cycle in progress is finished
+(`finish_promote`); if still low, a whole collection runs (`full_room`).
+
+The first version (§18.23's) credited the free slots of pool pages as
+room, and asked for one nursery's room.  Two runs with tiny slices
+(`VERGC_SLICE_WORDS` 200 to 20000) failed a promotion:
+- livemap (1 M map entries, a 25 M-word heap), mid-mark, with the
+  estimate saying there was room: class 1 (3-word slots, the records and
+  list cells) was full and no page was free, while class 4 (6-word slots,
+  the map's nodes) held 2.3 M free words.  A free slot serves its own
+  class only;
+- binarytrees 14 (33.5 M words; its 129-word arrays are just over the
+  largest class, so each goes in a run), right after a cycle the check had
+  finished: about 7800 of 8191 pages in use, 54 free.  What was promoted
+  while the long marking ran is black and survives that cycle (floating
+  garbage); only a whole collection frees it, and a collection starts
+  with a minor collection that needs room of its own, which the check's
+  "not right after a collection" rule then refused to run.
+`pages_room_low` now asks for the room of two nurseries (this minor
+collection's and that of the collection that may have to run before the
+next one: need2 = twice 1.15 times the nursery, plus a page per class
+once, since the second collection fills the pages the first started), in
+both modes:
+- cheap: the pages in use (every page not free, no credit for free
+  slots), measured after each full collection or cycle end, plus 1.15
+  times the words promoted since, plus need2; if that fits, there is
+  room;
+- otherwise exact: a scan of the page records for the pages free now,
+  which must hold need2 (free pages serve every class).
+Incremental, low: the cycle in progress is finished, and if still low a
+whole collection runs, also right after the cycle ended (at most one per
+minor collection).  When the check last passed the free pages held need2
+and a minor collection uses at most half of it, so that collection's own
+minor collection finds room.  (With the class margin counted twice,
+`mark_scanned_writes`, a 1 M-word heap of 255 pages against a 64-page
+nursery, finished a cycle mid-mark and failed its own check that marking
+ends in slices.)  Both runs then pass at every slice size;
+livemap at 25 M words with tiny slices needs about 150 whole collections
+(it runs close to the heap's capacity: after a cycle, class 4 holds about
+12.7 M free words spread over its partly used pages, and a pool page
+returns to the free pages only when it is empty; a size-class heap that
+cannot grow and has no compaction pays for that), but completes.
+
+**Per-phase counters.**  `VERGC_MAJOR_STATS=1` now prints `minor_idle`,
+`minor_mid_mark` and `minor_mid_sweep` (incremental).
+
+**Tests** (VERGC_CHECK_NURSERY=1): `make test` and `make test-native`
+(45 and 27 sections) in incremental under `VERGC_MINOR=pages` and
+`compare`; pages stw and the first-fit default (35 and 17): all pass.
+`incremental_sweep`'s own variants (64-word slices, a 32 K-word nursery,
+an 8-entry mark stack) run minor collections mid-mark and mid-sweep in
+pages mode.  Tiny-slice runs (`VERGC_SLICE_WORDS` 200, 2000, 20000) of
+binarytrees 14 (33.5 M words), livemap (37.7 M words) and binarytrees 12
+(4 M words, also under `compare`): all complete, with minor collections
+while marking (198-1622 per run) and, at 2000 and 20000, while sweeping
+(79-757); under `compare` every collection (342) agrees byte for byte, in
+every phase.  (Forcing `VERGC_SLICE_WORDS=2000` on the whole suite makes
+`incremental_sweep`'s 8-entry-stack variant fail its check that a sweep
+slice ran, in first-fit mode too: marking never ends in such slices
+before a finish; that configuration is not one of the suite's.)
+
+**Measurements** (native, incremental, median of 3 interleaved runs,
+load 2.03-2.49 at each start, every output equal to stock's; the room
+check never fired in these runs):
+
+| Program | wall s ff / pages | GC s ff / pages | minor pause mean us ff / pages | minor pause max us ff / pages | peak RSS MB ff / pages |
+|---|---|---|---|---|---|
+| bdd | 4.97 / 5.38 (1.08) | 1.40 / 1.65 (1.18) | 295 / 347 (1.18) | 4781 / 3558 | 28 / 32 (1.13) |
+| minilight | 1.34 / 1.53 (1.15) | 0.48 / 0.63 (1.30) | 295 / 381 (1.29) | 2656 / 2592 | 13 / 16 (1.27) |
+| bt16 | 11.72 / 11.47 (0.98) | 10.27 / 10.13 (0.99) | 917 / 935 (1.02) | 6451 / 14870 | 525 / 485 (0.92) |
+
+The maximum pause is one event per run and varies widely between runs
+(bt16 pages 14870, 3254, 23446 us; first-fit 21971, 6451, 5258), so its
+ratio says little.  The pages minor collection's mean pause is 18-29%
+above first-fit's on bdd and minilight (as its GC time is in stw,
+§18.23), equal on bt16.
+
+### 18.25 Where pages' extra GC time went, and the bridge fixes (2026-12-08)
+
+After checkpoint 4, pages' GC time was 18-23% above first-fit's on bdd
+and minilight (§18.23, §18.24).  This section finds where it went and
+records the fixes, all in the bridge (`alloc_gen.c`); no F* module, no
+TopMark or PR #66 module, changed.
+
+**Cost of verification.**  Pages mode under `VERGC_MINOR=pages` against
+`VERGC_MINOR=akhil` (akhil's minor collection on the same page allocator,
+test only), native, 3 interleaved runs, load 1.5-2.5: pages' GC time is
+0.79 / 0.81 / 0.93 of akhil's on bdd / minilight / bt16 in stw, and
+0.74 / 0.76 / 0.89 in incremental.  Verification costs nothing measurable;
+akhil's collection is slower mainly because it zeroes its 2 MB queue at
+every collection.
+
+**Breakdown.**  rdtsc timers in a copy of the generated
+`GC_Gen_Impl_hooked.c` and the bridge (scratch builds only, since
+removed), per minor collection, bdd stw, first-fit / pages:
+
+| part | ff | pages |
+|---|---|---|
+| minor collection, mean | 326 us | 371 us |
+| verified call | 172 us | 219 us |
+| of it: TopMinor.zero_fwd (minor_run3) | - | 50.7 us |
+| of it: count_young, calloc + fill_roots, copy back + free | - | 1.7 us |
+| of it: promotion (promote_all) | 5.6 us | 4.5 us |
+| of it: update_promoted_objects | 113 us | 110 us |
+| of it: minor_heap_reset | 52 us | 51 us |
+| bridge: forwarding-array memset | 53 us | 52 us |
+| bridge: promoted_words scan | 90 us | 91 us |
+| bridge: root scan | 8.4 us | 8.5 us |
+| bridge: room check (pages_room_low) | - | 0.1 us |
+
+Same number of minor and full collections in both modes; the room
+trigger added no full collection and finished no cycle in any timed run.
+Allocation is faster in pages (19 / 36 / 41 ns per call against first-fit's
+21 / 45 / 44 on bdd / minilight / bt16), so is the sweep (bt16 1.0 s
+against 1.5 s), and mark is the same code.  The whole gap was the second
+zeroing of the forwarding array: the bridge's memset, then minor_run3's own
+`zero_fwd` (about 50 us per minor collection, 0.23 s of bdd's run).
+
+**Fix 1: one zeroing.**  `zero_fwd_for_call` skips the bridge's memset
+when `VERGC_MINOR=pages`, before the minor collection, the cycle start
+(start3) and the full collection (full_rt): those wrappers begin with
+TopMinor.zero_fwd.  akhil's and compare's runs keep the memset.
+
+**The barrier, side by side.**  The whole barrier (`vergc_modify` and
+`vergc_initialize`, rdtsc, timer pairs removed), stw, 3 runs: bdd (22.6 M
+writes) first-fit 51.7 ns per write, pages 54.7 ns (0.07 s over the run,
+about 1% of it); minilight (0.1 M writes) 59.2 against 48.8 ns.  The
+block lookup (`pages_block_of`) alone is below what the timer resolves.
+A reciprocal per size class in place of its division (checked
+exhaustively at start-up) gave 57.4 ns per write on bdd: it does not close
+the gap, so it was not applied.  The rest of bdd's wall-time difference
+between the modes varies in sign between campaigns and is not the barrier.
+
+**Fix 3a: the promoted_words scan skips zero blocks.**  The scan tests 8
+entries (a cache line) at once and looks inside a block only when one is
+set; the sum is the same.  Timed alone (3 runs): 91 to 82 us per minor
+collection on bdd, 139 to 114 us on bt16 (first-fit; pages alike),
+81 us both on minilight.  The rest is reading the 2 MB array.
+
+**Dropped: 3b.**  The minor collection's scan zeroed the entries it read,
+so that the next collection could skip the memset (first-fit, akhil,
+compare).  A check under `VERGC_CHECK_NURSERY` found a nonzero entry
+where the array should have been all zero (first-fit stw,
+`incremental_mark.native`, entry 260), so some path writes the forwarding
+array outside the ones traced, or the scan misses an entry.  It was not
+investigated further; 3b is reverted, the memset stays.
+
+**Follow-ups** (not changed now):
+- 3b and the unexplained nonzero entries above;
+- PR #66: `update_promoted_objects` scans the whole forwarding array
+  (about 110 us per minor collection on bdd) instead of the promoted
+  objects in the queue;
+- PR #66: `minor_heap_reset` zeroes the whole nursery at every
+  collection (about 52 us), which its spec requires;
+- the promoted words could come from the collection itself (the queue's
+  length and the copies' headers) instead of the bridge's scan of the
+  array, which needs the verified call to return them;
+- pages' start-up RSS (page records, about heap/8, §18.23).
+Together these nursery-sized costs are most of a minor collection's time
+in both modes (about 300 of bdd's 326 us).
+
+**Tests** (VERGC_CHECK_NURSERY=1) after fix 1, after 3a, and on the final
+state (fix 1 and 3a): `make test` and `make test-native` in pages mode, stw
+and incremental, under `VERGC_MINOR=pages` and `compare`, and the
+first-fit default: all pass.
+
+**Measurements** (final state, native, median of 3 interleaved runs, on
+AC power, load 1.9-2.5 at each start, every output equal to stock's):
+
+| Program | mode | wall s ff / pages | GC s ff / pages | minor pause mean us ff / pages | peak RSS MB ff / pages |
+|---|---|---|---|---|---|
+| bdd | stw | 5.66 / 5.40 (0.95) | 1.581 / 1.428 (0.90) | 333 / 301 | 28 / 32 |
+| minilight | stw | 1.79 / 1.57 (0.87) | 0.540 / 0.565 (1.05) | 332 / 346 | 13 / 15 |
+| bt16 | stw | 13.93 / 13.02 (0.93) | 12.151 / 11.333 (0.93) | 1216 / 1153 | 525 / 483 |
+| bdd | incremental | 5.40 / 5.80 (1.07) | 1.550 / 1.561 (1.01) | 326 / 327 | 28 / 32 |
+| minilight | incremental | 1.41 / 1.42 (1.01) | 0.511 / 0.501 (0.98) | 312 / 304 | 13 / 16 |
+| bt16 | incremental | 14.37 / 13.51 (0.94) | 12.583 / 11.807 (0.94) | 1163 / 1100 | 525 / 485 |
+
+Pages' GC time is now within 5% of first-fit's or below it.  These
+campaigns are noisy at this load: two configurations running the same
+GC code (pages with and without the barrier reciprocal) differed by up to
+15% in GC time, so single ratios within about 15% are not significant;
+the per-part timings above are the firmer evidence.  An earlier campaign
+on battery (lid closed, a sleep mid-run) is not used.
+
+### 18.26 Pages: the OCaml testsuite and the full benchmarks (checkpoint 5, 2026-12-09)
+
+**OCaml testsuite.**  `VERGC_ALLOC=pages` (`VERGC_MINOR` unset, so pages),
+as testsuite.yml: world.opt and ocamltest built under the mode
+(`ci/build-verified-toolchain.sh`), then `ci/run-testsuite.sh` (`make
+all`, TIMEOUT=300), stw then incremental, one at a time, under
+`caffeinate -i`, on AC power.  Both modes: 2931 passed, 41 skipped of
+3141; stw 55 failed and 3 errors, incremental 54 failed and 4 errors;
+`testsuite_report.py`: 0 new failures in either mode, and 8 expected
+failures now pass in both:
+- the six that pass under first-fit too (§18.21's run of 2026-12-02:
+  eintr.ml bytecode and native, output-complete-obj test.ml 1.1.1 and
+  2.1.1, typing-modules merge_constraint.ml, unboxed-primitive-args
+  test.ml);
+- misc/weaklifetime2.ml, bytecode and native, which pass in pages mode
+  only: under first-fit (ff and akhil) the native program stops on the
+  bridge's check "internal error — unpromoted root" (after the check in
+  incremental, after the full collection in stw; 3 of 3 runs each),
+  while pages writes back the roots minor_rt returns and prints the
+  reference output.  A first-fit follow-up, not investigated here.
+First-fit's run had 2929 passed, 54 failed, 6 errors in both modes; pages
+has the same failures less weaklifetime2's two.  The errors are the
+three statmemprof timeouts (blocking_in_callback native,
+moved_while_blocking bytecode and native, expected failures, in both
+modes) and, in incremental, misc/ephetest.ml native ending with a
+segmentation fault instead of wrong output (an expected failure:
+ephemerons are not implemented); the test's binary segfaults the same
+way under first-fit (ff and akhil) in incremental, 3 of 3, and exits 0
+in stw under all three (in pages stw the suite fails it on its output).  The expected-failure lists are
+unchanged.
+
+**Benchmarks: method.**  The 16 programs of pgc-pages-rt's
+`tools/pages-bench.py` (its sources, heaps and arguments; livegraph at
+32 M words, as in §18.21), native, configurations stock, ff-stw, ff-inc,
+pages-stw, pages-inc and pages with `VERGC_MINOR=akhil` (akhil-stw,
+akhil-inc); 3 interleaved runs (order reversed on the middle run),
+medians; each run started on AC power at a 1-minute load below a limit:
+2.5 at first; the idle Mac's load then stayed above 2.5, so on
+2026-12-09 at 05:50, after 128 of the 336 program runs (all of run 0 and
+16 of run 1), the campaign was stopped and resumed with the limit at 3.5,
+skipping the runs already recorded.  Wall time measured by the driver,
+peak RSS the child's ru_maxrss, GC time and minor pauses from the
+runtime's timers (`VERGC_MAJOR_STATS=1`; not available for stock),
+start-up RSS from an empty program with the same heap and configuration.
+Every output (markbench's timing line masked) is compared with stock's;
+eight of the programs print nothing, so for them the check is an empty
+output and exit code 0.
+
+**Benchmarks: results (campaign c5, 3 runs).**  All 336 program runs
+exited 0 with stock's output.  Load at start: min 1.68, median 2.34, max
+3.45.  Medians:
+
+| Program | stock wall s | ff-stw | pages-stw | akhil-stw | ff-inc | pages-inc | akhil-inc |
+|---|---|---|---|---|---|---|---|
+| hamming | 0.12 | 0.19 | 0.18 | 0.19 | 0.20 | 0.22 | 0.23 |
+| bt16 | 8.80 | 11.51 | 10.23 | 11.61 | 12.21 | 11.40 | 12.78 |
+| bt18 | 44.25 | 55.13 | 48.94 | 56.32 | 60.30 | 57.68 | 61.07 |
+| livemap | 3.53 | 15.90 | 4.53 | 4.58 | 20.22 | 4.92 | 4.99 |
+| livegraph | 2.45 | 2.40 | 2.70 | 2.62 | 4.59 | 5.62 | 5.63 |
+| markbench | 4.18 | 15.86 | 17.00 | 17.05 | 17.23 | 20.95 | 21.58 |
+| minilight | 0.87 | 1.64 | 1.45 | 1.77 | 1.44 | 1.46 | 1.80 |
+| bdd | 3.32 | 6.28 | 5.77 | 6.51 | 5.80 | 5.75 | 6.55 |
+| fft | 2.47 | 4.18 | 4.35 | 4.58 | 4.58 | 4.96 | 5.09 |
+| kb | 2.33 | 3.62 | 3.32 | 3.64 | 3.19 | 3.28 | 3.56 |
+| kb_no_exc | 1.37 | 1.90 | 1.76 | 1.84 | 1.78 | 1.77 | 1.97 |
+| game_of_life | 1.89 | 1.98 | 1.86 | 1.94 | 1.90 | 1.93 | 1.93 |
+| sequence_cps | 1.00 | 3.13 | 3.39 | 4.46 | 2.85 | 3.40 | 4.20 |
+| alloc | 0.48 | 1.52 | 1.29 | 1.74 | 1.32 | 1.32 | 1.76 |
+| durand-kerner-aberth | 0.35 | 0.86 | 0.82 | 1.03 | 0.74 | 0.77 | 0.93 |
+| stress | 0.31 | 0.61 | 1.01 | 1.12 | 0.56 | 1.09 | 1.24 |
+
+| Program | GC s ff / pages / akhil, stw | GC s ff / pages / akhil, inc | minor mean µs ff / pages / akhil, stw | minor mean µs, inc | peak RSS MB stock / ff / pages | start-up RSS MB ff / pages |
+|---|---|---|---|---|---|---|
+| hamming | 0.136 / 0.131 / 0.147 | 0.166 / 0.176 / 0.187 | 2386 / 2512 / 2994 | 2478 / 2617 / 2975 | 32 / 46 / 55 | 2.9 / 20.9 |
+| bt16 | 10.18 / 9.06 / 10.43 | 10.72 / 10.01 / 11.35 | 977 / 890 / 1065 | 950 / 907 / 1084 | 523 / 525 / 483 | 8.9 / 74.9 |
+| bt18 | 49.30 / 43.71 / 50.74 | 52.99 / 50.77 / 54.06 | 1029 / 927 / 1123 | 1082 / 1074 / 1182 | 2253 / 4165 / 2123 | 64.9 / 578.9 |
+| livemap | 14.22 / 2.64 / 2.79 | 18.42 / 2.95 / 3.03 | 19990 / 1984 / 2207 | 25389 / 2050 / 2211 | 191 / 200 / 172 | 2.9 / 28.9 |
+| livegraph | 1.003 / 1.041 / 0.950 | 3.120 / 3.840 / 3.802 | 2863 / 3572 / 2920 | 2849 / 4164 / 3652 | 152 / 199 / 167 | 4.9 / 38.9 |
+| markbench | 15.67 / 16.34 / 16.44 | 17.42 / 21.21 / 21.83 | 3364 / 3759 / 3861 | 3736 / 3730 / 4253 | 799 / 835 / 1143 | 32.9 / 439.9 |
+| minilight | 0.516 / 0.516 / 0.787 | 0.520 / 0.522 / 0.795 | 316 / 316 / 485 | 318 / 317 / 487 | 9 / 13 / 15 | 1.4 / 7.4 |
+| bdd | 1.866 / 1.567 / 2.212 | 1.646 / 1.565 / 2.248 | 393 / 330 / 468 | 346 / 329 / 475 | 19 / 28 / 32 | 1.9 / 12.9 |
+| fft | 2.503 / 2.147 / 2.314 | 3.053 / 2.746 / 2.857 | 1830 / 1655 / 1789 | 1872 / 1619 / 1729 | 172 / 912 / 263 | 8.9 / 121.9 |
+| kb | 1.156 / 1.138 / 1.438 | 1.050 / 1.113 / 1.365 | 591 / 556 / 724 | 532 / 556 / 706 | 8 / 38 / 13 | 1.4 / 7.4 |
+| kb_no_exc | 0.653 / 0.699 / 0.808 | 0.680 / 0.694 / 0.844 | 809 / 839 / 996 | 842 / 830 / 1044 | 9 / 38 / 13 | 1.4 / 7.4 |
+| game_of_life | 0.003 / 0.003 / 0.003 | 0.000 / 0.000 / 0.000 | – | 58 / 158 / 195 | 17 / 18 / 32 | 1.9 / 12.9 |
+| sequence_cps | 1.575 / 1.777 / 2.714 | 1.586 / 1.694 / 2.456 | 274 / 278 / 430 | 276 / 293 / 426 | 3 / 7 / 10 | 1.4 / 7.4 |
+| alloc | 0.841 / 0.808 / 1.255 | 0.835 / 0.831 / 1.274 | 276 / 265 / 411 | 274 / 272 / 418 | 3 / 5 / 10 | 1.4 / 7.4 |
+| durand-kerner-aberth | 0.361 / 0.442 / 0.643 | 0.374 / 0.381 / 0.550 | 296 / 311 / 461 | 307 / 312 / 452 | 3 / 11 / 11 | 1.4 / 7.4 |
+| stress | 0.156 / 0.159 / 0.246 | 0.156 / 0.168 / 0.256 | 310 / 323 / 504 | 314 / 339 / 526 | 7 / 11 / 15 | 1.4 / 7.4 |
+
+(pages' peak RSS is 0.83–1.00 of akhil's, and their start-up RSS is the
+same; inc peak RSS is the stw one ±7%, except livegraph pages 149 MB
+against 167.)
+
+**Pages against akhil-on-pages (the 5% rule: same allocator, verified
+minor collection against akhil's unverified one).**  Pages' wall time is
+0.74–1.03 of akhil's in every program and mode, its GC time 0.64–1.05,
+except **livegraph**: GC time 1.10 (stw; inc 1.01) and minor mean 1.22
+(stw) and 1.14 (inc), confirmed in the 7-run rerun (GC 1.10 / 1.00,
+minor mean 1.20 / 1.17).  So the rule holds everywhere except
+livegraph's minor collection, where the verified minor is 14–22% slower
+per collection than akhil's; elsewhere the verified minor is 3–36%
+faster (minor mean 0.64–0.97).  Not investigated (follow-up).
+
+**Pages against first-fit.**  Wall time:
+- pages faster: bt16 0.89 / 0.93 (stw / inc), bt18 0.89 / 0.96, livemap
+  0.28 / 0.24 (first-fit's minor pauses there reach 437–614 ms; pages'
+  5 ms), minilight 0.88 / 1.02, bdd 0.92 / 0.99, kb 0.92 / 1.03, alloc
+  0.85 / 1.00, hamming stw 0.93, game_of_life 0.94 / 1.02;
+- pages slower: **stress 1.66 / 1.95**, livegraph 1.13 / 1.22, markbench
+  1.07 / 1.22 (GC time 1.04 / 1.22), sequence_cps 1.08 / 1.19, hamming
+  inc 1.11, fft 1.04 / 1.08.
+stress's difference is outside the GC timers (GC time 1.02 / 1.08, 0.16 s
+in all three): it comes with the retained writes (`stress 100000 100`
+does 25.0 M barrier writes; with 0% retained, ff and pages both take
+0.38–0.39 s).  A scratch build with the barrier timed (§18.25's)
+measured 16.4–17.5 ns a write in pages against 10.1–14.6 in ff (stw, 3
+runs): about 0.1 s of the 0.45 s difference; the per-size-class
+reciprocal (§18.25, not applied) did not help (1.18–1.54 s against
+1.16–1.23).  akhil-on-pages is as slow (1.12 / 1.24 s), so this is the
+pages allocator or barrier path, not verification.  The rest is not
+located (follow-up).
+
+Peak RSS: pages is much smaller where first-fit fragments (bt18 0.51,
+fft 0.29, kb 0.35, kb_no_exc 0.35, livegraph 0.75–0.84) and larger on
+small heaps and markbench (1.13–1.77; markbench 1.37).  Start-up RSS is
+5–14× first-fit's (7.4 MB against 1.4 MB at the smallest heap, 579 MB
+against 65 MB for bt18, 440 against 33 for markbench): pages touches its
+initial heap's pages and page table at start-up, first-fit does not.
+Follow-up.
+
+**Both against stock** (wall / peak RSS, ratio of medians; stock has no
+GC timers):
+
+| Program | ff-stw | pages-stw | akhil-stw | ff-inc | pages-inc | akhil-inc |
+|---|---|---|---|---|---|---|
+| hamming | 1.67 / 1.42 | 1.55 / 1.71 | 1.67 / 1.75 | 1.76 / 1.42 | 1.95 / 1.72 | 2.04 / 1.76 |
+| bt16 | 1.31 / 1.01 | 1.16 / 0.92 | 1.32 / 0.93 | 1.39 / 1.01 | 1.30 / 0.93 | 1.45 / 0.93 |
+| bt18 | 1.25 / 1.85 | 1.11 / 0.94 | 1.27 / 0.94 | 1.36 / 1.85 | 1.30 / 1.01 | 1.38 / 1.01 |
+| livemap | 4.50 / 1.04 | 1.28 / 0.90 | 1.30 / 0.91 | 5.73 / 1.04 | 1.39 / 0.95 | 1.41 / 0.96 |
+| livegraph | 0.98 / 1.32 | 1.10 / 1.10 | 1.07 / 1.11 | 1.87 / 1.31 | 2.29 / 0.98 | 2.30 / 1.00 |
+| markbench | 3.79 / 1.05 | 4.07 / 1.43 | 4.08 / 1.43 | 4.12 / 1.05 | 5.01 / 1.43 | 5.16 / 1.43 |
+| minilight | 1.88 / 1.36 | 1.66 / 1.63 | 2.03 / 1.82 | 1.65 / 1.35 | 1.68 / 1.71 | 2.06 / 1.90 |
+| bdd | 1.89 / 1.50 | 1.74 / 1.72 | 1.96 / 1.78 | 1.75 / 1.50 | 1.73 / 1.70 | 1.97 / 1.75 |
+| fft | 1.69 / 5.30 | 1.76 / 1.53 | 1.86 / 1.54 | 1.85 / 5.30 | 2.01 / 1.60 | 2.06 / 1.62 |
+| kb | 1.55 / 4.99 | 1.42 / 1.76 | 1.56 / 1.99 | 1.37 / 4.96 | 1.41 / 1.83 | 1.52 / 2.07 |
+| kb_no_exc | 1.39 / 4.46 | 1.29 / 1.57 | 1.35 / 1.80 | 1.30 / 4.43 | 1.30 / 1.73 | 1.44 / 1.95 |
+| game_of_life | 1.05 / 1.05 | 0.98 / 1.85 | 1.03 / 1.85 | 1.00 / 1.04 | 1.02 / 1.85 | 1.02 / 1.84 |
+| sequence_cps | 3.13 / 2.41 | 3.38 / 3.32 | 4.46 / 3.95 | 2.85 / 2.38 | 3.40 / 3.41 | 4.20 / 4.06 |
+| alloc | 3.18 / 1.92 | 2.69 / 3.38 | 3.63 / 4.07 | 2.75 / 1.92 | 2.75 / 3.38 | 3.68 / 4.08 |
+| durand-kerner-aberth | 2.46 / 3.54 | 2.35 / 3.26 | 2.94 / 3.82 | 2.12 / 3.50 | 2.19 / 3.32 | 2.67 / 3.90 |
+| stress | 1.99 / 1.60 | 3.32 / 2.14 | 3.67 / 2.31 | 1.83 / 1.60 | 3.57 / 2.16 | 4.05 / 2.34 |
+
+Both verified collectors take 0.98–5.7× stock's wall time (markbench,
+sequence_cps, alloc and stress the worst, as in earlier campaigns); pages
+removes first-fit's livemap (4.5–5.7× → 1.3–1.4×) and fft/kb RSS
+(4.5–5.3× → 1.5–1.8×) outliers.
+
+**Worst minor pause: the 7-run rerun (campaign c5w).**  The 3-run
+campaign flagged 18 (program, mode, other) cases where pages' median
+worst pause exceeded first-fit's or akhil's by more than 5%.  The 12
+programs concerned were rerun in all six verified configurations, 7
+interleaved runs (504 program runs, all exit 0 with stock's output;
+load median 2.51, max 3.50, so the absolute times run 5–20% above c5's).
+Median worst minor pause, µs:
+
+| Program | ff-stw | pages-stw | akhil-stw | ff-inc | pages-inc | akhil-inc |
+|---|---|---|---|---|---|---|
+| hamming | 3967 | 5087 | 5096 | 4496 | 4200 | 5752 |
+| bt18 | 7600 | 9204 | 10229 | 9767 | 10910 | 10634 |
+| livemap | 517804 | 5729 | 4766 | 681519 | 5370 | 7232 |
+| livegraph | 5941 | 7454 | 7701 | 5607 | 8462 | 7268 |
+| markbench | 6642 | 6735 | 7153 | 6548 | 7940 | 8904 |
+| bdd | 5044 | 4771 | 5421 | 4937 | 4231 | 4377 |
+| fft | 5006 | 5415 | 7713 | 6246 | 6098 | 7704 |
+| kb | 2268 | 2498 | 3551 | 2796 | 2015 | 3782 |
+| game_of_life | – | – | – | 54 | 169 | 195 |
+| sequence_cps | 1546 | 1795 | 2813 | 2194 | 1858 | 3671 |
+| durand-kerner-aberth | 1617 | 1968 | 3047 | 1665 | 1801 | 2898 |
+| stress | 4963 | 4588 | 5916 | 4663 | 4791 | 5737 |
+
+- Against akhil, 1 of 6 c5 flags holds: livemap stw (1.12 → 1.20); new
+  in c5w: livegraph inc (1.03 → 1.16, with its minor mean, above); bt18 inc
+  (2.60 → 1.03), markbench inc (2.03 → 0.89), livemap inc (1.42 → 0.74),
+  bdd stw and stress inc do not reproduce.
+- Against first-fit, held in both campaigns: hamming stw (1.23 / 1.28),
+  durand-kerner-aberth stw (1.10 / 1.22) and inc (1.19 / 1.08), fft stw
+  (1.71 / 1.08), bt18 inc (1.25 / 1.12), livegraph inc (1.83 / 1.51),
+  markbench inc (2.83 / 1.21), game_of_life inc (58 → 158 µs / 54 → 169:
+  a handful of minor collections; pages' fixed per-minor costs, §18.25);
+  not reproduced: kb, sequence_cps and stress inc; new in c5w: bt18,
+  livegraph, kb and sequence_cps stw (1.10–1.25).
+- In absolute terms pages' worst minor pause is at most 11 ms in every
+  program (c5w), against first-fit's 518–682 ms on livemap.  The flags
+  that hold are 1–4 ms, of the size of the fixed per-minor costs of
+  §18.25 (forwarding array, promoted-words scan, PR #66's
+  update_promoted_objects and minor_heap_reset) plus scheduling noise of
+  a single sample; the worst pause is one sample per run, and flags move
+  between campaigns (8 of 18 did not reproduce, 5 new appeared).
+
+**Follow-ups.**
+1. livegraph: the verified minor collection is 14–22% slower per
+   collection than akhil's on the same allocator (the one breach of the
+   5% rule), and 25–46% slower than first-fit's.
+2. stress: pages (and akhil-on-pages) 1.7–1.9× first-fit's wall time with
+   equal GC time; the barrier explains about a quarter.
+3. Pages' start-up RSS (5–14× first-fit's).
+4. weaklifetime2 under first-fit ("unpromoted root"), above.
+5. §18.25's: PR #66's update_promoted_objects and minor_heap_reset, 3b's
+   nonzero forwarding entries.
+
+The scripts: `bench16.py` (campaign, `--resume`, `table`, `ratios`) and
+the testsuite driver are in the session scratchpad, not the repository;
+no source file changed in checkpoint 5.
+
+### 18.27 Three follow-ups of checkpoint 5 measured (2026-12-10)
+
+Measured only; no repository file changed except this section.  Scratch
+builds (session scratchpad `perf2/`): the generated C and the bridge
+copied, with rdtsc timers around each part (`diag2_patch.py`,
+`bridge2_patch.py`), with the barrier run twice (`var_patch.py`), or
+with memory probes (`mem_patch.py`).  Timers are subtracted for their
+own cost; cycles are TSC cycles at 1.9968 GHz.  Instruction and cycle
+counts come from `/usr/bin/time -l`.  Runs were interleaved, on AC power,
+under `caffeinate -i`, at a 1-minute load below 3.5.
+
+**1. livegraph: the verified minor collection against akhil's.**
+Medians of 5 runs; µs per minor collection (each part's total divided
+by the 145–147 minor collections, including those of full collections).
+
+| part | pages-stw | akhil-stw | pages-inc | akhil-inc | ff-stw |
+|---|---|---|---|---|---|
+| whole collection (bridge) | 3747 | 3211 | 4325 | 3759 | 3079 |
+| bridge: root gathering | 12.8 | 12.9 | 14.2 | 14.0 | 337 |
+| bridge: fwd-array memset | 0 | 77 | 0 | 79 | 76 |
+| bridge: remembered set → roots | – | 355 | – | 364 | – |
+| TopMinor.zero_fwd | 82 | – | 82 | – | – |
+| **TopMinor.count_young** | **608** | – | **630** | – | – |
+| **calloc + TopMinor.fill_roots** | **410** | – | **436** | – | – |
+| promotion (Cheney) | 1351 | 1474 | 1576 | 1710 | 1477 |
+| of which akhil's queue fill | – | 80 | – | 79 | – |
+| update_promoted_objects | 341 | 339 | 546 | 555 | 276 |
+| rewrite_heap_slots | 456 | 478 | 471 | 481 | 463 |
+| root rewrite loop | 102 | 106 | 109 | 110 | 108 |
+| minor_heap_reset | 73 | 75 | 73 | 76 | 63 |
+| minor_rt copy back + free | 10 | – | 10 | – | – |
+| bridge: write-back | 0.01 | 2.5 | 0.01 | 2.5 | – |
+| bridge: promoted_words | 253 | 258 | 383 | 385 | 204 |
+
+Counts per minor collection (one counting run per configuration):
+40,500–40,800 remembered-set entries; 779 roots, 1 of them young; 155,000
+promoted words in 40,500–40,800 blocks.  Each remembered slot holds a
+different young block.
+
+- The gap (stw +536 µs, inc +566 µs) is in the remembered-set passes.
+  Pages reads the table twice before the collection:
+  `TopMinor.count_young` (608 µs, 15 ns an entry), then
+  `TopMinor.fill_roots` into a calloc'd array (410 µs, 10 ns an entry).
+  akhil's bridge reads it once (355 µs, 8.8 ns an entry).  Difference
+  +663 µs.
+- Pages is faster elsewhere: promotion −123 µs (akhil fills its whole
+  queue first: 80 µs), the rest −26 µs.  Sum +524 µs, of the measured
+  +536.
+- Both passes are verified code: `GC.Impl.Pages.TopMinor` (count_young,
+  fill_roots), called by `GC.Impl.Pages.TopMark.minor_run3` (a PR #66
+  module).  The bridge and the adapter (minor_rt, its copy back, the
+  young-root selection, the write-back) cost about 11 µs.
+- Why the first pass costs 15 ns an entry and akhil's 8.8 ns: unknown.
+  Both read each slot in the major heap.
+- Against first-fit, the same passes: first-fit gathers the table as
+  roots in the bridge (337 µs).
+- Estimate, not measured: one pass, like akhil's, would bring pages to
+  about 3,080 µs (stw), below akhil's 3,211.
+
+Options (all need approval: verified code, TopMark is PR #66):
+1. One pass in `minor_run3`: allocate `k0 + tn` (tn bounds the young
+   entries) and let `fill_roots` return the count.  Removes
+   `count_young`.  Changes TopMinor and TopMark's minor_run3 and their
+   proofs.
+2. Leave the table's young values to the collection: promote straight
+   from the slots, as `rewrite_heap_slots` already reads them.  Larger
+   change to Pages.Minor and its spec link.
+
+**2. stress: 1.7–1.9× first-fit's wall time with the same GC time.**
+`stress 100000 100` makes 25,021,414 barrier writes (into the `retain_list`
+reference, a major block); `stress 100000 0` makes none.  Medians of 5
+runs (3 for inc):
+
+| | ff-stw | pages-stw | akhil-stw | ff-inc | pages-inc | akhil-inc |
+|---|---|---|---|---|---|---|
+| wall s, retain 100 | 0.68 | 1.19 | 1.26 | 0.62 | 1.17 | 1.21 |
+| user s | 0.64 | 1.14 | 1.20 | 0.60 | 1.13 | 1.18 |
+| sys s | 0.01 | 0.01 | 0.01 | 0.00 | 0.01 | 0.01 |
+| instructions, G | 6.41 | 8.51 | 8.53 | 6.45 | 8.90 | 8.93 |
+| cycles, G | 2.14 | 3.81 | 3.99 | 2.01 | 3.75 | 3.92 |
+| max RSS MB | 11.0 | 14.8 | 16.0 | 11.0 | 14.9 | 16.1 |
+| page reclaims | 3135 | 4101 | 4404 | 3133 | 4138 | 4433 |
+| page faults (I/O) | 0 | 0 | 0 | 0 | 0 | 0 |
+| wall s, retain 0 | 0.39 | 0.39 | 0.41 | | | |
+| instructions, G, retain 0 | 3.42 | 3.42 | 3.44 | | | |
+
+- Memory is not the gap: about 1,000 more page reclaims (4 MB) and no
+  page faults; sys time is the same.
+- The gap is user-mode work with the barrier: +2.10 G instructions and
+  +1.67 G cycles in stw, 84 instructions and 67 cycles a write (65 in the
+  barrier runs' own plain pair, below).  With no
+  barrier writes (retain 0) pages and ff are equal.
+- The barrier, measured by running it a second time per write (warm, so
+  a lower bound; 3 runs each):
+
+  | per write | instructions | cycles | ns |
+  |---|---|---|---|
+  | ff: modify_field again | +8 | +1.9 | +0.4 |
+  | pages: pages_block_of + write3 again | +107 | +57 | +19 |
+  | of which pages_block_of (a divide) | +23 | +8.6 | +3.0 |
+  | of which passing the 160-byte state by value (`rep movsq`, 20 words) to an empty function | +16 | +40 | +14 |
+
+  So write3's by-value state record costs about 40 cycles a write, the
+  block lookup about 9, write3's body about 8.  The barrier difference
+  (≈55 cycles a write) is 83–85% of the measured 65–67.  The other
+  10–12 cycles a write (15–17%) are not located; the warm second pass may
+  understate the first.
+- §18.26's "the barrier explains about 0.1 s" understated it: an rdtsc
+  pair around the whole call measured 16–17.5 against 10–14.6 ns a
+  write.  The difference counts above put it at ≈0.4 s of the ≈0.5 s.
+- Allocation is not the gap.  Timed per call (the per-allocation build,
+  3 runs): about 200,000 major allocations (promotions), pages alloc_ph
+  13–14 ns, ff 14 ns, about 3 ms in all; akhil's hook (alloc_rt) 30–35
+  ns.  No direct major allocation (alloc3) in either percent.
+- akhil-on-pages pays the same barrier, so this is the pages barrier
+  path, not the verified minor collection.
+
+Options:
+1. Pass the state record by reference to write3 (pointer to `pcs`), or
+   give write3 only the fields it uses (heap, pr, tb, tcap, tn, stk, ovr).
+   Removes the 40-cycle copy.  Changes TopMark.write3's signature and
+   its callers' proofs: **approval needed** (TopMark, PR #66).
+2. Bridge-only, no approval: keep `pages_pcs()` from rewriting the nursery
+   record on every write (it copies `gc_gen_heap.minor` into `vergc_pc`
+   each call).  Saves 3 stores, not the copy: small; not measured.
+3. The divide in pages_block_of (bridge, trusted glue): a reciprocal per
+   size class.  §18.25 tried it: no gain on bdd; on stress 1.18–1.54 s
+   against 1.16–1.23 s.  Not worth it.
+
+**3. Pages start-up memory.**  Memory probes (mach `task_info`,
+resident and footprint) after each start-up step; empty program;
+`MIN_EXPANSION_WORDSIZE` as in the benchmarks.
+
+| step | ff, bt18 heap (4 GiB) | pages, bt18 heap | pages, 32 MiB heap (stress) | pages, 256 MiB (livegraph) |
+|---|---|---|---|---|
+| before | 0.8 | 0.8 | 0.8 | 0.8 |
+| heap, mark stack, nursery, fwd array, queue calloc | +0 | +0 | +0 | +0 |
+| caml_page_table_add (OCaml's page table) | +64.0 | +64.0 | +0.5 | +4.0 |
+| page state calloc (tpm, tw, table, run heads) | – | +0 | +0 | +0 |
+| init3: layout step `init` (one header per page) | – | **+512.0** | **+4.0** | **+32.0** |
+| init3: minor_heap_reset (nursery) | – | +2.0 | +2.0 | +2.0 |
+| at exit (MB resident) | 64.9 | 578.9 | 7.4 | 38.9 |
+
+- `zero_heap` is already skipped (trusted start-up, §18.22): the heap is
+  calloc'd and stays untouched until used.
+- `GC.Impl.Pages.Init.init` writes a header word at the start of every
+  32 KB page.  Each write makes one 4 KB OS page resident: heap/8.  That
+  is the whole difference except the nursery's 2 MB.
+- The nursery's 2 MB: first-fit touches it at its first allocations, so
+  this is not extra over a run.
+- The forwarding array and queue are touched at the first minor
+  collection, in both modes.
+- OCaml's page table (64 MB at 4 GiB) is the same in both modes.
+
+Options:
+1. Lay pages out lazily: write a page's header when the allocator first
+   takes the page, not at start-up.  Start-up then touches nothing per
+   page.  Changes Pages.Init, the page invariant (every page has a
+   header), and the allocator's page-taking and sweep proofs: **approval
+   needed** (verified code).
+2. Keep page headers in the page records (`tpm`) instead of the heap.
+   Removes the per-page heap word for good.  A change of the page layout
+   in the spec: **approval needed**, the largest change.
+3. Larger pages (256 KB): headers touch heap/64 (64 MB at 4 GiB).  A
+   verified parameter (`page_wsize`); also changes size-class waste,
+   sweep units and pause sizes: **approval needed**.
+4. Lay out only the part of the heap in use, and extend the layout as
+   the heap grows.  Heap growth is not modelled: **approval needed**.
+5. No code change: reserve a heap closer to what the program uses.
+   Start-up is heap/8 of the reservation (bt18 reserves 4 GiB and peaks
+   at 2.1 GB in pages).  Pages mode cannot grow the heap, so the
+   reservation must still cover the peak.
+
+Unknown: why count_young's pass costs 15 ns an entry against 8.8 ns for
+akhil's single pass; the last ≈15% of stress's gap; whether option 1 of
+part 1 gives the estimated 3,080 µs.
+
+### 18.28 Fixes 1 and 2 of §18.27: one remembered-set pass, the state by reference (2026-12-10)
+
+Approved by the user for this branch only: changes to
+`GC.Impl.Pages.TopMinor` and `GC.Impl.Pages.TopMark`.  pgc-plug and
+PR #66 are unchanged.  Start-up memory (fix 3) is unchanged.
+
+**What changed.**
+
+- `TopMinor.fill_roots_n` (new): one pass over the table.  It writes the
+  program's young roots `yv`, then the table's young words, into an array
+  with room for the young roots and the whole table (`k0 + n` words), and
+  returns how many it wrote.  Contract: given `tbl_addrs g tv n`,
+  `|yv| = k0` and `k0 + n <= |ra|`, it returns `len = k0 + |ypre_tbl g tv n|`,
+  and the array's first `len` words are `yv ++ ypre_tbl g tv n`.
+- `TopMinor.copy_prefix`, `fill_copy`, `gather_roots` (new).
+  `gather_roots` fills into the queue `q` when `k0 + n` fits in it (the
+  collection uses the queue only later), else into a scratch vector it
+  frees.  It then copies the roots into a vector of exactly their length.
+  Contract: the vector holds `yv ++ ypre_tbl g tv n` and is full; the
+  count is in an out-cell; `q` keeps its length.  Livegraph's table
+  (≈40,500 entries) fits in the queue (262,144 words).
+- `TopMinor.count_young` and `fill_roots` are unchanged.  First-fit's
+  `GC.Impl.FFGen` still uses them, and it is not ours to change here.
+  They are no longer extracted: no extracted function calls them.
+- `TopMark.minor_run3`: contract unchanged.  The body calls
+  `gather_roots` instead of `count_young`, `calloc`, `fill_roots`.
+- `TopMark.write3r` (new): `write3` with the state record behind a
+  reference.  Contract: `write3`'s, plus `R.pts_to cp #q c` in and out;
+  the code reads `c` from `cp`.  Why: the record is 160 bytes, and C
+  passes a struct that large by copying it onto the stack on every call.
+- `TopMark.write3`: contract unchanged.  The body puts `c` in a local
+  cell and calls `write3r`.  The examples still call `write3`.
+- `TopMinor.field_addr` (new, `inline_for_extraction`, `Pure`): the
+  address `o + 8 * vk` with its overflow checks proved in a small
+  context.  `alloc2` and `alloc3` use it; their contracts are unchanged.
+  Why: those two checks in `alloc2` used 64–86% of their rlimit (seed
+  dependent), and in `alloc3` 76%, above the 75% rule.  Now 20% and 48%.
+  The extracted C of `alloc2` and `alloc3` is the same.
+- `crep2`, `crep3`, `end_ok`, `pages_end` and every other contract are
+  unchanged.
+- Bridge (`alloc_gen.c`, trusted glue): the barrier calls
+  `write3r(pages_pcp(), ...)`; `pages_pcp()` stores the nursery record
+  in `vergc_pc`, as `pages_pcs()` does, and returns its address.
+
+**Verification.** No admits or assumes; rlimits 20 and 40.  No-retry
+checks (`--z3refresh`, as the Makefile's impl flags) with query stats:
+TopMinor and TopMark at seeds 0, 1, 2; their dependents at seed 0
+(FFGen, CodeExample, TopRt, CodePagesExample, TopRtExample, CodeEnd,
+Gen.Impl.Extract).  All pass.  Largest share of a query's rlimit:
+TopMinor 24% (`yalloc2`/`alloc2`), TopMark 48% (`alloc3`); new
+functions below 20%.  Extracted and snapshot updated: only the functions
+above changed in `GC_Gen_Impl.{c,h}`.  The runtime rebuilt.  The local
+suites (`tests/`: pages stw and incremental, compare, ff; bytecode and
+native, `VERGC_CHECK_NURSERY=1`) pass.
+
+**Measurements.** Scratch builds outside the repository (session
+scratchpad `perf2/`, `ck7/`): "before" is the code of cc5cc3f7 (the
+§18.27 builds and the checkpoint-5 binaries), "after" this change.
+Before and after interleaved, 5 runs each, on AC power, under
+`caffeinate -i`, at a 1-minute load below 3.5, nothing else running.
+
+*livegraph, per part* (µs per minor collection, medians; timed builds
+as in §18.27):
+
+| part | pages-stw before | after | akhil-stw | pages-inc before | after | akhil-inc |
+|---|---|---|---|---|---|---|
+| whole collection (bridge) | 3877 | **3113** | 3210 | 4568 | **3831** | 3848 |
+| count_young | 635 | – | – | 646 | – | – |
+| calloc + fill_roots | 431 | – | – | 444 | – | – |
+| gather_roots (one pass + copy) | – | **476** | – | – | **514** | – |
+| akhil: bridge table → roots | – | – | 364 | – | – | 359 |
+| zero_fwd | 87 | 81 | – | 85 | 87 | – |
+| promotion | 1377 | 1268 | 1480 | 1596 | 1537 | 1740 |
+| update_promoted_objects | 349 | 333 | 336 | 601 | 572 | 562 |
+| rewrite_heap_slots | 471 | 472 | 477 | 499 | 507 | 502 |
+| minor_heap_reset | 79 | 76 | 75 | 76 | 77 | 74 |
+
+(akhil columns: the after build; akhil's code is unchanged.)  Counts
+per collection, the same before and after: 40,543 (stw) and 40,797 (inc)
+table entries, 779 roots (1 young), 155,268 / 156,587 promoted words.
+
+- The table passes went from 1066 to 476 µs (stw) and 1090 to 514 µs
+  (inc): 11.7 and 12.6 ns an entry, against akhil's 8.8–9.0 ns.
+- Promotion also dropped, by 109 and 59 µs.  Cause not measured; the queue
+  is warm after serving as scratch space, but that is a guess.
+- The whole collection is now 3% below akhil's (stw) and equal (inc) in
+  these timed builds.
+
+*Barrier* (stress 100000 100, stw, 25,021,414 writes; run-twice
+differences as in §18.27, from `/usr/bin/time -l` counts):
+
+| per write | instructions | cycles |
+|---|---|---|
+| pages barrier again, before | +107.0 | +55.9 |
+| pages barrier again, after | +110.0 | +27.7 |
+| ff modify_field again | +8.0 | +2.9 |
+| pages − ff, whole run, before | +83.7 | +62.7 |
+| pages − ff, whole run, after | +92.7 | +26.2 |
+
+- The change saves 36.5 cycles a write and adds 9 instructions a write
+  (`write3r` loads the fields through the pointer).
+- After: the barrier's difference to ff (24.8 cycles) is 95% of the
+  remaining gap (26.2).  It is the block lookup's divide (§18.27: ≈9)
+  and write3r's body; not split further.
+
+*Benchmarks* (6 programs; medians of 5; "before" = pagesB):
+
+| | ff-stw | pages-stw | akhil-stw | before | ff-inc | pages-inc | akhil-inc | before |
+|---|---|---|---|---|---|---|---|---|
+| **wall s** | | | | | | | | |
+| livegraph | 2.36 | 2.49 | 2.45 | 2.73 | 4.49 | 5.17 | 5.13 | 5.52 |
+| stress | 0.54 | 0.81 | 0.83 | 0.97 | 0.51 | 0.76 | 0.83 | 1.00 |
+| bdd | 5.02 | 5.06 | 5.75 | 5.27 | 4.86 | 4.94 | 5.85 | 5.52 |
+| minilight | 1.35 | 1.40 | 1.53 | 1.33 | 1.32 | 1.35 | 1.58 | 1.33 |
+| bt16 | 10.53 | 9.96 | 11.20 | 9.89 | 11.55 | 11.01 | 12.36 | 10.92 |
+| markbench | 14.87 | 15.56 | 15.43 | 16.01 | 15.62 | 18.86 | 19.08 | 19.02 |
+| **GC s** | | | | | | | | |
+| livegraph | 0.996 | 0.965 | 0.955 | 1.039 | 3.060 | 3.619 | 3.581 | 3.768 |
+| stress | 0.148 | 0.146 | 0.230 | 0.143 | 0.141 | 0.155 | 0.226 | 0.145 |
+| bdd | 1.411 | 1.402 | 2.062 | 1.374 | 1.353 | 1.388 | 2.105 | 1.464 |
+| minilight | 0.478 | 0.490 | 0.666 | 0.469 | 0.462 | 0.471 | 0.684 | 0.459 |
+| bt16 | 9.347 | 8.820 | 10.039 | 8.751 | 10.135 | 9.654 | 10.987 | 9.592 |
+| markbench | 14.678 | 14.810 | 14.955 | 14.944 | 15.767 | 19.195 | 19.404 | 19.234 |
+| **minor pause mean µs** | | | | | | | | |
+| livegraph | 2894 | 3050 | 3024 | 3614 | 2908 | 3546 | 3483 | 4256 |
+| stress | 300 | 295 | 471 | 290 | 284 | 314 | 463 | 293 |
+| bdd | 297 | 295 | 436 | 289 | 284 | 291 | 444 | 307 |
+| minilight | 293 | 300 | 410 | 287 | 282 | 286 | 418 | 278 |
+| bt16 | 894 | 869 | 1026 | 859 | 893 | 876 | 1048 | 867 |
+| markbench | 3231 | 3283 | 3558 | 3342 | 3326 | 3460 | 3677 | 3390 |
+| **worst minor pause µs** | | | | | | | | |
+| livegraph | 4985 | 4910 | 5553 | 5539 | 4350 | 5356 | 5602 | 9033 |
+| stress | 4358 | 4331 | 5608 | 4450 | 4333 | 4479 | 5390 | 4403 |
+| bdd | 4167 | 4384 | 4213 | 4323 | 4038 | 4056 | 3860 | 3930 |
+| minilight | 2411 | 2048 | 3173 | 1971 | 2099 | 1917 | 2933 | 1984 |
+| bt16 | 3894 | 6364 | 6522 | 5027 | 3770 | 4557 | 6616 | 5557 |
+| markbench | 5204 | 5704 | 6674 | 8074 | 5394 | 6131 | 7418 | 5440 |
+
+All 240 runs exited 0 with stock's output.  Load at start: median 2.28,
+max 3.50.
+
+- livegraph: the minor pause is now pages/akhil 1.01 (stw) and 1.02
+  (inc); before 1.19 and 1.22.  The one breach of the 5% rule in
+  §18.26 is gone.  GC time pages/akhil 1.01 in both modes.
+- stress: wall pages/ff 1.50 (stw) and 1.49 (inc); before 1.80 and
+  1.96.  GC time is equal.  The rest is the barrier (above).
+- Mean minor pause pages/akhil ≤ 1.02 on all six, both modes; GC time
+  pages/akhil ≤ 1.01.
+- Worst pause: pages above akhil's by more than 5% in one case, bdd
+  inc (4056 against 3860, 1.05).  Against ff: bt16 stw 1.63 and inc
+  1.21, bdd stw 1.05, markbench 1.10 and 1.14, livegraph inc 1.23.  akhil is above ff
+  there too.  §18.26 found such single-run maxima mostly not
+  reproducible; not rerun here.
+- markbench inc: pages 18.86 s against ff 15.62 s (GC 19.2 against
+  15.8).  Pages before (19.02) and akhil (19.08) are the same: not
+  caused by this change, and pages ≤ akhil.  Cause not investigated.
+- minilight wall, pages after against before, is 1.40 against 1.33 (stw)
+  with GC time 0.490 against 0.469.  Within the run-to-run spread of
+  §18.25 (±15% at this load); not investigated.
+
+*OCaml testsuite, pages mode* (VERGC_ALLOC=pages, after the change,
+ci/run-testsuite.sh):
+
+| mode | passed | failed | new failures | skipped | considered | time |
+|---|---|---|---|---|---|---|
+| stw | 2931 | 58 (all expected) | 0 | 41 | 3141 | 55 min |
+| incremental | 2931 | 58 (all expected) | 0 | 41 | 3141 | 64 min |
+
+- Both toolchain builds and both runs exited 0.
+- The 8 expected failures that pass are the same 8 as in §18.26.
+- The failure lists equal §18.26's line for line, in both modes.  That
+  includes ephetest.ml native in incremental mode, a signal 11.  It
+  is on ci/expected-failures.txt.
+
+Unknown: why the one pass costs 11.7–12.6 ns an entry against akhil's
+8.8–9.0; why promotion got faster after the change; the split of the
+remaining 25 cycles a write between the block lookup and write3r's
+body, after the change.
+
+### 18.29 Weak references, ephemerons and finalisers: refused at creation (2026-12-10)
+
+Cherry-picked from `sheera/verified-promotion-runtime` (commit 14bbb655),
+where this is §18.22.  In this section "this branch" means that branch.
+Pages had the same gap: `pages_minor` writes every young root back with
+no check.
+
+**Symptom.**  `tests/misc/weaklifetime2.ml`, native, built with
+`ci/run-verified.sh`, stopped with "internal error — unpromoted root".
+On this branch: 3 runs of each of ff and akhil, stw and incremental, 12 of
+12 stopped.  In stw the check that fired was "after full collection"
+(`rewrite_root_from_forwarding`); in incremental it was "after check"
+(`write_back_rewritten_roots`).
+
+**The root** (measured with a temporary env-gated print, now removed; all
+four configurations alike).  Root 690 of 720, at collection 4 (stw, the
+full collection) or 3 (incremental, a minor collection):
+- its slot was a C local root (`CAMLparam`/`CAMLlocal`), found on
+  `Caml_state->local_roots`;
+- its value was a nursery address; the word before it was not a header
+  (it read as a pointer), so it named no block;
+- the same value was field 2 (the key) of three major ephemerons, the
+  test's three weak arrays at one index;
+- `ephe_ref_table` had 1497 entries: nothing empties it.
+
+**Cause.**  Read in the code:
+- `Weak.set` of a young value into a major weak array adds the field to
+  `ephe_ref_table` (weak.c `do_set`, 206-212).
+- Stock 4.14 fixes these fields at every minor collection (stock
+  minor_gc.c): a key whose block was promoted is rewritten to the copy, and
+  a dead key and its data become `caml_ephe_none` (379-398); young data of
+  a live ephemeron is promoted (`caml_oldify_mopup`, 326-352); the table is
+  emptied (425).
+- The patched runtime keeps that code under `#if 0`
+  (`runtime_gen.patch`), and `alloc_gen.c` has no ephemeron code.  So after
+  a minor collection a key kept its old nursery address.
+- `Weak.get` copies the key into the `CAMLlocal v` of `optionalize`
+  (weak.c 326) and then calls `caml_alloc_small`, which can start the next
+  minor collection.  That local root then held an address that was no
+  longer a block, so no collection promoted it, and the write-back stopped.
+  That the slot was this `v` is inferred: it was a local root holding a
+  weak key, and `Weak.get` is the only call in the test that copies a key
+  into a local root and allocates.
+- The major side has the same gap (read; one case measured).  Ephemerons
+  are `Abstract_tag` blocks (251, `no_scan_tag`; `GC.Impl.MarkBounded.fst`
+  82-88), so the verified mark does not scan them.  It does not clear keys
+  whose blocks it frees (stock's `Phase_clean`, major_gc.c 831, 856-870),
+  and it does not keep an ephemeron's data alive (stock's `mark_ephe_aux`,
+  498).  With the minor side patched in a trial (since removed), stw (ff
+  and akhil) showed one local root inside a free major block at collection
+  22: a weak key whose block had been swept.
+
+**Why "fail early" did not hold.**  The trusted list (above) says
+finalisers, weak references and ephemerons fail early, citing commit
+e56328ed.  That commit added `VERGC_UNSUPPORTED` to `caml_ephemeron_create`
+and `generic_final_register`.  It is only on the branch
+`sheera/unsupported-weak-finalise-roots` (one commit on 5623c7f6); neither
+this branch nor `origin/main` contains it.  On this branch the only
+fail-early checks were PR #38's `VERGC_STOCK_GC_UNREACHABLE` (stock
+collector entry points) and `Obj.truncate`.  So `Weak.create` and
+`Weak.set` ran.
+
+**Pages had the same hidden problem** (pgc-pinc `alloc_gen.c`, read
+only).  It has no ephemeron code either.  `pages_minor` writes every young
+root back with no check (`*py_locs[i] = py_vals[i]`), and the first-fit
+write-backs are skipped under `alloc_pages`.  `GC.Impl.Pages.TopRt.minor_rt`
+requires the young roots to be the model's young roots (`yv == LV.yroots
+...`); a stale address breaks that trusted condition.  What pages wrote
+into the slot is unknown (not built there).  The test ignores the result
+of `Weak.get`, which may be why its output was still right.
+
+**PR #66 has the same gap** (pgc-plug, branch `sheera/gc-plug` at
+7cf9e508, read only; `gh` is not installed, so not checked against
+GitHub).  Its `alloc_gen.c` has no ephemeron code; `scan_minor_root`,
+`collect_minor_roots_and_refs` and the write-backs do not differ from this
+branch's; its `runtime_gen.patch` was byte-identical to this branch's
+before the change below.
+
+**Decision (the user's, 2026-12-10).**  The verified collector does not
+support weak references, ephemerons or finalisers.  The bridge does not
+get partial support; their creation is refused.
+
+**Change (`runtime_gen.patch`, next to `VERGC_STOCK_GC_UNREACHABLE` in
+misc.h).**
+- `VERGC_NO_WEAK()`: "verified gen GC: weak references and ephemerons are
+  not supported", called first in `caml_ephemeron_create` (weak.c 112).
+  Every ephemeron and weak array is made there: `caml_ephe_create`
+  (`Obj.Ephemeron.create`, so `Ephemeron.K1`, `K2`, `Kn`) and
+  `caml_weak_create` (`Weak.create`) call it.
+- `VERGC_NO_FINALISERS()`: "verified gen GC: finalisers are not
+  supported", called first in `generic_final_register` (finalise.c 356),
+  which `caml_final_register` (`Gc.finalise`) and
+  `caml_final_register_called_without_value` (`Gc.finalise_last`) call.
+- Both come before argument checks, so even an invalid call stops.
+- The compiler, `ocamltest` and the tools use none of these (grep of their
+  sources), so the toolchain still runs on this runtime.
+
+Measured after a rebuild of every runtime variant: weaklifetime2 stops at
+once with the new message, bytecode and native, under ff and akhil, stw
+and incremental.  `Ephemeron.K1.make`, `K2.make`, `Kn.make`,
+`Obj.Ephemeron.create`, `Weak.create`, `Gc.finalise` and
+`Gc.finalise_last` each stop at once with their message; a program using
+none of them runs.
+
+Custom blocks' C finalisers (`custom_operations.finalize`) are a different
+mechanism and are not covered here.  Whether the verified collector runs
+them is not checked.
+
+**OCaml testsuite (2026-12-10, `VERGC_MINOR` unset so ff,
+`VERGC_CHECK_HEAP=1`, stw then incremental, under `caffeinate -i` on AC
+power).**  Both modes: 2912 passed, 77 failed (60 expected, 17 new), 41
+skipped, of 3141.  Against the 2026-12-02 first-fit run (2929 passed), the
+only changes are these 17 new failures, the same in both modes.  The 6
+tests that newly passed on 12-02 pass again.
+
+| Test | Modes | Uses | Message |
+|---|---|---|---|
+| backtrace/backtraces_and_finalizers.ml | native | `Gc.finalise` | finalisers |
+| basic/opt_variants.ml | native, bytecode | `Weak.Make` | weak |
+| lib-bigarray/weak_bigarray.ml | native, bytecode | `Weak.create` | weak |
+| lib-hashtbl/htbl.ml | native, bytecode | `Ephemeron.K1/K2/Kn.Make` | weak |
+| lib-marshal/intern_final.ml | native, bytecode | `Gc.create_alarm` (uses `Gc.finalise`) | finalisers |
+| misc/ephe_infix.ml | native, bytecode | `Weak.create`, `Ephemeron.K1` | weak |
+| misc/ephe_issue9391.ml | native, bytecode | `Ephemeron.K1.create` | weak |
+| misc/finaliser.ml | native, bytecode | `Gc.finalise`, `Gc.finalise_last` | finalisers |
+| misc/weaktest.ml | native, bytecode | `Weak.Make`, `Gc.create_alarm` | weak |
+
+Each is a signal 6 abort; its output holds the message in the last column
+(read from the `_ocamltest` outputs).  I read each source: all use weak
+arrays, ephemerons or finalisers.
+
+Expected failures that now stop on the new messages: alloc_async,
+callstack, opaque (`Gc.finalise`); ephe-c-api/test, ephe_infix_new,
+ephetest, ephetest2, ephetest2_new, ephetest3, ephetest_new, weaklifetime,
+weaklifetime2, pr5233, t340-weak, t350-heapcheck.  They failed before too.
+Why each failed on 12-02 is unknown: those logs are gone.
+
+The 17 are now in `ci/expected-failures.txt` (they fail in both modes, so
+not in `expected-failures-incremental.txt`), each test under the comment
+"uses weak references, ephemerons or finalisers: refused at creation
+(§18.29)".  `ci/testsuite_report.py` on both logs then reports 0 new
+failures (exit 0); the 6 newly passing tests are still listed.
+
+**On this branch, pages mode (2026-12-11).**  The patch applies to a
+clean 4.14.2 tree (`git apply`, exit 0).  The runtime was rebuilt with it.
+- weaklifetime2 with `VERGC_ALLOC=pages`, `ci/run-verified.sh`: bytecode
+  and native, stw and incremental, each stops at once (2-3 s for both
+  variants) with "weak references and ephemerons are not supported".
+  `Gc.finalise` stops with "finalisers are not supported".  A program
+  using neither runs and prints the right result.
+- OCaml testsuite, `VERGC_ALLOC=pages`, stw then incremental, one at a
+  time, under `caffeinate -i` on AC power:
+
+| mode | passed | failed | new failures | skipped | considered | time |
+|---|---|---|---|---|---|---|
+| stw | 2912 | 77 (all expected) | 0 | 41 | 3141 | 96 min |
+| incremental | 2912 | 77 (all expected) | 0 | 41 | 3141 | 103 min |
+
+- `ci/testsuite_report.py` on each log (incremental with both
+  expected-failure files): 0 new failures, exit 0.
+- Against §18.28's run, 19 test variants newly fail, the same 19 in both
+  modes: the 17 added entries, and weaklifetime2 bytecode and native.
+  weaklifetime2 was already expected; it passed in pages mode before.
+  Each is a signal 6 abort in both logs.
+- In the incremental run each of the 19 printed the refusal message in its
+  `_ocamltest` output.  The stw run's output files were overwritten by the
+  incremental run, so for stw only the signal 6 is read.
+- Each source uses weak arrays, ephemerons or finalisers (grep):
+  backtraces_and_finalizers (`Gc.finalise`), opt_variants (`Weak.Make`),
+  weak_bigarray (`Weak.create`), htbl (`Ephemeron.K1/K2/Kn.Make`),
+  intern_final (`Gc.create_alarm`, which uses `Gc.finalise`), ephe_infix
+  (`Weak.create`, `Ephemeron.K1`), ephe_issue9391 (`Ephemeron.K1.create`),
+  finaliser (`Gc.finalise`, `Gc.finalise_last`), weaklifetime2
+  (`Weak.create`), weaktest (`Weak.Make`, `Gc.create_alarm`).
+- The 6 expected failures that pass are the same in both modes (eintr ×2,
+  output-complete-obj ×2, merge_constraint, unboxed-primitive-args).  The
+  other 2 of §18.28's 8 were weaklifetime2.
+### 18.30 Young words as the runtime stores them (pages wrappers, 2026-12-12)
 
 **What changed.**  The model's young pointer is a nursery offset
 (`Word.is_young_w`: aligned, `8 <= w < minor_heap_size`), but OCaml stores
@@ -5029,7 +6494,7 @@ unchanged, and `alloc2`'s and `alloc3`'s Fill still use them.
 **Latent in first-fit.**  `GC.Impl.FFGen.writeg` (its remember test) and
 `allocg`'s Fill still test the raw word with `TM.young_u64`.  No runtime
 calls `GC.Impl.FFGen` today, so this is latent; it is to be fixed when
-FFGen is connected to a runtime.  **Fixed** on 2026-12-14 (§18.21, D1):
+FFGen is connected to a runtime.  **Fixed** on 2026-12-14 (§18.31, D1):
 both now test `TM.young_tr`.
 
 **Ported from pgc-pinc 0e02a2f5: `field_addr` only.**  `alloc2` and
@@ -5096,7 +6561,7 @@ considered 3141 tests, with 2929 passed, 54 failed and 6 errors.  No failure
 was new; all 66 expected failures are listed, and 6 of them now pass.  The
 smoke tests passed, and no known gaps were reported.
 
-### 18.21 Plan: the first-fit runtime on `FFGen` (route D, 2026-12-14)
+### 18.31 Plan: the first-fit runtime on `FFGen` (route D, 2026-12-14)
 
 This section is a plan; checkpoint D1 below is the only part built.
 Route D is from the scoping note (`unify-notes/scoping.md`, option (D)).
@@ -5536,7 +7001,7 @@ Checks:
   the snapshot byte for byte.
 - **Darwin.**  The generational `verify` prerequisite of `extract` does not
   finish here.  The generational `.depend` puts the Darwin timeout
-  `GC.Gen.Run.NurseryFrame` (§18.20) under `GC.Spec.Top.TrIP`, although
+  `GC.Gen.Run.NurseryFrame` (§18.30) under `GC.Spec.Top.TrIP`, although
   `TrIP` does not import it, and `NurseryFrame` is not in
   `Extract`'s closure (`fstar --dep`).  So the extraction was run as
   `gmake -o verify -o ../_cache/GC.Gen.Impl.Extract.fst.checked snapshot`.

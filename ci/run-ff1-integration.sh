@@ -3,7 +3,7 @@
 # bytecode, and `make test-native`) with VERGC_FF=1, in the major mode
 # VERGC_MAJOR gives (stw if unset).  The default is VERGC_FF=0; this runs the
 # first-fit collector driven through the verified FFGen/FFRt wrappers
-# (design doc §18.21, route D).
+# (design doc §18.31, route D).
 #
 #   make -C generational/ocaml-integration setup     (once)
 #   VERGC_MAJOR=incremental sh ci/run-ff1-integration.sh [LOGDIR]

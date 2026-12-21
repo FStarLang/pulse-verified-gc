@@ -211,10 +211,11 @@ verify: check-orphans $(VERIFY_CHECKED)
 CUSTARD_ENTRY_MODS = \
   GC.Gen.Impl GC.Gen.Impl.Barrier GC.Gen.Impl.MinorHeap GC.Gen.Impl.Cheney GC.Gen.Impl.UpdatePtrs \
   GC.Impl GC.Impl.Allocator GC.Impl.MarkBounded \
-  GC.Impl.FFGen GC.Impl.FFRt
+  GC.Impl.FFGen GC.Impl.FFRt \
+  GC.Impl.FFMinorGen GC.Impl.Pages.TopMark GC.Impl.Pages.TopRt
 
-# The first-fit code as the runtime will drive it under VERGC_FF=1 (design
-# doc §18.21): GC.Impl.FFRt (init_rt, alloc_rt, grow_rt, minor_rt, start_rt,
+# The first-fit code as the runtime drives it under VERGC_FF=1 (design
+# doc §18.31): GC.Impl.FFRt (init_rt, alloc_rt, grow_rt, minor_rt, start_rt,
 # sweep_rt, finish_rt, full_rt, phase_rt) and, through it, GC.Impl.FFGen
 # (allocg, writeg, yallocg, sliceg, ...).  They keep their module prefix in
 # C, and so do the modules below them whose names clash with akhil's:
@@ -225,13 +226,30 @@ CUSTARD_ENTRY_MODS = \
 # length, is the public GC_Impl_Pages_TopMinor_fsz, which krmlinit.c can
 # reset from the runtime's nursery size; internal, it is a static folded
 # from the spec's 2048-byte nursery).  The checked files come from the
-# top-level verify, through GC.Gen.Impl.Extract.  (pgc-pinc does the same
-# for the pages code.)
+# top-level verify, through GC.Gen.Impl.Extract.
+
+# Our first-fit minor collection (design doc §18.20), which the bridge calls
+# under VERGC_MINOR=ff.  It and the modules it calls (GC.Impl.FFMinor,
+# GC.Impl.FFForward) keep their module prefix in C: their functions
+# (`minor_collect`, `scan_loop`, `scan_one`, `forward_if_minor`, ...) share
+# names with akhil's, which are extracted without a prefix.  The checked
+# file comes from the top-level verify (it is in ../mark-and-sweep/impl).
+FF_CHECKED = $(CACHE_DIR)/GC.Impl.FFMinorGen.fst.checked
+
+# The pages code as the runtime drives it under VERGC_ALLOC=pages (design
+# doc §18.22): GC.Impl.Pages.TopRt (alloc_rt, grow_rt, minor_rt, sweep_rt,
+# full_rt, phase_rt) and GC.Impl.Pages.TopMark (init3, write3, start3,
+# slice3, ...), whose minor collection is GC.Impl.Pages.Minor, our verified
+# page promotion.  They keep their prefix for the same reason, and so do the
+# modules below them whose names clash with akhil's (see the bundle below).
+# Their checked files come from the top-level verify too, through
+# GC.Gen.Impl.Extract.
 
 # The modules extracted without their prefix.  GC.Spec.Heap is not one: it
-# put no symbol in the C before the first-fit code, and FFGen's `writeg`
-# calls its `hd_address`, which would clash with GC.Impl.Heap's (KaRaMeL
-# would rename akhil's to hd_address0); with its prefix it is
+# put no symbol in the C before the first-fit and pages code, and FFGen's
+# `writeg` and the pages wrappers call its `hd_address`, which would clash
+# with GC.Impl.Heap's (KaRaMeL would rename akhil's to hd_address0); with
+# its prefix it is
 # GC_Spec_Heap_hd_address, in the spec bundle.
 ALL_KRML_MODS = \
   GC.Gen.Impl GC.Gen.Impl.Barrier GC.Gen.Impl.MarkSlice GC.Gen.Impl.MinorHeap GC.Gen.Impl.Cheney \
@@ -248,13 +266,16 @@ CUSTARD_KRML = $(OUTPUT_DIR)/Custard.krml
 
 # --- .krml extraction rule --------------------------------------------------
 
-# GC.Impl.FFRt is not a dependency of GC.Gen.Impl.Barrier, and with
-# --ext fly_deps F* takes one file, so the root is GC.Gen.Impl.Extract, which
-# names both.
-$(CUSTARD_KRML): verify $(CACHE_DIR)/GC.Gen.Impl.Extract.fst.checked | $(OUTPUT_DIR)
+# GC.Impl.FFRt, GC.Impl.FFMinorGen and GC.Impl.Pages.TopRt are not
+# dependencies of GC.Gen.Impl.Barrier, and with --ext fly_deps F* takes one
+# file, so the root is GC.Gen.Impl.Extract, which names them all.
+$(CUSTARD_KRML): verify $(FF_CHECKED) $(CACHE_DIR)/GC.Gen.Impl.Extract.fst.checked | $(OUTPUT_DIR)
 	$(FSTAR) --odir $(OUTPUT_DIR) --codegen KrmlC --custard_split \
 	  $(addprefix --custard_entry_module ,$(CUSTARD_ENTRY_MODS)) \
 	  GC.Gen.Impl.Extract.fst
+
+$(FF_CHECKED):
+	$(MAKE) -C .. _cache/GC.Impl.FFMinorGen.fst.checked
 
 # --- KaRaMeL bundling (.krml → C) ------------------------------------------
 #
@@ -266,10 +287,19 @@ $(CUSTARD_KRML): verify $(CACHE_DIR)/GC.Gen.Impl.Extract.fst.checked | $(OUTPUT_
 # API (public in header): GC.Gen.Impl, GC.Gen.Impl.Barrier, GC.Gen.Impl.MinorHeap, GC.Impl, GC.Impl.Allocator,
 #                         GC.Impl.FFRt, GC.Impl.FFGen (prefixed: GC_Impl_FFRt_minor_rt,
 #                         GC_Impl_FFGen_writeg, ...),
+#                         GC.Impl.FFMinorGen (prefixed: GC_Impl_FFMinorGen_minor_collect),
 #                         GC.Impl.FFMinor, GC.Impl.FFForward (public only so that they keep their
-#                         prefix; see CUSTARD_ENTRY_MODS),
-#                         GC.Impl.Pages.TopMinor (public so that its global `fsz` is
-#                         GC_Impl_Pages_TopMinor_fsz)
+#                         prefix: as internal functions KaRaMeL would give them the short names
+#                         and rename akhil's minor_collect, scan_loop, forward_if_minor instead),
+#                         GC.Impl.Pages.TopRt, GC.Impl.Pages.TopMark (prefixed: GC_Impl_Pages_TopRt_minor_rt,
+#                         GC_Impl_Pages_TopMark_write3, ...),
+#                         GC.Impl.Pages.Minor, GC.Impl.Pages.Cheney, GC.Impl.Pages.Forward (public only
+#                         to keep their prefix, as FFMinor's: else akhil's minor_collect, scan_loop,
+#                         scan_one, forward_if_minor become minor_collect0, ...),
+#                         GC.Impl.Pages.TopMinor (public so that its global `fsz`, the forwarding
+#                         array's length, is GC_Impl_Pages_TopMinor_fsz, which krmlinit.c resets from
+#                         the runtime's nursery size; internal, it is a static folded from the spec's
+#                         2048-byte nursery)
 # Internal (static):      Cheney, Promote, UpdatePtrs, Mark, Sweep, Fields, ...
 # Hidden (no C output):   Spec modules, Prims, FStar, Pulse
 #
@@ -279,7 +309,7 @@ $(CUSTARD_KRML): verify $(CACHE_DIR)/GC.Gen.Impl.Extract.fst.checked | $(OUTPUT_
 KRML_FLAGS = \
   -tmpdir $(EXTRACT_DIR) \
   -skip-compilation -skip-linking \
-  -bundle 'GC.Gen.Impl+GC.Gen.Impl.Barrier+GC.Gen.Impl.MinorHeap+GC.Gen.Impl.Cheney+GC.Gen.Impl.UpdatePtrs+GC.Impl+GC.Impl.Allocator+GC.Impl.MarkBounded+GC.Impl.FFGen+GC.Impl.FFRt+GC.Impl.FFMinor+GC.Impl.FFForward+GC.Impl.Pages.TopMinor=GC.Gen.Impl.*,GC.Impl.*,Pulse.Lib.Array[rename=GC_Gen_Impl]' \
+  -bundle 'GC.Gen.Impl+GC.Gen.Impl.Barrier+GC.Gen.Impl.MinorHeap+GC.Gen.Impl.Cheney+GC.Gen.Impl.UpdatePtrs+GC.Impl+GC.Impl.Allocator+GC.Impl.MarkBounded+GC.Impl.FFGen+GC.Impl.FFRt+GC.Impl.FFMinorGen+GC.Impl.FFMinor+GC.Impl.FFForward+GC.Impl.Pages.TopRt+GC.Impl.Pages.TopMark+GC.Impl.Pages.Minor+GC.Impl.Pages.Cheney+GC.Impl.Pages.Forward+GC.Impl.Pages.TopMinor=GC.Gen.Impl.*,GC.Impl.*,Pulse.Lib.Array[rename=GC_Gen_Impl]' \
   -bundle 'GC.Spec.ZeroAddr=GC.Spec.ZeroAddr' \
   -bundle 'GC.Gen.Base,GC.Spec.*,GC.Lib.Header,GC.Lib.Address' \
   $(foreach m,$(ALL_KRML_MODS),-no-prefix $(m)) \

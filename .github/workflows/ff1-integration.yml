@@ -2,7 +2,7 @@ name: Integration tests, VERGC_FF=1
 
 # The integration tests (generational/ocaml-integration/tests: `make test`,
 # bytecode, and `make test-native`) with VERGC_FF=1: the first-fit collector
-# driven through the verified FFGen/FFRt wrappers (design doc §18.21, route D).
+# driven through the verified FFGen/FFRt wrappers (design doc §18.31, route D).
 # The default stays VERGC_FF=0, which testsuite.yml covers (the same tests,
 # then OCaml's testsuite); this job adds the VERGC_FF=1 runs, in both major
 # modes.

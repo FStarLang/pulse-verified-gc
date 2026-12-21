@@ -28,8 +28,12 @@ bool     vergc_ff_slice(uint64_t budget);
 extern size_t vergc_ff_last_roots;
 
 /* Called by runtime/weak.c and runtime/finalise.c at creation: fatal with
- * VERGC_FF=1, nothing otherwise. */
+ * VERGC_FF=1 or VERGC_ALLOC=pages, nothing otherwise. */
 void     vergc_no_weak(void);
 void     vergc_no_finalisers(void);
+
+/* alloc_gen.c: whether VERGC_ALLOC=pages is asked (read from the
+ * environment, so that the refusals above may run before start-up). */
+int      vergc_pages_requested(void);
 
 #endif

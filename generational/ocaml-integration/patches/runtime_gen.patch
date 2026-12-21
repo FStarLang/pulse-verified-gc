@@ -238,11 +238,11 @@ index c605f87..378c42c 100644
 +  caml_fatal_error ("verified GC: stock %s must not run under the verified " \
 +                    "collector", __func__)
 +
-+/* Verified GC, VERGC_FF=1 (verified_gc/ff_bridge.c): FFGen's model has no
-+   weak keys, ephemeron data or finalisers, so in that mode every entry that
-+   creates an ephemeron or registers a finaliser stops the program at once
-+   (design doc, section 18.21; pgc-pinc's pages mode does the same).  With
-+   VERGC_FF=0 these do nothing. */
++/* Verified GC, VERGC_FF=1 or VERGC_ALLOC=pages (verified_gc/ff_bridge.c):
++   neither model has weak keys, ephemeron data or finalisers, so in those
++   modes every entry that creates an ephemeron or registers a finaliser
++   stops the program at once (design doc, sections 18.29 and 18.31).
++   Otherwise these do nothing. */
 +extern void vergc_no_weak (void);
 +extern void vergc_no_finalisers (void);
 +#define VERGC_NO_WEAK() vergc_no_weak ()

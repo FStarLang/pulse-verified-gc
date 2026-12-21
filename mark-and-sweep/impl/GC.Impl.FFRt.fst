@@ -3,7 +3,7 @@
 /// calls them
 /// ---------------------------------------------------------------------------
 ///
-/// Design doc §18.21 (route D, checkpoint D2).  The runtime's first-fit
+/// Design doc §18.31 (route D, checkpoint D2).  The runtime's first-fit
 /// mode is to drive the major heap only through `GC.Impl.FFGen`, whose
 /// `crepg c sty es` (the code's state represents the configuration after
 /// the events `es`) is the precondition of every wrapper and the

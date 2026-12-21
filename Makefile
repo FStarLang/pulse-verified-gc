@@ -201,12 +201,16 @@ ROOT_MODULES = \
   mark-and-sweep/impl/GC.Impl.FFForward.fst \
   mark-and-sweep/impl/GC.Impl.FFMinor.fst \
   mark-and-sweep/impl/GC.Impl.FFGen.fst \
+  mark-and-sweep/impl/GC.Impl.FFMinorGen.fst \
+  generational/impl/GC.Gen.Impl.Extract.fst \
   mark-and-sweep/spec/GC.Spec.Top.PromoteRepOk.fst \
   mark-and-sweep/spec/GC.Spec.Top.CodePagesDup.fst \
   mark-and-sweep/spec/GC.Spec.Top.CodePagesOwn.fst \
   mark-and-sweep/spec/GC.Spec.Top.CodePagesMark.fst \
   mark-and-sweep/spec/GC.Spec.Top.CodePagesWrite.fst \
   mark-and-sweep/impl/GC.Impl.Pages.TopMark.fst \
+  mark-and-sweep/impl/GC.Impl.Pages.TopRt.fst \
+  mark-and-sweep/impl/GC.Impl.Pages.TopRtExample.fst \
   mark-and-sweep/spec/GC.Spec.Top.CodeEnd.fst \
   mark-and-sweep/impl/GC.Impl.CodeEnd.fst \
   mark-and-sweep/spec/GC.Spec.Top.CodeExample.fst \

@@ -791,7 +791,7 @@ fn push_if_rc (tb: A.array U64.t) (tn: R.ref SZ.t) (cap: SZ.t) (rc: bool) (a: U6
 /// block's first-field address.  When the table is full nothing is done and
 /// the result is false (no event; a minor collection empties it).  The
 /// state is read through `cp` (the runtime passes its address: by value, the
-/// 144-byte record is copied on every call, design doc §18.21 D6).
+/// 144-byte record is copied on every call, design doc §18.31 D6).
 #push-options "--z3rlimit 40"
 fn writegr (cp: R.ref gcs) (obj: obj_addr) (i: U64.t) (w: U64.t) (#q: perm) (#c: erased gcs)
   (#sty: erased style) (#es: erased (list event))
