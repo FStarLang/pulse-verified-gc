@@ -9,8 +9,8 @@
 /// zero, so no sequence of allocations can produce a nursery containing an
 /// infix header, and the module therefore never exhibits a witness.  (That is a
 /// limitation of the *spec-level* constructors, not of the collector: nursery
-/// infix headers are supported, constrained by `minor_infix_wf` and interpreted
-/// by `resolve_minor`.  They arrive the way OCaml puts them there --- as body
+/// infix headers are supported, recognised by `is_infix_in_minor` and
+/// interpreted by `resolve_minor`.  They arrive the way OCaml puts them there --- as body
 /// writes into an already-allocated `Closure_tag` block, `runtime/interp.c:575`
 /// --- and the implementation's `GC.Gen.Impl.MinorHeap.minor_write` does
 /// exactly that.)
@@ -71,9 +71,8 @@ val spot_infix_nursery_closure : unit ->
     minor_tag spot_infix_nursery Layout.a_minor == 247 /\
     ~(is_infix_in_minor spot_infix_nursery Layout.a_minor))
 
-/// The interior pointer.  These are exactly the conjuncts of
-/// `GC.Gen.MinorHeap.minor_infix_wf` instantiated at `Layout.b_minor`, plus the
-/// fact that `resolve_minor` --- the function every nursery pointer walk now
+/// The interior pointer: `Layout.b_minor` is an infix address
+/// (`GC.Gen.MinorHeap.is_infix_in_minor`), with its parent, plus the fact that `resolve_minor` --- the function every nursery pointer walk now
 /// goes through --- maps it to the enclosing closure.
 val spot_infix_nursery_infix : unit ->
   Lemma (ensures
@@ -96,7 +95,6 @@ val spot_infix_nursery_fields : j:nat ->
                   ~(Promote.is_minor_pointer (to_minor_offset v))))
 
 /// The nursery half of `full_gc`'s precondition, for a nursery that contains an
-/// interior pointer.  Before Phase H this was unprovable: `minor_heap_shape`
-/// used to demand that no nursery header carry `Infix_tag`.
+/// interior pointer.
 val spot_infix_nursery_heap_shape : unit ->
   Lemma (ensures GenInv.minor_heap_shape spot_infix_nursery)

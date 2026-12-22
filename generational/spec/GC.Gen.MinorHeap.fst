@@ -561,13 +561,56 @@ let infix_parent_le (ms: minor_state) (addr: U64.t)
     if off <= U64.v addr then u64_sub_words_fits addr (minor_wosize ms addr)
 #pop-options
 
+let minor_infix_at_iff (ms: minor_state) (addr: U64.t)
+  = reveal_opaque (`%minor_infix_at) (minor_infix_at ms addr)
+
+let is_infix_in_minor_conds (ms: minor_state)
+  = let one (addr: U64.t)
+      : Lemma (is_infix_in_minor ms addr ==> minor_infix_conds ms addr)
+      = minor_infix_at_iff ms addr in
+    FStar.Classical.forall_intro one
+
+let is_infix_in_minor_intro (ms: minor_state) (addr: U64.t)
+  = minor_infix_at_iff ms addr
+
+let minor_fields_follow_elim (ms: minor_state) (obj: U64.t) (j: nat)
+  = reveal_opaque (`%minor_fields_follow) (minor_fields_follow ms)
+
+let minor_fields_follow_intro (ms: minor_state) h
+  = reveal_opaque (`%minor_fields_follow) (minor_fields_follow ms);
+    let one (obj: U64.t) (j: nat)
+      : Lemma (Seq.mem obj (minor_objects ms) /\ j < minor_scan_wosize ms obj ==>
+               minor_follow_ok ms (to_minor_offset (minor_read_field ms obj j)))
+      = FStar.Classical.move_requires (h obj) j in
+    FStar.Classical.forall_intro_2 one
+
+let minor_roots_follow_elim (ms: minor_state) (roots: Seq.seq U64.t) (r: U64.t)
+  = reveal_opaque (`%minor_roots_follow) (minor_roots_follow ms roots)
+
+let minor_roots_follow_intro (ms: minor_state) (roots: Seq.seq U64.t) h
+  = reveal_opaque (`%minor_roots_follow) (minor_roots_follow ms roots);
+    FStar.Classical.forall_intro (FStar.Classical.move_requires h)
+
+let minor_follow_ok_outside (ms: minor_state) (addr: U64.t) = ()
+
+let minor_follow_ok_of_complete (ms: minor_state) (addr: U64.t)
+  = reveal_opaque (`%minor_guards_complete) (minor_guards_complete ms);
+    reveal_opaque (`%minor_infix_wf) (minor_infix_wf ms)
+
+let minor_infix_ok_of_wf (ms: minor_state) (addr: U64.t)
+  = reveal_opaque (`%minor_infix_wf) (minor_infix_wf ms)
+
+let minor_fields_follow_of_complete (ms: minor_state)
+  = minor_fields_follow_intro ms (fun obj j ->
+      minor_follow_ok_of_complete ms (to_minor_offset (minor_read_field ms obj j)))
+
 #push-options "--fuel 0 --ifuel 0"
 let infix_parent_value (ms: minor_state) (addr: U64.t)
           =
-  reveal_opaque (`%minor_infix_wf) (minor_infix_wf ms);
+  minor_infix_at_iff ms addr;
   let wz = minor_wosize ms addr in
   let off = wz * 8 in
-  // From minor_infix_wf: wz * 8 <= U64.v addr - 8, hence off <= U64.v addr
+  // From minor_infix_at: wz * 8 <= U64.v addr - 8, hence off <= U64.v addr
   assert (off <= U64.v addr);
   u64_sub_words_fits addr wz;
   // infix_parent takes the `then` branch, returning uint_to_t (v addr - off)
@@ -578,8 +621,7 @@ let infix_parent_value (ms: minor_state) (addr: U64.t)
 #pop-options
 
 let infix_parent_in_minor_objects (ms: minor_state) (addr: U64.t)
-                    =
-  reveal_opaque (`%minor_infix_wf) (minor_infix_wf ms)
+                    = minor_infix_at_iff ms addr
 
 /// Infix sub-objects (tag=249) are never in minor_objects (when minor_wf holds).
 /// Proved by induction on minor_objects_aux using minor_chain_no_infix.
@@ -642,6 +684,10 @@ let minor_objects_not_infix (ms: minor_state) (addr: U64.t)
     // minor_objects_aux_no_infix proves that tag <> 249 at that position
     ()
   end
+
+let minor_resolve_follow (ms: minor_state) (v: U64.t)
+  = if is_infix_in_minor ms v then ()
+    else minor_objects_not_infix ms v
 
 let minor_objects_wosize_bound (ms: minor_state) (obj: U64.t)
           =

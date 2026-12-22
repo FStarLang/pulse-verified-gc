@@ -138,7 +138,7 @@ let pre_facts (minor: minor_state) (g: heap) (fp: U64.t)
                    AllocLemmas.fl_valid g fp heap_words /\
                    AllocLemmas.fl_chain_terminates g fp heap_words /\
                    Promote.chain_objects_blue g fp /\
-                   minor_infix_wf minor /\ minor_wf minor /\
+                   minor_wf minor /\
                    CV.promote_pre minor g fp /\
                    GenInv.major_shape_with Ph.Marking free_stw g fp /\
                    GenInv.minor_heap_shape minor /\

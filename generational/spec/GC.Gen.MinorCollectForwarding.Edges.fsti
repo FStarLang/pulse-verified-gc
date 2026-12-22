@@ -127,7 +127,6 @@ val cheney_collect_frame_target_header (ph: gc_phase)
               AllocLemmas.fl_valid major fp heap_words /\
               AllocLemmas.fl_chain_terminates major fp heap_words /\
               chain_objects_blue major fp /\
-              minor_infix_wf minor /\
               GC.Spec.Object.infix_addr_wf major (objects zero_addr major) h /\
               Seq.mem (GC.Spec.Object.resolve_object h major) (objects zero_addr major) /\
               is_blue (GC.Spec.Object.resolve_object h major) major = false)

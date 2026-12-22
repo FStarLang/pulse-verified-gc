@@ -84,7 +84,7 @@ let zero_obj (addr: U64.t)
 
 /// **It has the shape a minor collection asks.**
 #push-options "--z3rlimit 30"
-let nur_shape (_: unit) : Lemma (GenInv.minor_heap_shape nur)
+let nur_shape (_: unit) : Lemma (GenInv.minor_heap_shape_complete nur)
   = nur_facts ();
     let hz (addr: U64.t)
       : Lemma (requires U64.v addr >= 8 /\ U64.v addr < minor_heap_size /\ U64.v addr % 8 == 0 /\ addr <> nobj)
@@ -97,7 +97,7 @@ let nur_shape (_: unit) : Lemma (GenInv.minor_heap_shape nur)
     reveal_opaque (`%minor_infix_wf) minor_infix_wf;
     assert (minor_guards_complete nur);
     assert (minor_infix_wf nur);
-    GenInv.minor_heap_shape_intro nur
+    GenInv.minor_heap_shape_complete_intro nur
 #pop-options
 
 /// **It points at no major block.**

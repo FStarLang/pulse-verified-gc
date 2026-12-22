@@ -177,7 +177,6 @@ let cheney_collect_frame_target_header (ph: gc_phase)
               AllocLemmas.fl_valid major fp heap_words /\
               AllocLemmas.fl_chain_terminates major fp heap_words /\
               chain_objects_blue major fp /\
-              minor_infix_wf minor /\
               GC.Spec.Object.infix_addr_wf major (objects zero_addr major) h /\
               Seq.mem (GC.Spec.Object.resolve_object h major) (objects zero_addr major) /\
               is_blue (GC.Spec.Object.resolve_object h major) major = false)
@@ -227,7 +226,6 @@ let combined_major_edge_forwarded (ph: gc_phase)
     GenInv.major_shape_with_elim ph free major fp;
     GenInv.minor_heap_shape_elim minor;
     assert (minor_wf minor);
-    assert (minor_infix_wf minor);
     assert (AllocLemmas.fl_valid major fp heap_words);
     assert (AllocLemmas.fl_chain_terminates major fp heap_words);
     assert (chain_objects_blue major fp);

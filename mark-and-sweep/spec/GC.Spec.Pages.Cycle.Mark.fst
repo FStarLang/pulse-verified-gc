@@ -153,7 +153,7 @@ noeq type pmarking (g0: heap) (rs: seq U64.t) : heap -> pstate -> MP.scan_pos ->
       #g: heap -> #st: pstate -> #sp: MP.scan_pos -> #since: (obj_addr -> prop) ->
       pmarking g0 rs g st sp since ->
       minor: minor_state -> roots: seq U64.t ->
-      squash (pmark_ok minor g st sp /\ GenInv.minor_heap_shape minor /\
+      squash (pmark_ok minor g st sp /\ GenInv.minor_heap_shape_complete minor /\
               MCFH.roots_valid_for_minor_collection minor g roots /\
               MP.outside_refs_reached g sp (GMM.root_refs g roots) /\
               GenInv.minor_major_fields_not_free (MPC.outside_snapshot (MC.snapshot g0 rs since)) minor g) ->
@@ -885,7 +885,7 @@ let nursery_stw (minor: minor_state) (g: heap) (s: obj_addr -> prop)
 #push-options "--z3rlimit 30"
 let minor_inv (g0: heap) (rs: seq U64.t) (since: obj_addr -> prop)
               (minor: minor_state) (g: heap) (st: pstate) (sp: MP.scan_pos) (roots: seq U64.t)
-  : Lemma (requires pmark_run_inv g0 rs since g sp /\ pmark_ok minor g st sp /\ GenInv.minor_heap_shape minor /\
+  : Lemma (requires pmark_run_inv g0 rs since g sp /\ pmark_ok minor g st sp /\ GenInv.minor_heap_shape_complete minor /\
                     MCFH.roots_valid_for_minor_collection minor g roots /\
                     MP.outside_refs_reached g sp (GMM.root_refs g roots) /\
                     GenInv.minor_major_fields_not_free (MPC.outside_snapshot (MC.snapshot g0 rs since)) minor g)

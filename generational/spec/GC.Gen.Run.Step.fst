@@ -286,7 +286,7 @@ let major_alloc_at_step (r: real_state) (tag: I.tag_t) (size: nat) (init: seq U6
   = ()
 
 /// ---------------------------------------------------------------------------
-/// The nursery after a program store (trusted)
+/// The nursery after a program store
 /// ---------------------------------------------------------------------------
 
 /// **A value the program may store into the nursery**: a storable value
@@ -300,13 +300,14 @@ let nursery_storable (r: real_state) (v: U64.t) : prop =
   storable_value r v
 
 /// What a store of `v` into field `i` of the nursery object `o` leaves: the
-/// nursery keeps its shape (`GenInv.minor_heap_shape`), its objects, their
-/// headers, and every other field.  The shape is the **trusted mutator
-/// obligation** of `GC.Gen.MinorHeap` (a stored word must not read as a
-/// nursery header, which the guards and infix clauses of the shape forbid
-/// for anything that is not an object); the rest is what a body store does.
+/// nursery stays well formed (`minor_wf`: the walk of its headers is
+/// unchanged), keeps its objects, their headers, and every other field --
+/// what a body store does.  Nothing is asked of the stored word: whatever it
+/// is, the collection reads it as a header only if something points just
+/// above it, and the run invariant (`nursery_fields_valid`) says no field
+/// does unless it names an object (`GC.Gen.MinorHeap.minor_fields_follow`).
 let nursery_store_frame (ms ms': minor_state) (o: U64.t) (i: nat) (v: U64.t) : prop =
-  GenInv.minor_heap_shape ms' /\
+  minor_wf ms' /\
   minor_objects ms' == minor_objects ms /\
   (forall (y: U64.t). Seq.mem y (minor_objects ms) ==>
      minor_wosize ms' y == minor_wosize ms y /\ minor_tag ms' y == minor_tag ms y /\
@@ -314,10 +315,10 @@ let nursery_store_frame (ms ms': minor_state) (o: U64.t) (i: nat) (v: U64.t) : p
         minor_read_field ms' y j == (if y = o && j = i then v else minor_read_field ms y j)))
 
 /// What a nursery allocation of `a` with tag `tag` and fields `init` leaves:
-/// the shape (trusted, as above), the objects and `a`, `a`'s header and
-/// fields, and every other object's header and fields.
+/// a well-formed nursery, the objects and `a`, `a`'s header and fields, and
+/// every other object's header and fields.
 let nursery_alloc_frame (ms ms': minor_state) (a: U64.t) (tag: nat) (init: seq U64.t) : prop =
-  GenInv.minor_heap_shape ms' /\
+  minor_wf ms' /\
   (forall (y: U64.t). Seq.mem y (minor_objects ms') <==> Seq.mem y (minor_objects ms) \/ y == a) /\
   minor_tag ms' a == tag /\ minor_wosize ms' a == Seq.length init /\
   (forall (j: nat). j < Seq.length init ==> minor_read_field ms' a j == Seq.index init j) /\
@@ -336,7 +337,7 @@ let rec write_nursery_fields (d: GBase.minor_heap) (o: U64.t) (init: seq U64.t) 
 /// out of memory: a full nursery is a minor collection first).  The initial
 /// values, if the tag is scannable, are ones the program may store into the
 /// nursery (`nursery_storable`), and the nursery after is the frame
-/// (`nursery_alloc_frame`, the trusted shape).
+/// (`nursery_alloc_frame`).
 let nursery_alloc_step (r: real_state) (tag: I.tag_t) (size: nat) (init: seq U64.t) (r': real_state) : prop =
   size >= 1 /\ size <= GBase.max_young_wosize /\ U64.v tag <> 249 /\
   Seq.length init == size /\ init_storable r tag init /\
@@ -368,7 +369,7 @@ let major_write_step (r: real_state) (x: obj_addr) (i: nat) (v: U64.t) (r': real
 /// **A nursery write** (modelled): a plain store into field `i` of a
 /// nursery object that is not a closure; the value is one the program may
 /// store into the nursery (`nursery_storable`), if the object is scannable;
-/// the nursery after is the frame (`nursery_store_frame`, the trusted shape).
+/// the nursery after is the frame (`nursery_store_frame`).
 let nursery_write_step (r: real_state) (o: U64.t) (i: nat) (v: U64.t) (r': real_state) : prop =
   let ms = r.memory.nursery in
   Seq.mem o (minor_objects ms) /\ i < minor_wosize ms o /\ minor_tag ms o <> 247 /\

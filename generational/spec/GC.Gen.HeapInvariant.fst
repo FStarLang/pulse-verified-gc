@@ -67,8 +67,7 @@ let minor_major_fields_no_blue (minor: minor_state) (major: heap) : prop =
 [@@"opaque_to_smt"]
 let minor_heap_shape (minor: minor_state) : prop =
   minor_wf minor /\
-  minor_guards_complete minor /\
-  minor_infix_wf minor
+  minor_fields_follow minor
 [@@"opaque_to_smt"]
 let collection_heap_shape (minor: minor_state) (major: heap) (fp: U64.t) : prop =
   major_heap_shape major fp /\
@@ -89,6 +88,20 @@ let minor_heap_shape_elim (minor: minor_state)
 
 let minor_heap_shape_intro (minor: minor_state)
   = reveal_opaque (`%minor_heap_shape) (minor_heap_shape minor)
+
+[@@"opaque_to_smt"]
+let minor_heap_shape_complete (minor: minor_state) : prop =
+  minor_wf minor /\
+  minor_guards_complete minor /\
+  minor_infix_wf minor
+
+let minor_heap_shape_complete_elim (minor: minor_state)
+  = reveal_opaque (`%minor_heap_shape_complete) (minor_heap_shape_complete minor);
+    minor_fields_follow_of_complete minor;
+    minor_heap_shape_intro minor
+
+let minor_heap_shape_complete_intro (minor: minor_state)
+  = reveal_opaque (`%minor_heap_shape_complete) (minor_heap_shape_complete minor)
 
 let minor_major_fields_no_blue_no_pointer_fields
   (minor: minor_state) (major: heap)
@@ -113,47 +126,30 @@ private let minor_reset_guards_complete (minor: minor_state)
   : Lemma (ensures minor_guards_complete (minor_reset minor))
   =
   let reset = minor_reset minor in
-  let aux (addr: U64.t)
-    : Lemma (requires U64.v addr >= 8 /\ U64.v addr < minor_heap_size /\
-                      U64.v addr % 8 == 0 /\
-                      minor_wosize reset addr > 0 /\
-                      U64.v addr + minor_wosize reset addr * 8 <= minor_heap_size /\
-                      minor_tag reset addr <> 249)
-            (ensures Seq.mem addr (minor_objects reset))
-    =
-    minor_reset_wosize_zero minor addr;
-    assert False
-  in
+  let aux (addr: U64.t) : Lemma (minor_guard_ok reset addr)
+    = minor_reset_wosize_zero minor addr in
   reveal_opaque (`%minor_guards_complete) (minor_guards_complete reset);
-  FStar.Classical.forall_intro (FStar.Classical.move_requires aux)
+  FStar.Classical.forall_intro aux
 
 private let minor_reset_infix_wf (minor: minor_state)
   : Lemma (ensures minor_infix_wf (minor_reset minor))
   =
   let reset = minor_reset minor in
-  let aux (addr: U64.t)
-    : Lemma (requires is_infix_in_minor reset addr)
-            (ensures (let wz = minor_wosize reset addr in
-                      let parent = infix_parent reset addr in
-                      wz > 0 /\
-                      wz * 8 <= U64.v addr - 8 /\
-                      U64.v parent >= 8 /\
-                      U64.v parent % 8 == 0 /\
-                      Seq.mem parent (minor_objects reset) /\
-                      U64.v addr - U64.v parent < minor_wosize reset parent * 8))
-    =
-    minor_reset_no_infix minor addr;
-    assert False
-  in
+  let aux (addr: U64.t) : Lemma (minor_infix_ok reset addr)
+    = minor_reset_no_infix minor addr in
   reveal_opaque (`%minor_infix_wf) (minor_infix_wf reset);
-  FStar.Classical.forall_intro (FStar.Classical.move_requires aux)
+  FStar.Classical.forall_intro aux
 
-let minor_reset_heap_shape (minor: minor_state)
+let minor_reset_heap_shape_complete (minor: minor_state)
   =
   let reset = minor_reset minor in
   minor_reset_guards_complete minor;
   minor_reset_infix_wf minor;
-  reveal_opaque (`%minor_heap_shape) (minor_heap_shape reset)
+  minor_heap_shape_complete_intro reset
+
+let minor_reset_heap_shape (minor: minor_state)
+  = minor_reset_heap_shape_complete minor;
+    minor_heap_shape_complete_elim (minor_reset minor)
 
 let minor_reset_minor_major_fields_no_blue (minor: minor_state) (major: heap)
   =

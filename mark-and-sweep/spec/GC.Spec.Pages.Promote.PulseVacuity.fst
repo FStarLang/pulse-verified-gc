@@ -92,7 +92,7 @@ let w_table (free: free_def) (g: heap)
 
 /// The nursery: its shape, and no pointer to the major heap.
 let w_nursery (free: free_def) (g: heap)
-  : Lemma (GenInv.minor_heap_shape NW.nur /\ GenInv.minor_major_fields_not_free free NW.nur (gi g))
+  : Lemma (GenInv.minor_heap_shape_complete NW.nur /\ GenInv.minor_major_fields_not_free free NW.nur (gi g))
   = NW.nur_shape ();
     NW.nur_fields free (gi g)
 
@@ -203,7 +203,7 @@ let w_two_pass (g: heap)
   = let a = PId.idle_tal in
     w_idle g;
     PId.idle_contract ();
-    GenInv.minor_heap_shape_elim NW.nur;
+    GenInv.minor_heap_shape_complete_elim NW.nur;
     w_promotes_idle g;
     farr_of_represents (promote a NW.nur (gi g) si NW.nroots).fwd
 #pop-options

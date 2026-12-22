@@ -294,7 +294,6 @@ private let normal_minor_source_ready_intro (ph: gc_phase)
     assert (AllocLemmas.fl_chain_terminates major fp heap_words);
     assert (chain_objects_blue major fp);
     assert (minor_wf minor);
-    assert (minor_infix_wf minor);
     assert (fwd_src <> 0UL);
     assert (is_val_addr fwd_src);
     assert (is_infix fwd_src prom.major_final = false);
@@ -341,7 +340,6 @@ let normal_edge_forward_ready_intro (ph: gc_phase)
     GenInv.major_shape_with_elim ph free major fp;
     GenInv.minor_heap_shape_elim minor;
     assert (minor_wf minor);
-    assert (minor_infix_wf minor);
     CPInj.cheney_promote_fwd_targets_not_blue ph minor major fp roots;
     CG.build_combined_graph_wf minor major free;
     assert (CG.combined_graph_wf (CG.build_combined_graph minor major free));

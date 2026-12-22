@@ -80,8 +80,7 @@ private let cheney_forward_one_preserves_old_nonblue_shape
         AllocLemmas.fl_chain_terminates cs.cs_major cs.cs_fp heap_words /\
         chain_objects_blue cs.cs_major cs.cs_fp /\
         Seq.mem src (objects zero_addr cs.cs_major) /\
-        is_blue src cs.cs_major = false /\
-        minor_infix_wf minor)
+        is_blue src cs.cs_major = false)
       (ensures
         (let cs' = cheney_forward_one minor cs addr in
          Seq.mem src (objects zero_addr cs'.cs_major) /\
@@ -93,7 +92,7 @@ private let cheney_forward_one_preserves_old_nonblue_shape
   if cs.cs_fwd addr <> 0UL then
     cheney_forward_one_noop minor cs addr
   else if is_infix_in_minor minor addr then begin
-    reveal_opaque (`%minor_infix_wf) (minor_infix_wf minor);
+    is_infix_in_minor_conds minor;
     infix_parent_le minor addr;
     cheney_forward_one_infix minor cs addr;
     let parent = infix_parent minor addr in
@@ -145,8 +144,7 @@ private let cheney_forward_one_frame_field
       is_blue src cs.cs_major = false /\
       idx < U64.v (wosize_of_object src cs.cs_major) /\
       U64.v src + idx * 8 + 8 <= heap_size /\
-      (U64.v src + idx * 8) % 8 == 0 /\
-      minor_infix_wf minor)
+      (U64.v src + idx * 8) % 8 == 0)
     (ensures
       (let cs' = cheney_forward_one minor cs addr in
        read_word cs'.cs_major (U64.uint_to_t (U64.v src + idx * 8)) ==
@@ -155,7 +153,7 @@ private let cheney_forward_one_frame_field
   if cs.cs_fwd addr <> 0UL then
     cheney_forward_one_noop minor cs addr
   else if is_infix_in_minor minor addr then begin
-    reveal_opaque (`%minor_infix_wf) (minor_infix_wf minor);
+    is_infix_in_minor_conds minor;
     infix_parent_le minor addr;
     cheney_forward_one_infix minor cs addr;
     let parent = infix_parent minor addr in
@@ -172,7 +170,6 @@ private let cheney_forward_one_frame_field
 /// with the same header, and field `idx` keeps the value `v0`.
 private let field_inv (minor: minor_state) (src: obj_addr) (idx: nat) (h0 v0: U64.t)
   (cs: cheney_state) : prop =
-  minor_infix_wf minor /\
   chain_objects_blue cs.cs_major cs.cs_fp /\
   Seq.mem src (objects zero_addr cs.cs_major) /\
   is_blue src cs.cs_major = false /\
@@ -246,8 +243,7 @@ private let cheney_forward_one_frame_header
       AllocLemmas.fl_chain_terminates cs.cs_major cs.cs_fp heap_words /\
       chain_objects_blue cs.cs_major cs.cs_fp /\
       Seq.mem src (objects zero_addr cs.cs_major) /\
-      is_blue src cs.cs_major = false /\
-      minor_infix_wf minor)
+      is_blue src cs.cs_major = false)
     (ensures
       (let cs' = cheney_forward_one minor cs addr in
        read_word cs'.cs_major (hd_address src) ==
@@ -256,7 +252,7 @@ private let cheney_forward_one_frame_header
   if cs.cs_fwd addr <> 0UL then
     cheney_forward_one_noop minor cs addr
   else if is_infix_in_minor minor addr then begin
-    reveal_opaque (`%minor_infix_wf) (minor_infix_wf minor);
+    is_infix_in_minor_conds minor;
     infix_parent_le minor addr;
     cheney_forward_one_infix minor cs addr;
     let parent = infix_parent minor addr in
@@ -272,7 +268,6 @@ private let cheney_forward_one_frame_header
 /// What the run keeps of an old non-blue block: it stays a non-blue block
 /// with the same header.
 private let header_inv (minor: minor_state) (src: obj_addr) (h0: U64.t) (cs: cheney_state) : prop =
-  minor_infix_wf minor /\
   chain_objects_blue cs.cs_major cs.cs_fp /\
   Seq.mem src (objects zero_addr cs.cs_major) /\
   is_blue src cs.cs_major = false /\

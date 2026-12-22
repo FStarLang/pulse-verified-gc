@@ -295,53 +295,25 @@ let spot_minor_a_not_infix ()
   spot_minor2_tag_zero Layout.a_minor;
   assert (minor_tag spot_minor2 Layout.a_minor == 0)
 
-let spot_minor_guards_complete ()
-  : Lemma (ensures minor_guards_complete spot_minor2)
-  =
-  spot_minor_two_object_layout ();
-  reveal_opaque (`%minor_guards_complete) (minor_guards_complete spot_minor2);
-  let aux (addr: U64.t)
-    : Lemma (requires U64.v addr >= 8 /\
-                      U64.v addr < minor_heap_size /\
-                      U64.v addr % 8 == 0 /\
-                      minor_wosize spot_minor2 addr > 0 /\
-                      U64.v addr + minor_wosize spot_minor2 addr * 8 <= minor_heap_size /\
-                      minor_tag spot_minor2 addr <> 249)
-            (ensures Seq.mem addr (minor_objects spot_minor2))
-    =
-    if addr = Layout.a_minor then ()
-    else if addr = Layout.b_minor then ()
-    else begin
-      spot_minor2_non_object_wosize_zero addr;
-      assert (minor_wosize spot_minor2 addr == 0)
-    end
-  in
-  FStar.Classical.forall_intro (FStar.Classical.move_requires aux)
+/// `to_minor_offset` leaves the zero word alone.
+let to_minor_offset_zero () : Lemma (GC.Gen.Base.to_minor_offset 0UL == 0UL)
+  = if U64.v GC.Gen.Base.minor_base_addr = 0 then U64.v_inj (U64.uint_to_t 0) 0UL
 
-let spot_minor_infix_wf ()
-  : Lemma (ensures minor_infix_wf spot_minor2)
+/// Every field is zero: an integer-sized word the collection never follows.
+let spot_minor_field_followed (obj: U64.t) (j: nat)
+  : Lemma (requires Seq.mem obj (minor_objects spot_minor2) /\
+                    j < minor_scan_wosize spot_minor2 obj)
+          (ensures minor_follow_ok spot_minor2 (to_minor_offset (minor_read_field spot_minor2 obj j)))
   =
-  reveal_opaque (`%minor_infix_wf) (minor_infix_wf spot_minor2);
-  // Every tag in `spot_minor2` is 0, so no address is an infix sub-object and
-  // the obligation is vacuous.  Deriving `False` rather than restating the
-  // body of `minor_infix_wf` keeps this proof independent of that definition.
-  let aux (addr: U64.t)
-    : Lemma (requires is_infix_in_minor spot_minor2 addr)
-            (ensures False)
-    =
-    assert (U64.v addr >= 8);
-    assert (U64.v addr < minor_heap_size);
-    assert (U64.v addr % 8 == 0);
-    spot_minor2_tag_zero addr;
-    assert (minor_tag spot_minor2 addr == 0)
-  in
-  FStar.Classical.forall_intro (FStar.Classical.move_requires aux)
+  minor_scan_wosize_cases spot_minor2 obj;
+  spot_minor2_field_zero obj j;
+  to_minor_offset_zero ();
+  minor_follow_ok_outside spot_minor2 0UL
 
 let spot_minor_heap_shape ()
   =
   spot_minor_two_object_layout ();
-  spot_minor_guards_complete ();
-  spot_minor_infix_wf ();
+  minor_fields_follow_intro spot_minor2 spot_minor_field_followed;
   GenInv.minor_heap_shape_intro spot_minor2
 
 let spot_minor2_scan_wosize (obj: U64.t)

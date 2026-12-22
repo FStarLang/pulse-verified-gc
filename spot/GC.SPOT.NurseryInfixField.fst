@@ -12,11 +12,7 @@ module GC.SPOT.NurseryInfixField
 /// The major heap is `GC.SPOT.InfixMajor`'s: a closure `P` whose body carries
 /// an infix header, so `H` is an interior pointer into `P`.  The nursery holds
 /// two blocks: a filler `F` of zeros at the bottom, and a one-field block `N`
-/// (tag 0) at the very top, whose field is `H`.  `N` sits at the top because
-/// `minor_guards_complete` reads every nursery word as a would-be header:
-/// `H` is a major address, whose bits the abstract layout does not fix, and
-/// the last word of the nursery is the only one that never heads a nursery
-/// address.  The audit shows
+/// (tag 0) at the very top, whose field is `H`.  The audit shows
 ///
 ///   * the pre-Phase-H.4 clause, stated on the raw field value, rejected it
 ///     (`H` is not an enumerated object) --- `spot_nf_raw_clause_rejects`;
@@ -335,43 +331,6 @@ let nursery_object_cases (r: unit{InfixMajor.spot_infix_room}) (obj: U64.t)
 #pop-options
 
 /// ---------------------------------------------------------------------------
-/// The nursery's shape
-/// ---------------------------------------------------------------------------
-
-#push-options "--z3rlimit 30 --fuel 0 --ifuel 1"
-let nursery_guards_complete (r: unit{InfixMajor.spot_infix_room})
-  : Lemma (minor_guards_complete (nursery r))
-  = reveal_opaque (`%minor_guards_complete) (minor_guards_complete (nursery r));
-    let aux (addr: U64.t)
-      : Lemma (requires U64.v addr >= 8 /\ U64.v addr < minor_heap_size /\ U64.v addr % 8 == 0 /\
-                        minor_wosize (nursery r) addr > 0 /\
-                        U64.v addr + minor_wosize (nursery r) addr * 8 <= minor_heap_size /\
-                        minor_tag (nursery r) addr <> 249)
-              (ensures Seq.mem addr (minor_objects (nursery r)))
-      = nursery_header r addr;
-        positions ();
-        nursery_object_cases r addr
-    in
-    FStar.Classical.forall_intro (FStar.Classical.move_requires aux)
-
-let nursery_infix_wf (r: unit{InfixMajor.spot_infix_room})
-  : Lemma (minor_infix_wf (nursery r))
-  = reveal_opaque (`%minor_infix_wf) (minor_infix_wf (nursery r));
-    let aux (addr: U64.t)
-      : Lemma (requires is_infix_in_minor (nursery r) addr) (ensures False)
-      = nursery_header r addr
-    in
-    FStar.Classical.forall_intro (FStar.Classical.move_requires aux)
-#pop-options
-
-let spot_nf_minor_heap_shape (r: unit{InfixMajor.spot_infix_room})
-  : Lemma (GenInv.minor_heap_shape (nursery r))
-  = nursery_wf_and_objects r;
-    nursery_guards_complete r;
-    nursery_infix_wf r;
-    GenInv.minor_heap_shape_intro (nursery r)
-
-/// ---------------------------------------------------------------------------
 /// The nursery's fields
 /// ---------------------------------------------------------------------------
 
@@ -453,6 +412,36 @@ let h_is_major (r: unit{InfixMajor.spot_infix_room})
 
 let zero_not_pointer () : Lemma (~(SpecFields.is_pointer_field 0UL))
   = ()
+
+/// ---------------------------------------------------------------------------
+/// The nursery's shape
+/// ---------------------------------------------------------------------------
+
+/// `to_minor_offset` leaves the zero word alone.
+let to_minor_offset_zero () : Lemma (GC.Gen.Base.to_minor_offset 0UL == 0UL)
+  = if U64.v GC.Gen.Base.minor_base_addr = 0 then U64.v_inj (U64.uint_to_t 0) 0UL
+
+/// The collection follows no field of this nursery into the nursery: the
+/// filler's are zero and `N`'s is the major address `H`.
+#push-options "--z3rlimit 20 --fuel 0 --ifuel 0"
+let nursery_field_followed (r: unit{InfixMajor.spot_infix_room}) (obj: U64.t) (j: nat)
+  : Lemma (requires Seq.mem obj (minor_objects (nursery r)) /\ j < minor_scan_wosize (nursery r) obj)
+          (ensures minor_follow_ok (nursery r) (to_minor_offset (minor_read_field (nursery r) obj j)))
+  = nursery_field r obj j;
+    h_is_major r;
+    let v = minor_read_field (nursery r) obj j in
+    if v = 0UL then begin
+      to_minor_offset_zero ();
+      minor_follow_ok_outside (nursery r) 0UL
+    end else
+      minor_follow_ok_outside (nursery r) v
+#pop-options
+
+let spot_nf_minor_heap_shape (r: unit{InfixMajor.spot_infix_room})
+  : Lemma (GenInv.minor_heap_shape (nursery r))
+  = nursery_wf_and_objects r;
+    minor_fields_follow_intro (nursery r) (nursery_field_followed r);
+    GenInv.minor_heap_shape_intro (nursery r)
 
 /// ---------------------------------------------------------------------------
 /// The cross-generation clause

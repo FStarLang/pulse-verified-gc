@@ -13,15 +13,10 @@
 ///
 /// The real run allocates both in the nursery (at offsets 8 and 24), stores
 /// with a nursery write, and reads.  No collection runs.  The nursery
-/// steps carry the nursery's frame and shape (`nursery_alloc_frame`,
-/// `nursery_store_frame`, with `GenInv.minor_heap_shape`), which are shown
-/// here for these concrete nurseries: every word is an object's header or
-/// reads as no header (`words_ok`).  No hypothesis.
-///
-/// (A pointer stored into the nursery would need that the word not read as
-/// a nursery header, the nursery's trusted shape, which the layout of its
-/// word -- derived, `GC.Gen.Run.Simulation.Enabled.word_layout_holds` --
-/// does not give: so the stored value here is an int.)
+/// steps carry the nursery's frame (`nursery_alloc_frame`,
+/// `nursery_store_frame`), which is shown here for these concrete nurseries,
+/// along with their shape (`GenInv.minor_heap_shape`): every word is an
+/// object's header or reads as no header (`words_ok`).  No hypothesis.
 ///
 /// The major heap is untouched, and that nothing in it is allocated at the
 /// start comes from the run invariant at the initial state
@@ -296,7 +291,8 @@ let shape_of_words (ms: minor_state)
           assert (U64.uint_to_t (U64.v q + 8) == addr)
         end in
     FStar.Classical.forall_intro at;
-    GenInv.minor_heap_shape_intro ms
+    GenInv.minor_heap_shape_complete_intro ms;
+    GenInv.minor_heap_shape_complete_elim ms
 #pop-options
 
 /// ---------------------------------------------------------------------------

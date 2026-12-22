@@ -225,8 +225,7 @@ val cheney_forward_normal_preserves_infix_fwd_ready
                     blocks_fit cs.cs_major /\
                     AllocLemmas.fl_valid cs.cs_major cs.cs_fp heap_words /\
                     AllocLemmas.fl_chain_terminates cs.cs_major cs.cs_fp heap_words /\
-                    chain_objects_blue cs.cs_major cs.cs_fp /\
-                    minor_infix_wf minor)
+                    chain_objects_blue cs.cs_major cs.cs_fp)
           (ensures infix_fwd_ready minor (cheney_forward_normal minor cs addr))
 
 val cheney_forward_one_preserves_infix_fwd_ready
@@ -237,7 +236,6 @@ val cheney_forward_one_preserves_infix_fwd_ready
                     AllocLemmas.fl_valid cs.cs_major cs.cs_fp heap_words /\
                     AllocLemmas.fl_chain_terminates cs.cs_major cs.cs_fp heap_words /\
                     chain_objects_blue cs.cs_major cs.cs_fp /\
-                    minor_infix_wf minor /\
                     minor_wf minor)
           (ensures infix_fwd_ready minor (cheney_forward_one minor cs addr))
 
@@ -249,7 +247,6 @@ val cheney_forward_one_preserves_fwd_classified
                     AllocLemmas.fl_valid cs.cs_major cs.cs_fp heap_words /\
                     AllocLemmas.fl_chain_terminates cs.cs_major cs.cs_fp heap_words /\
                     chain_objects_blue cs.cs_major cs.cs_fp /\
-                    minor_infix_wf minor /\
                     minor_wf minor)
           (ensures fwd_classified (cheney_forward_one minor cs addr))
 
@@ -259,7 +256,6 @@ val cheney_promote_fwd_valid_or_infix (ph: gc_phase)
                     AllocLemmas.fl_valid major fp heap_words /\
                     AllocLemmas.fl_chain_terminates major fp heap_words /\
                     chain_objects_blue major fp /\
-                    minor_infix_wf minor /\
                     minor_wf minor)
           (ensures fwd_valid_or_infix (cheney_promote ph minor major fp roots).fwd_map
                                       (cheney_promote ph minor major fp roots).major_final)
@@ -282,7 +278,7 @@ let fwd_infix_delta (minor: minor_state) (fwd: forwarding_map) : prop =
 
 val cheney_promote_fwd_infix_delta (ph: gc_phase)
   (minor: minor_state) (major: heap) (fp: U64.t) (roots: seq U64.t)
-  : Lemma (requires minor_wf minor /\ minor_infix_wf minor)
+  : Lemma (requires minor_wf minor)
           (ensures fwd_infix_delta minor
             (cheney_promote ph minor major fp roots).fwd_map)
 
@@ -313,7 +309,6 @@ val cheney_promote_fwd_noninfix_targets_valid (ph: gc_phase)
                     AllocLemmas.fl_valid major fp heap_words /\
                     AllocLemmas.fl_chain_terminates major fp heap_words /\
                     chain_objects_blue major fp /\
-                    minor_infix_wf minor /\
                     minor_wf minor)
           (ensures fwd_noninfix_targets_valid
             minor
@@ -326,7 +321,6 @@ val cheney_promote_fwd_infix_targets_wf (ph: gc_phase)
                     AllocLemmas.fl_valid major fp heap_words /\
                     AllocLemmas.fl_chain_terminates major fp heap_words /\
                     chain_objects_blue major fp /\
-                    minor_infix_wf minor /\
                     minor_wf minor)
           (ensures fwd_infix_targets_wf
             minor

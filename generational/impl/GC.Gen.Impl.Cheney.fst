@@ -138,8 +138,7 @@ fn forward_if_minor_infix
                  Seq.length 'q == queue_size /\
                  SZ.v 'bk <= queue_size /\
                  minor_wf minor_st /\
-                 minor_guards_complete minor_st /\
-                 minor_infix_wf minor_st /\
+                 minor_follow_ok minor_st addr /\
                  Seq.length (minor_objects minor_st) <= queue_size /\
                  Sim.impl_matches_spec_at 'ph 'ms 'fp 'farr 'q (SZ.v 'bk) cs_pre /\
                  SimOne.cheney_bfs_inv minor_st cs_pre /\
@@ -174,7 +173,8 @@ fn forward_if_minor_infix
 {
   Sim.impl_matches_spec_at_facts 'ph 'ms 'fp 'farr 'q (SZ.v 'bk) cs_pre;
   minor_tag_infix_not_minor_object ({data='md; bump='mb} <: minor_state) addr;
-  // Establish is_infix_in_minor and extract parent info from minor_infix_wf
+  // The header reads as Infix_tag and addr is followed safely, so addr is an
+  // infix address: extract the parent's facts
   infix_parent_in_minor_objects ({data='md; bump='mb} <: minor_state) addr;
   infix_parent_value ({data='md; bump='mb} <: minor_state) addr;
   // Read wosize (encodes offset to parent for infix objects)
@@ -307,8 +307,7 @@ fn forward_if_minor
                  Seq.length 'q == queue_size /\
                  SZ.v 'bk <= queue_size /\
                  minor_wf minor_st /\
-                  minor_guards_complete minor_st /\
-                  minor_infix_wf minor_st /\
+                  minor_follow_ok minor_st addr /\
                  Seq.length (minor_objects minor_st) <= queue_size /\
                  Sim.impl_matches_spec_at 'ph 'ms 'fp 'farr 'q (SZ.v 'bk) cs_pre /\
                  SimOne.cheney_bfs_inv minor_st cs_pre)
@@ -496,8 +495,7 @@ fn forward_roots
                  SZ.v 'bk == 0 /\
                  SZ.v nroots == Seq.length 'rs /\
                  minor_wf minor_st /\
-                  minor_guards_complete minor_st /\
-                  minor_infix_wf minor_st /\
+                  minor_roots_follow minor_st 'rs /\
                  Seq.length (minor_objects minor_st) <= queue_size /\
                  Sim.impl_matches_spec_at 'ph 'ms 'fp 'farr 'q (SZ.v 'bk) cs0 /\
                  SimOne.cheney_bfs_inv minor_st cs0)
@@ -558,8 +556,7 @@ fn forward_roots
             SZ.v nroots == Seq.length 'rs /\
             rs_i == 'rs /\
             minor_wf minor_st /\
-             minor_guards_complete minor_st /\
-            minor_infix_wf minor_st /\
+            minor_roots_follow minor_st 'rs /\
             Sim.impl_matches_spec_at ph_i ms_i fp_i farr_i q_i (SZ.v bk_i) cs_i /\
             SimOne.cheney_bfs_inv minor_st cs_i /\
             ('oom_in == true ==> oom_i == true) /\
@@ -582,6 +579,9 @@ fn forward_roots
     CheneySpec.cheney_forward_roots_step ({data='md; bump='mb} <: minor_state)
       (reveal cs_cur) 'rs (SZ.v iv);
     let oom_before = !oom_ref;
+    // The root is followed safely.
+    assert (pure (Seq.mem r 'rs));
+    minor_roots_follow_elim ({data='md; bump='mb} <: minor_state) 'rs r;
     // Forward this root — postcondition gives cs_post = cheney_forward_one minor_st cs_cur r
     forward_if_minor minor major fp_ref phase fwd_arr queue back oom_ref r #cs_cur;
     let oom_after = !oom_ref;
@@ -653,8 +653,7 @@ fn scan_loop
                  Seq.length 'q == queue_size /\
                  SZ.v 'bk <= queue_size /\
                  minor_wf minor_st /\
-                  minor_guards_complete minor_st /\
-                  minor_infix_wf minor_st /\
+                  minor_fields_follow minor_st /\
                  Seq.length (minor_objects minor_st) <= queue_size /\
                  Sim.impl_matches_spec_at 'ph 'ms 'fp 'farr 'q (SZ.v 'bk) cs1 /\
                  SimOne.cheney_bfs_inv minor_st cs1)
@@ -711,8 +710,7 @@ fn scan_loop
             Seq.length farr_i == fwd_array_size /\
             Seq.length q_i == queue_size /\
             minor_wf minor_st /\
-             minor_guards_complete minor_st /\
-            minor_infix_wf minor_st /\
+            minor_fields_follow minor_st /\
             Sim.impl_matches_spec_at ph_i ms_i fp_i farr_i q_i (SZ.v bk_i) cs_s /\
             SimOne.cheney_bfs_inv minor_st cs_s /\
             ('oom_in == true ==> oom_s == true) /\
@@ -804,8 +802,9 @@ fn scan_loop
                 U64.v obj + U64.v wosize * 8 <= minor_heap_size /\
                 SZ.v s < SZ.v bk_f /\
                 minor_wf minor_st /\
-                 minor_guards_complete minor_st /\
-                 minor_infix_wf minor_st /\
+                minor_fields_follow minor_st /\
+                Seq.mem obj (minor_objects minor_st) /\
+                U64.v wosize == minor_scan_wosize minor_st obj /\
                 Sim.impl_matches_spec_at ph_f ms_f fp_f farr_f q_f (SZ.v bk_f) cs_f /\
                 SimOne.cheney_bfs_inv minor_st cs_f /\
                 ('oom_in == true ==> oom_f == true) /\
@@ -836,6 +835,8 @@ fn scan_loop
         assert (pure (child == to_minor_offset child_raw));
         // Bridge: child == to_minor_offset (minor_read_field minor_st obj fi)
         assert (pure (child == to_minor_offset (minor_read_field ({data='md; bump='mb} <: minor_state) obj (U64.v fi))));
+        // The child is a scanned field of a nursery object: followed safely.
+        minor_fields_follow_elim ({data='md; bump='mb} <: minor_state) obj (U64.v fi);
         // Forward this child — produces cs' = cheney_forward_one minor_st cs_fcur child
         let oom_before_child = !oom_ref;
         forward_if_minor minor major fp_ref phase fwd_arr queue back oom_ref child #cs_fcur;
@@ -920,8 +921,8 @@ fn cheney_promote_phase
                  (forall (i: nat). i < Seq.length 'farr ==> Seq.index 'farr i == 0UL) /\
                  SZ.v nroots == Seq.length 'rs /\
                  minor_wf minor_st /\
-                  minor_guards_complete minor_st /\
-                  minor_infix_wf minor_st /\
+                  minor_fields_follow minor_st /\
+                  minor_roots_follow minor_st 'rs /\
                  Seq.length (SF.objects zero_addr 'ms) > 0)
   returns ok: bool
   ensures exists* md2 mb2 ms2 fp2 farr2 rs2 qv2 ph2.

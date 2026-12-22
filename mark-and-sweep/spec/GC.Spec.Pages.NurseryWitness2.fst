@@ -257,7 +257,7 @@ let fields (_: unit)
 
 /// **It has the shape a minor collection asks.**
 #push-options "--z3rlimit 30"
-let shape (_: unit) : Lemma (GenInv.minor_heap_shape nur2)
+let shape (_: unit) : Lemma (GenInv.minor_heap_shape_complete nur2)
   = wf_objects ();
     FStar.Classical.forall_intro mem_objects;
     FStar.Classical.forall_intro (FStar.Classical.move_requires objs_fields);
@@ -265,7 +265,7 @@ let shape (_: unit) : Lemma (GenInv.minor_heap_shape nur2)
     reveal_opaque (`%minor_infix_wf) minor_infix_wf;
     assert (minor_guards_complete nur2);
     assert (minor_infix_wf nur2);
-    GenInv.minor_heap_shape_intro nur2
+    GenInv.minor_heap_shape_complete_intro nur2
 #pop-options
 
 let small_j (j s: nat) : Lemma (requires j < s /\ s <= 1) (ensures j == 0) = ()

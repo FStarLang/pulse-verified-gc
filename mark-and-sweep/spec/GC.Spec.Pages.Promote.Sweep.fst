@@ -45,7 +45,7 @@ let scollect (minor: minor_state) (g: heap) (st: pstate) (roots: seq U64.t) : GT
 /// What it starts from: the mid-sweep invariant, the nursery's shape, and
 /// its major pointers to blocks in use mid-sweep.
 let spre (minor: minor_state) (g: heap) (st: pstate) : prop =
-  MS.pages_ok_sw g st /\ GenInv.minor_heap_shape minor /\
+  MS.pages_ok_sw g st /\ GenInv.minor_heap_shape_complete minor /\
   GenInv.minor_major_fields_not_free (MS.free_sw st.pm) minor g
 
 /// The blocks a change made: in use after, not before.
@@ -71,7 +71,7 @@ let s_facts (minor: minor_state) (g: heap) (st: pstate) (roots: seq U64.t)
                        wosize_of_object y r.rmajor == wosize_of_object y g)))
   = let a = PI.sw_tal st.pm in
     PI.sw_contract st.pm;
-    GenInv.minor_heap_shape_elim minor;
+    GenInv.minor_heap_shape_complete_elim minor;
     assert (cpre a minor g st);
     collect_inv a minor g st roots;
     let r = scollect minor g st roots in

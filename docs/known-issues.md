@@ -16,6 +16,64 @@ with `make -C generational/ocaml-integration/tests correctness`.
 ---
 
 
+## Fixed: the nursery shape assumed every word was a header
+
+**Observed by:** reading the minor collection's precondition
+(`spot/GC.SPOT.NurseryIntFields`)
+
+The minor collection's nursery precondition, `minor_heap_shape`, included
+two conditions about every word-aligned address of the nursery:
+
+| Condition | Said |
+|---|---|
+| `minor_guards_complete` | an address whose header word passes the run-time guards (aligned, in the nursery, positive size, body fits, not `Infix_tag`) is an object |
+| `minor_infix_wf` | an address whose header word reads `Infix_tag` is the infix address of a closure |
+
+Both read the word below *any* address as a header, including words in the
+middle of a block, and both are false of an ordinary program. `ref 512`
+stores `Val_int 512 = 1025 = 1 * 1024 + 1`, a header of size 1 and tag 1, so
+the address above it passes every guard and is no object. `ref 124` stores
+`Val_int 124 = 249`, the `Infix_tag` byte, so the address above it passes the
+infix test and is no infix address. Nothing establishes either condition at
+the C boundary; they were trusted.
+
+The collection only ever applies those tests to values it follows: roots and
+the scanned fields of nursery objects. `minor_heap_shape` now asks for exactly
+that:
+
+```fstar
+let minor_heap_shape (minor: minor_state) : prop =
+  minor_wf minor /\
+  minor_fields_follow minor   // every scanned field of a nursery object
+                              // is followed safely (minor_follow_ok)
+```
+
+`minor_follow_ok ms v` says that if `v` passes the guards it is an object,
+and if its header reads `Infix_tag` it is an infix address
+(`GC.Gen.MinorHeap`). The roots' half, `minor_roots_follow`, is proved from
+`roots_valid_for_minor_collection` (`GC.Gen.MinorCollectForwarding.Helpers.
+roots_valid_follow`). `is_infix_in_minor` is the real infix test (the
+run-time test plus the closure conditions), so the spec's Cheney treats only
+genuine infix headers as infix and needs no whole-nursery premise.
+
+In the run model, `minor_heap_shape` after a nursery store or allocation is
+proved from the stored values being valid (`GC.Gen.Run.Invariant.Write.
+fields_valid_shape`); the nursery steps ask nothing of the stored word beyond
+its validity as a value.
+
+`spot/GC.SPOT.NurseryIntFields` is the witness: a nursery holding the block
+`(512, 124)` where both old conditions are false
+(`spot_int_nursery_not_guards_complete`, `spot_int_nursery_not_infix_wf`)
+and `minor_heap_shape` holds (`spot_int_nursery_heap_shape`). The
+mark-and-sweep pages instance still states its minor collection with the
+whole-nursery conditions (`GenInv.minor_heap_shape_complete`).
+
+The extracted C is unchanged: the run-time tests were already applied only
+to followed values.
+
+---
+
+
 ## Fixed: the proactive full collection counted only promotion
 
 **Observed by:** writing `tests/explicit_major.ml` (a first draft that
@@ -480,8 +538,7 @@ from `is_no_scan target = false` to
 because `promote_object` copies the source tag verbatim. An edge out of the
 image then implies the image is scannable, hence the source was.
 
-`minor_no_scan_invariant` is deleted. `minor_heap_shape` is now just
-`minor_wf /\ minor_guards_complete /\ minor_infix_wf`.
+`minor_no_scan_invariant` is deleted.
 
 `GC.Gen.HeapInvariant.minor_major_fields_no_blue` — the third conjunct of
 `collection_heap_shape` — was narrowed to `minor_scan_wosize` at the same time,
@@ -504,20 +561,9 @@ uint64_t wosize;
 if (tag >= 251ULL) wosize = 0ULL; else wosize = hdr >> 10U;
 ```
 
-### Still outstanding: the other two mutator trust assumptions
+### The neighbouring assumptions
 
-`minor_no_scan_invariant` was not the only unchecked hypothesis about nursery
-contents. Two neighbours remain, and the reproducer's three patterns
-discriminate between them:
-
-| Predicate | Says | Labelled in source |
-|---|---|---|
-| `minor_guards_complete` (`MinorHeap.fsti`) | any word that *looks* like a valid header **is** a real object | "In practice OCaml tagged values ... do not produce such confusion" |
-| `minor_infix_wf` (`MinorHeap.fsti`) | any infix-looking address has a real `Closure_tag` parent | "trust assumption on the mutator" |
-
-Before the fix, `interior` (`v + 8`) violated all three and was the pattern
-that aborted; `plain` violated only the no-scan invariant and survived by
-luck. Both remaining assumptions are now only reachable through *scanned*
-fields, where a well-typed OCaml mutator does not violate them — but they are
-still assumptions about mutator data, and ideally would be replaced by
-runtime tests in the same way.
+`minor_heap_shape` also carried two whole-nursery conditions about nursery
+contents, `minor_guards_complete` and `minor_infix_wf`. They were false of
+ordinary programs too, and are no longer part of it: see "Fixed: the nursery
+shape assumed every word was a header" above.

@@ -71,14 +71,14 @@ let mcollect (minor: minor_state) (g: heap) (st: pstate) (roots: seq U64.t) : GT
 /// What it starts from: the page `Marking` invariant, the nursery's shape,
 /// and its major pointers to blocks in use.
 let mpre_mark (minor: minor_state) (g: heap) (st: pstate) : prop =
-  PMP.mark_inv g st /\ GenInv.minor_heap_shape minor /\ GenInv.minor_major_fields_not_free free_stw minor g
+  PMP.mark_inv g st /\ GenInv.minor_heap_shape_complete minor /\ GenInv.minor_major_fields_not_free free_stw minor g
 
 let mpre_facts (minor: minor_state) (g: heap) (st: pstate)
   : Lemma (requires mpre_mark minor g st)
           (ensures cpre PI.mark_tal minor g st /\ well_formed_heap g /\ blocks_fit g /\ no_infix_block g /\
                    minor_wf minor /\ minor_infix_wf minor)
   = PI.mark_contract ();
-    GenInv.minor_heap_shape_elim minor;
+    GenInv.minor_heap_shape_complete_elim minor;
     contract_wf PI.mark_tal g st;
     wf_with_parts ()
 

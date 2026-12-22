@@ -52,23 +52,20 @@ module GenInv = GC.Gen.HeapInvariant
 /// **Only what is reachable is forwarded** (the promotion).
 val cheney_promote_fwd_sound (ph: gc_phase)
   (minor: minor_state) (major: heap) (fp: U64.t) (roots: seq U64.t) (x: U64.t)
-  : Lemma (requires minor_wf minor /\ minor_infix_wf minor /\
-                    (cheney_promote ph minor major fp roots).fwd_map x <> 0UL)
+  : Lemma (requires minor_wf minor /\ (cheney_promote ph minor major fp roots).fwd_map x <> 0UL)
           (ensures Seq.mem (resolve_minor minor x) (minor_reachable minor roots))
 
 /// **Only what is reachable is forwarded** (the collection): a forwarded
 /// address resolves to a nursery object reachable from the roots.
 val cheney_collect_fwd_sound (ph: gc_phase) (free: free_def)
   (minor: minor_state) (major: heap) (fp: U64.t) (roots: seq U64.t) (x: U64.t)
-  : Lemma (requires minor_wf minor /\ minor_infix_wf minor /\
-                    (cheney_collect_spec_with ph free minor major fp roots).mc_fwd x <> 0UL)
+  : Lemma (requires minor_wf minor /\ (cheney_collect_spec_with ph free minor major fp roots).mc_fwd x <> 0UL)
           (ensures Seq.mem (resolve_minor minor x) (minor_reachable minor roots))
 
 /// The same for a nursery object: it is promoted only if it is reachable.
 val cheney_collect_forwarded_reachable (ph: gc_phase) (free: free_def)
   (minor: minor_state) (major: heap) (fp: U64.t) (roots: seq U64.t) (o: U64.t)
-  : Lemma (requires minor_wf minor /\ minor_infix_wf minor /\
-                    Seq.mem o (minor_objects minor) /\
+  : Lemma (requires minor_wf minor /\ Seq.mem o (minor_objects minor) /\
                     (cheney_collect_spec_with ph free minor major fp roots).mc_fwd o <> 0UL)
           (ensures Seq.mem o (minor_reachable minor roots))
 
