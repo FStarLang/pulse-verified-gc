@@ -60,7 +60,7 @@ CORRECTNESS_TESTS = infix_closures no_scan make_vect_barrier nursery_no_scan_int
                     alloc_exact_promotion tiny_globals gc_explicit large_alloc_garbage \
                     gray_overflow explicit_major incremental_sweep obj_truncate \
                     write_barrier incremental_mark mark_scanned_writes \
-                    deep_stack unsupported_features
+                    deep_stack unsupported_features ref_table_limit
 
 # infix_closures needs a small major heap so that real major collections
 # (mark & sweep) happen; it checks Gc.quick_stat to confirm they did.
@@ -117,6 +117,12 @@ MARK_SCANNED_WRITES_MAJOR_WORDS ?= 1000000
 # with collections in between; differential against stock.
 WRITE_BARRIER_MAJOR_WORDS ?= 4000000
 
+# ref_table_limit: stores of young values into an old array, more each round
+# than caml_ref_table's threshold, with almost no allocation.  Every round must
+# cross the threshold and get a minor collection: the collection has to put the
+# table's limit back at its threshold, as 4.14's clear_table does, or the table
+# grows without bound instead.
+
 # These run through run_differential.sh: stock's output is the reference and
 # the verified output must be identical. With VERGC_MAJOR=incremental it runs
 # the verified side under three pacings (the default, tiny slices with a small
@@ -157,7 +163,8 @@ FINALISE_MSG = Gc.finalise is
 
 BYTE_FILES = $(addsuffix .byte, $(BENCHMARKS)) $(addsuffix .byte, $(CORRECTNESS_TESTS)) \
              $(addsuffix .byte, $(KNOWN_GAP_TESTS)) $(addsuffix .byte, $(MARK_BENCHMARKS))
-NATIVE_DIFF_TESTS = explicit_major incremental_sweep write_barrier incremental_mark mark_scanned_writes
+NATIVE_DIFF_TESTS = explicit_major incremental_sweep write_barrier incremental_mark mark_scanned_writes \
+                    ref_table_limit
 NATIVE_FILES = $(addsuffix .native, $(BENCHMARKS)) gc_explicit.native large_alloc_garbage.native \
                gray_overflow.native obj_truncate.native deep_stack.native \
                unsupported_features.native $(addsuffix .native, $(NATIVE_DIFF_TESTS))
@@ -288,6 +295,8 @@ correctness: $(addsuffix .byte, $(CORRECTNESS_TESTS))
 	  'MIN_EXPANSION_WORDSIZE=$(INCREMENTAL_MARK_MAJOR_WORDS) $(VERIFIED_GEN_OCAMLRUN) incremental_mark.byte $(INCREMENTAL_MARK_REPS)'
 	REQUIRE_MID_MARK=1 REQUIRE_MARKS_ENDED=1 $(DIFF) mark_scanned_writes '$(UNCHANGED_OCAMLRUN) mark_scanned_writes.byte' \
 	  'MIN_EXPANSION_WORDSIZE=$(MARK_SCANNED_WRITES_MAJOR_WORDS) $(VERIFIED_GEN_OCAMLRUN) mark_scanned_writes.byte'
+	$(DIFF) ref_table_limit '$(UNCHANGED_OCAMLRUN) ref_table_limit.byte' \
+	  '$(VERIFIED_GEN_OCAMLRUN) ref_table_limit.byte'
 	@echo "--- deep_stack (verified generational GC; issue #41) ---"
 	MIN_EXPANSION_WORDSIZE=$(DEEP_STACK_MAJOR_WORDS) $(VERIFIED_GEN_OCAMLRUN) deep_stack.byte
 	@echo "--- deep_stack (stock OCaml, differential check) ---"
@@ -366,6 +375,8 @@ test-native: $(NATIVE_FILES) $(addsuffix .byte, $(NATIVE_DIFF_TESTS))
 	  'MIN_EXPANSION_WORDSIZE=$(INCREMENTAL_MARK_MAJOR_WORDS) ./incremental_mark.native $(INCREMENTAL_MARK_REPS)'
 	REQUIRE_MID_MARK=1 REQUIRE_MARKS_ENDED=1 $(DIFF) mark_scanned_writes.native '$(UNCHANGED_OCAMLRUN) mark_scanned_writes.byte' \
 	  'MIN_EXPANSION_WORDSIZE=$(MARK_SCANNED_WRITES_MAJOR_WORDS) ./mark_scanned_writes.native'
+	$(DIFF) ref_table_limit.native '$(UNCHANGED_OCAMLRUN) ref_table_limit.byte' \
+	  './ref_table_limit.native'
 	@echo "--- deep_stack (issue #41: more roots than the old fixed buffer) ---"
 	MIN_EXPANSION_WORDSIZE=$(DEEP_STACK_MAJOR_WORDS) ./deep_stack.native
 	@echo "--- unsupported_features (issues #42, #43: must stop) ---"

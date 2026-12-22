@@ -1310,6 +1310,30 @@ static inline void nursery_end(void) {
 #endif
 }
 
+/* Empty the remembered tables after a minor collection, as 4.14's
+ * caml_empty_minor_heap does (minor_gc.c, clear_table): back to the base, and
+ * the limit back at the threshold.  realloc_generic_table raises the limit to
+ * the table's end when the threshold is first crossed (and requests a minor
+ * collection); left there, every later overflow would grow the table instead,
+ * requesting no collection.
+ *
+ * custom_table: the bridge does not process it (custom blocks' finalisers do
+ * not run, and young custom blocks do not feed caml_extra_heap_resources; see
+ * OCAML_INTEGRATION.md), but it must still be emptied, or it grows with every
+ * small custom block that has a finaliser or off-heap memory.
+ *
+ * ephe_ref_table is left alone: weak arrays and ephemerons stop the program
+ * (unsupported_features), so nothing fills it. */
+static void clear_remembered_tables(void) {
+    struct caml_ref_table *rt = Caml_state->_ref_table;
+    rt->ptr = rt->base;
+    rt->limit = rt->threshold;
+    struct caml_custom_table *ct = Caml_state->_custom_table;
+    ct->ptr = ct->base;
+    ct->limit = ct->threshold;
+    Caml_state->_extra_heap_resources_minor = 0;
+}
+
 /* Core minor GC implementation, at the collector's phase.  Leaves the
  * rewritten roots in root_values (so start_cycle can darken them right
  * after) and returns the words promoted.  A promotion failure is fatal. */
@@ -1382,8 +1406,8 @@ static uint64_t do_minor_gc_core(void) {
     write_back_rewritten_roots(root_values);
     PROF_END(writeback);
 
-    /* 7. Clear ref_table */
-    Caml_state->_ref_table->ptr = Caml_state->_ref_table->base;
+    /* 7. Empty the remembered tables */
+    clear_remembered_tables();
 
     nursery_end();
 
@@ -1709,7 +1733,7 @@ static void do_full_gc_stw(void) {
 
     nursery_end();
 
-    Caml_state->_ref_table->ptr = Caml_state->_ref_table->base;
+    clear_remembered_tables();
     /* The cycle has ended: the heap is the live data, the words the mark
      * counted (start_cycle zeroed it).  4.14's pacing starts a new cycle
      * (stw_slice): what it would still hold of the garbage freed now is the
