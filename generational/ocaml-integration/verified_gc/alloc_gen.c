@@ -78,8 +78,9 @@
  *     the bridge keeps 4.14's pacing sum (P, from the words promoted or
  *     allocated directly, on a model of 4.14's heap size: see "4.14's heap,
  *     modelled" below) and collects once P reaches a whole cycle's work; and,
- *     as a safety net for the fixed heap, once the words promoted or allocated
- *     directly since the last collection would exceed half the heap.
+ *     as a safety net for the fixed heap, once the words in use (what the last
+ *     collection marked, plus what was promoted or allocated directly since)
+ *     and the room for the next two promotions would not fit in the heap.
  *   incremental   — 4.14's rhythm: the cycle runs in slices, marking and then
  *     sweeping, with the program running in between.  After every minor
  *     collection: at Idle, start_cycle (4.14 starts a cycle at the first slice
@@ -239,8 +240,9 @@ static void root_reserve(void) {
 
 /* stw: words promoted (the minor collections' exact count) or allocated
  * directly in the major heap (verified_allocate) since the last major
- * collection.  When this would exceed half the major heap, a full collection
- * runs, so that promotion never finds the heap full.  (It used to count each
+ * collection.  With stw_live, it bounds the words in use: when those would
+ * not leave room for two promotions, a full collection runs (do_minor_gc), so
+ * that promotion never finds the heap full.  (It used to count each
  * minor collection's whole nursery, not what it promoted, so that a program
  * whose young objects all died still ran a full collection every few minor
  * collections.) */
@@ -291,7 +293,7 @@ static uint64_t   stat_finish_mid_mark = 0; /* of those, finishes that started w
 static uint64_t   stat_full_explicit = 0;   /* Gc.full_major, Gc.major, Gc.compact, policy change */
 static uint64_t   stat_full_alloc = 0;      /* a failed major allocation (after finishing) */
 static uint64_t   stat_full_paced = 0;      /* stw: 4.14's cycle would have ended (the pacing) */
-static uint64_t   stat_full_room = 0;       /* stw: the half-heap safety net */
+static uint64_t   stat_full_room = 0;       /* stw: the room safety net */
 static uint64_t   stat_full_other = 0;      /* caml_trigger_verified_gc */
 static uint64_t   stat_trigger_minor = 0;   /* cycles started after a minor collection (back to back) */
 static uint64_t   stat_trigger_alloc = 0;   /* cycles started by direct major allocation at Idle */
@@ -2669,13 +2671,17 @@ static void do_minor_gc(void) {
     ensure_heap();
     if (*gc_gen_heap.minor.bump_ref == 0) return;  /* nothing to collect */
 
-    /* stw: a full GC before the minor collection when the words promoted or
-     * allocated directly since the last one, plus the nursery (an upper
-     * bound on what this one promotes), would exceed half the heap, so that
-     * the heap never fills with garbage a promotion then fails on. */
+    /* stw: a full GC before the minor collection unless the words in use --
+     * at most what the last collection marked plus what has been promoted or
+     * allocated directly since -- leave room for two promotions: this one
+     * (at most the nursery used, `bump`) and the next (at most a whole
+     * nursery).  A promotion that fails is fatal, and if the next check
+     * calls for a full GC, its own minor collection promotes before it frees
+     * anything, so the room for it has to be left now. */
     if (!major_incremental && !in_full_gc) {
         uint64_t bump = *gc_gen_heap.minor.bump_ref;
-        if (stw_due || stw_since * 8 + bump > (heap_size_u64 - zero_addr) / 2
+        if (stw_due || (stw_live + stw_since) * 8 + bump + nursery_bytes
+                         > heap_size_u64 - zero_addr
             || (alloc_pages && stw_since != 0 && pages_room_low(bump))) {
             do_full_gc(stw_due ? &stat_full_paced : &stat_full_room);
             if (*gc_gen_heap.minor.bump_ref == 0) return;
@@ -3227,8 +3233,10 @@ void *verified_allocate(mlsize_t wosize, uint8_t tag) {
 
     if (major_incremental) return verified_allocate_incremental(wosize, tag);
 
-    /* stw: a proactive full GC on the same 50% threshold as do_minor_gc().
-     * Direct major allocations count toward stw_since (below), so a heap
+    /* stw: a proactive full GC unless the words in use (as do_minor_gc()
+     * bounds them) and the block leave room for the next promotion (a whole
+     * nursery), as do_minor_gc() requires.  Direct major
+     * allocations count toward stw_since (below), so a heap
      * filled by large blocks that are then dropped still triggers a full
      * collection before the next minor collection has to promote into it
      * (issue #34).  Otherwise, once a minor heap's worth of words has been
@@ -3241,7 +3249,8 @@ void *verified_allocate(mlsize_t wosize, uint8_t tag) {
     if (!in_full_gc) {
         if (stw_due) {
             do_full_gc(&stat_full_paced);
-        } else if ((stw_since + words) * 8 > (heap_size_u64 - zero_addr) / 2) {
+        } else if ((stw_live + stw_since + words) * 8 + nursery_bytes
+                   > heap_size_u64 - zero_addr) {
             do_full_gc(&stat_full_room);
         } else if (stw_pending + words >= minor_heap_size_u64 / 8) {
             sliced = 1;

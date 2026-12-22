@@ -1013,8 +1013,9 @@ whole collection, as on stock.  For the model's growth, the words
 in use are what 4.14 would hold: `L`, what was allocated since, and the
 garbage the last collection freed, which 4.14 frees only as its sweep reaches
 it (all of it until marking would end, then less in proportion).  As before,
-a full collection also runs when the words promoted or allocated directly
-since the last one would exceed half our heap (`full_room`), so that a
+a full collection also runs when the words in use (what the last collection
+marked plus what was promoted or allocated directly since) would not leave
+room for two promotions (`full_room`, see "Proactive Prevention"), so that a
 promotion never finds the heap full; those words are now the minor
 collections' exact count of promoted words, where they used to be each
 minor collection's whole nursery.
@@ -1089,7 +1090,7 @@ old idle trigger, are gone.
   sooner than the sum of `P` says: `tests/no_scan.ml` section 8 needs 4.14
   about 12M allocation-loop spins for 4 cycles, the incremental mode 18M,
   stw about 67M (its safety cap was raised from 50M to 200M).  The
-  half-heap safety net (`full_room`) has no 4.14 counterpart.
+  room safety net (`full_room`) has no 4.14 counterpart.
 - **One slice per minor collection.**  4.14 also runs a slice when the minor
   heap is half full (`caml_gc_dispatch` at `young_alloc_mid`); the runtime
   never sets that trigger, so the same work comes in half as many slices.
@@ -1483,21 +1484,32 @@ if (result == 0) → caml_fatal_error("out of memory after collection")
 ### Proactive Prevention
 
 To avoid hitting promotion failure (which is fatal), stop-the-world runs a
-proactive full GC (`full_room`) when the words promoted since the last one,
-plus the nursery (an upper bound on what the next minor collection
-promotes), would exceed half the heap:
+proactive full GC (`full_room`) when the words in use -- at most what the
+last collection marked (`stw_live`) plus what was promoted or allocated
+directly since (`stw_since`) -- would not leave room for two promotions:
+this minor collection's (at most the nursery used, `bump`) and the next
+one's (at most a whole nursery, `minor_size`):
 
 ```c
-if (stw_since * 8 + bump > major_size / 2)
+if ((stw_live + stw_since) * 8 + bump + minor_size > major_size)
     do_full_gc(&stat_full_room);
 ```
+
+The next one counts because, if the next check calls for a full
+collection, that collection's own minor collection promotes before it frees
+anything: the room for it has to be left now.  The live data counts for
+the same reason: a check against half the heap, without the live data, failed on
+programs whose live data is more than about half the heap (`binarytrees 16`
+needed 452 MB with it, 268 MB without, its live data being about 266 MB).
+This rule comes from Akhil's PR #68 (commit 89f276cf), taken here unchanged;
+the pages driver keeps its own `pages_room_low` check in addition.
 
 `stw_since` counts the words each minor collection actually promoted (it
 used to count each nursery's whole size, which made this the trigger of
 almost every major collection: see "The Major Mode").  Direct major
 allocations (`verified_allocate`, blocks larger than `Max_young_wosize`) add
-their size to it, and `verified_allocate` checks the same threshold against
-the requested size before allocating. Without this, a heap filled by large
+their size to it, and `verified_allocate` collects first when the words in use and
+the requested block would not leave room for the next promotion. Without this, a heap filled by large
 blocks that are then dropped never triggered a full collection, and the next
 minor collection failed to promote (issue #34). This is a safety net for a
 heap of fixed size; the collections 4.14's pacing calls for come first
