@@ -1201,11 +1201,21 @@ static void fix_young_weak_keys(void) {
         fix_young_keys(gc_gen_heap.major, gc_fwd_arr, ephe_slots, ephe_deltas,
                        ephe_slots_n, (uint64_t)caml_ephe_none);
     ephe_slots_n = 0;
+    /* Emptied as 4.14's clear_table does: the limit back at the threshold,
+     * so the next time the table fills it requests a minor collection
+     * instead of growing. */
     Caml_state->_ephe_ref_table->ptr = Caml_state->_ephe_ref_table->base;
+    Caml_state->_ephe_ref_table->limit = Caml_state->_ephe_ref_table->threshold;
 }
 
 static void ephe_clean_now(void) {
     if (caml_ephe_list_head == 0) return;
+    /* Only stop-the-world makes weak arrays (vergc_weak_allowed): the
+     * incremental cycle has no read barrier on Weak.get, and this clean runs
+     * after a plain mark slice.  Stop rather than clean if that ever changes. */
+    if (major_incremental)
+        caml_fatal_error("verified GC: weak arrays and ephemerons reached the "
+                         "clean of an incremental cycle");
     clean_ephemerons(gc_gen_heap.major, (uint64_t *)&caml_ephe_list_head,
                      (uint64_t)caml_ephe_none, UINT64_MAX);
 }
