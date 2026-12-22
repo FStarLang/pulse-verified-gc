@@ -1538,8 +1538,6 @@ for every live root:
 
 ```c
 static void scan_minor_root(value root, value *root_ptr) {
-    if (root_count >= MAX_ROOTS)
-        caml_fatal_error("too many GC roots");
     if (!Is_block(root)) return;           // skip integers
     if ((uint64_t)root < minor_heap_size_u64) return; // stale offset guard
     if (Wosize_val(root) == 0) return;     // skip atoms/empty blocks
@@ -1550,6 +1548,7 @@ static void scan_minor_root(value root, value *root_ptr) {
     else
         translated = (uint64_t)(uintptr_t)root;  // major -> passthrough
 
+    root_reserve();                   // grows the arrays when full
     root_values[root_count] = translated;
     root_locs[root_count] = root_ptr;  // for writeback
     root_count++;
@@ -1564,12 +1563,17 @@ We collect roots into parallel arrays:
 ### Capacity
 
 The root buffers (the program's roots and the remembered slots of one minor
-collection) start at 256K slots and double when full.  They used to be a
-fixed 256K, a fatal error when exceeded: binarytrees-14 uses only ~6K
-roots, but a program that stores young values into many major blocks
-between two minor collections has that many remembered slots
-(`tests/regression/pr7718`: 10,000 arrays of 257 young pointers, about
-2.5M, reached once 4.14's pacing ran a minor collection mid-loop).
+collection) start at 256K slots and double when full (`root_reserve`).
+They used to be a fixed 256K, a fatal error when exceeded: binarytrees-14
+uses only ~6K roots, but deep recursions overflowed it (issue #41:
+Sandmark's stacks and lazylist had 268K-304K stack roots), and a program
+that stores young values into many major blocks between two minor
+collections has that many remembered slots (`tests/regression/pr7718`:
+10,000 arrays of 257 young pointers, about 2.5M, reached once 4.14's pacing
+ran a minor collection mid-loop).  The collector takes any root count:
+`start_cycle` darkens the roots onto the persistent mark stack and raises
+its overflow flag when they do not fit, and the mark slices then rescan the
+heap.
 
 ---
 

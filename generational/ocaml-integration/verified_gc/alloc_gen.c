@@ -169,10 +169,14 @@ uintnat vergc_minor_words_current(void) {
 
 /* Root scanning: parallel arrays for roots and writeback locations */
 /* Roots and remembered slots of one minor collection.  They grow as needed
- * (doubling from 256K): a program that stores young values into many major
- * blocks between two minor collections (tests/regression/pr7718: 10,000
- * arrays of 257 young pointers) has that many remembered slots, and a fixed
- * 256K was a fatal error. */
+ * (doubling from 256K): a deep stack can hold more pointer slots than any
+ * fixed bound (issue #41: Sandmark's stacks and lazylist had 268K-304K stack
+ * roots), and a program that stores young values into many major blocks
+ * between two minor collections (tests/regression/pr7718: 10,000 arrays of
+ * 257 young pointers) has that many remembered slots; a fixed 256K was a
+ * fatal error.  The collector takes any root count: start_cycle darkens the
+ * roots onto the persistent mark stack and raises its overflow flag when
+ * they do not fit, and the mark slices then rescan the heap. */
 #define INIT_ROOTS  (1 << 18)
 static uint64_t   *root_values;
 static value     **root_locs;
@@ -1250,11 +1254,21 @@ static void fix_young_weak_keys(void) {
                            (uint64_t)caml_ephe_none);
     }
     ephe_slots_n = 0;
+    /* Emptied as 4.14's clear_table does: the limit back at the threshold,
+     * so the next time the table fills it requests a minor collection
+     * instead of growing. */
     Caml_state->_ephe_ref_table->ptr = Caml_state->_ephe_ref_table->base;
+    Caml_state->_ephe_ref_table->limit = Caml_state->_ephe_ref_table->threshold;
 }
 
 static void ephe_clean_now(void) {
     if (caml_ephe_list_head == 0) return;
+    /* Only stop-the-world makes weak arrays (vergc_weak_allowed): the
+     * incremental cycle has no read barrier on Weak.get, and this clean runs
+     * after a plain mark slice.  Stop rather than clean if that ever changes. */
+    if (major_incremental)
+        caml_fatal_error("verified GC: weak arrays and ephemerons reached the "
+                         "clean of an incremental cycle");
     clean_ephemerons(gc_gen_heap.major, (uint64_t *)&caml_ephe_list_head,
                      (uint64_t)caml_ephe_none, UINT64_MAX);
 }
