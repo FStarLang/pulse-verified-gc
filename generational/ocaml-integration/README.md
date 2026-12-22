@@ -98,14 +98,19 @@ The runtime paths that used to reach them now use the verified collector:
 | `Gc.set` with a new `minor_heap_size` | Ignored |
 | Memprof's minor-heap refill | The verified minor collection |
 
-Finalisers (`Gc.finalise`, custom-block finalisers), weak references and
-ephemerons are not implemented by the verified collector yet; this is a
-known limitation, and the tests that exercise them are listed in
-`ci/expected-failures.txt`.  `Obj.truncate` is not supported: it raises
+Weak arrays are supported stop-the-world (`tests/weak_arrays.ml`); under
+`VERGC_MAJOR=incremental`, and for ephemeron data, the runtime stops with a
+fatal error.  Finalisers (`Gc.finalise`, custom-block finalisers) are not
+implemented yet.  Registering a `Gc.finalise` finaliser fails early with
+`caml_fatal_error` ("Gc.finalise is not supported by the verified GC"; issue
+#42, `tests/unsupported_features.ml`) instead of letting the finaliser table
+grow forever.  Custom-block finalisers still silently do not run.  The
+testsuite tests that exercise
+these features are listed in `ci/expected-failures.txt`.  `Obj.truncate` is
+not supported: it raises
 `Invalid_argument "Obj.truncate: not supported by the verified GC"` (OCaml 5
-removed it; `tests/obj_truncate.ml`).  Skipping the stock major cycle and sweep at
-exit is consistent with it: finalisers run neither during the program nor
-at exit.
+removed it; `tests/obj_truncate.ml`).  Skipping the stock major cycle and
+sweep at exit is consistent with this.
 
 `VERGC_MAJOR` picks how the major collector runs:
 

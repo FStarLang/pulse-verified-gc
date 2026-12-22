@@ -161,10 +161,14 @@ uintnat vergc_minor_words_current(void) {
 
 /* Root scanning: parallel arrays for roots and writeback locations */
 /* Roots and remembered slots of one minor collection.  They grow as needed
- * (doubling from 256K): a program that stores young values into many major
- * blocks between two minor collections (tests/regression/pr7718: 10,000
- * arrays of 257 young pointers) has that many remembered slots, and a fixed
- * 256K was a fatal error. */
+ * (doubling from 256K): a deep stack can hold more pointer slots than any
+ * fixed bound (issue #41: Sandmark's stacks and lazylist had 268K-304K stack
+ * roots), and a program that stores young values into many major blocks
+ * between two minor collections (tests/regression/pr7718: 10,000 arrays of
+ * 257 young pointers) has that many remembered slots; a fixed 256K was a
+ * fatal error.  The collector takes any root count: start_cycle darkens the
+ * roots onto the persistent mark stack and raises its overflow flag when
+ * they do not fit, and the mark slices then rescan the heap. */
 #define INIT_ROOTS  (1 << 18)
 static uint64_t   *root_values;
 static value     **root_locs;

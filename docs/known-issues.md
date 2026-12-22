@@ -161,15 +161,52 @@ from the extracted C).
 
 ## Open: finalisers are not run
 
-**Observed by:** `tests/no_scan.ml` section 4 (which skips its liveness
-assertion when the control finaliser does not fire)
+**Issues:** [#42](https://github.com/FStarLang/pulse-verified-gc/issues/42)
+(finalisers), [#43](https://github.com/FStarLang/pulse-verified-gc/issues/43)
+(weak arrays and ephemerons)
+**Regression test:** `tests/unsupported_features.ml` (`make correctness`,
+`make test-native`)
+**Severity:** a finaliser table that only grows; for weak arrays, memory
+unsafety until they were cleaned (stop-the-world)
 
-`Gc.finalise` registers callbacks but the verified runtime never runs them.
-(Weak arrays are cleaned stop-the-world: `tests/weak_arrays.ml`.) `no_scan.ml` therefore compares
-against a *control* — a second doomed block with no forged reference — and
-only asserts collection when the control's finaliser fires, so the test
-carries no information on a runtime without finalisers rather than failing
-spuriously.
+The verified collector does not run finalisers. A finaliser table would only
+grow, until the root set overflows (Sandmark's `finalise`), so registering one
+(`Gc.finalise`, `Gc.finalise_last`) fails early:
+
+    Fatal error: Gc.finalise is not supported by the verified GC (generic_final_register)
+
+An invalid argument still raises `Invalid_argument` first, as on stock OCaml.
+The testsuite tests that use finalisers are listed in
+`ci/expected-failures.txt`. `tests/no_scan.ml` section 4 registers its
+finalisers only under stock OCaml (`NO_SCAN_RUNTIME` is not `verified`).
+
+Weak arrays are supported stop-the-world (`tests/weak_arrays.ml`); under
+`VERGC_MAJOR=incremental`, and for ephemeron data, the runtime stops with a
+fatal error (`runtime_gen.patch`, `weak.c`).
+
+Custom-block finalisers are a separate gap and still do not run
+(`regression/pr3612`).
+
+---
+
+## Fixed: deep stacks overflowed a fixed root buffer
+
+**Issue:** [#41](https://github.com/FStarLang/pulse-verified-gc/issues/41)
+**Regression test:** `tests/deep_stack.ml` (`make correctness`, `make test-native`)
+**Fixed in:** `verified_gc/alloc_gen.c`
+**Severity:** a valid program aborted with "verified gen GC: root overflow"
+
+`alloc_gen.c` copied every root into a static array of `MAX_ROOTS` = 2^18
+slots. A deep, non-tail recursion that keeps a few blocks live in each frame
+has more pointer slots than that well within stock OCaml's default stack
+limit: Sandmark's `stacks` (floats-small, floats-large) and `lazylist` had
+268K to 304K. The root arrays now grow on demand (doubling from 4096).
+
+The collector takes any root count. `start_cycle` darkens the roots onto the
+persistent mark stack and raises its overflow flag when they do not fit; the
+mark slices then rescan the heap. `deep_stack.ml` keeps over 300K roots live
+with a 2M-word heap, whose mark stack holds 256K entries, so it also takes the
+overflow path.
 
 ---
 
