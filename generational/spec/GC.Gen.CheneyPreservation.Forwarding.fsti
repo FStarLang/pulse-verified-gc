@@ -332,3 +332,41 @@ val cheney_promote_fwd_infix_targets_wf (ph: gc_phase)
             minor
             (cheney_promote ph minor major fp roots).fwd_map
             (cheney_promote ph minor major fp roots).major_final)
+
+/// `s` is a well-formed interior pointer of `g` into the block `fpar`.
+let derived_ok (g: heap) (fpar: U64.t) (s: int) : prop =
+  if U64.v fpar >= U64.v mword && U64.v fpar < heap_size && U64.v fpar % U64.v mword = 0 &&
+     s >= U64.v mword && s < heap_size && s % U64.v mword = 0
+  then (let t : obj_addr = U64.uint_to_t s in
+        let p : obj_addr = fpar in
+        is_infix t g /\
+        Seq.mem p (objects zero_addr g) /\
+        is_blue p g = false /\
+        infix_addr_wf g (objects zero_addr g) t /\
+        resolve_object t g == p)
+  else False
+
+/// **The address an interior pointer gets from its closure's entry.**  For
+/// any interior nursery pointer `x` whose closure the collection promoted --
+/// whether or not the collection met `x` itself, so whether or not `x` has an
+/// entry of its own -- `fwd parent + (x - parent)` is a well-formed interior
+/// pointer of the final heap into the promoted closure, provided it lies in
+/// the heap.  (What a weak key that is an interior pointer becomes:
+/// `GC.Gen.Ephe.Defs.fix_one`.)
+val cheney_promote_infix_derived (ph: gc_phase)
+  (minor: minor_state) (major: heap) (fp: U64.t) (roots: seq U64.t) (x: U64.t)
+  : Lemma (requires blocks_fit major /\ no_infix_block major /\
+                    AllocLemmas.fl_valid major fp heap_words /\
+                    AllocLemmas.fl_chain_terminates major fp heap_words /\
+                    chain_objects_blue major fp /\
+                    minor_infix_wf minor /\
+                    minor_wf minor /\
+                    is_infix_in_minor minor x /\
+                    (let prom = cheney_promote ph minor major fp roots in
+                     let parent = infix_parent minor x in
+                     prom.fwd_map parent <> 0UL /\
+                     U64.v (prom.fwd_map parent) + (U64.v x - U64.v parent) < heap_size))
+          (ensures (let prom = cheney_promote ph minor major fp roots in
+                    let parent = infix_parent minor x in
+                    U64.v x >= U64.v parent /\
+                    derived_ok prom.major_final (prom.fwd_map parent) (U64.v (prom.fwd_map parent) + (U64.v x - U64.v parent))))

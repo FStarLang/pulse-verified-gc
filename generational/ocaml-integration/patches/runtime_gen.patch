@@ -541,7 +541,7 @@ index 9b18f3c..6c90643 100644
        Store_double_flat_field(block, 0, Double_val(accu));
        for (i = 1; i < size; i++){
 diff --git a/runtime/major_gc.c b/runtime/major_gc.c
-index 3da350e..77d1a88 100644
+index 3da350e..50cec81 100644
 --- a/runtime/major_gc.c
 +++ b/runtime/major_gc.c
 @@ -277,6 +277,7 @@ static void is_naked_pointer_safe (value v, value *p);
@@ -608,7 +608,7 @@ index 3da350e..77d1a88 100644
 -    sweep_slice (LONG_MAX);
 +  /* Verified GC: stock finishes a major cycle and sweeps the stock heap so
 +     that every custom block's finaliser runs at shutdown.  The verified
-+     collector does not implement finalisers, weak references or ephemerons
++     collector does not implement finalisers (nor the data of ephemerons)
 +     yet (a known limitation), so, consistently with the rest of the run,
 +     the stock major cycle and sweep are skipped here. */
  }
@@ -1022,16 +1022,84 @@ index b757325..6de3615 100644
    caml_init_signals();
  #ifdef _WIN32
 diff --git a/runtime/weak.c b/runtime/weak.c
-index dc0d061..645801b 100644
+index dc0d061..9944d5f 100644
 --- a/runtime/weak.c
 +++ b/runtime/weak.c
-@@ -118,6 +118,9 @@ CAMLexport value caml_ephemeron_create (mlsize_t len)
+@@ -31,6 +31,19 @@
+ 
+ value caml_ephe_list_head = 0;
+ 
++/* Verified GC: weak arrays (ephemerons without data) are supported in the
++   stop-the-world mode only.  The verified collector clears their dead keys
++   and unlinks the dead ones from caml_ephe_list_head when marking ends, and
++   rewrites the young keys recorded in Caml_state->ephe_ref_table after every
++   minor collection (verified_gc/alloc_gen.c).  It does not implement
++   4.14's incremental protocol (darkening by Weak.get while marking), nor
++   the data of an ephemeron, which would keep its target alive only as long
++   as the keys are. */
++extern int vergc_weak_allowed (void);
++#define VERGC_NO_EPHE_DATA() \
++  caml_fatal_error ("verified GC: ephemeron data is not supported " \
++                    "(weak arrays only)")
++
+ static value ephe_dummy = 0;
+ value caml_ephe_none = (value) &ephe_dummy;
+ 
+@@ -115,6 +128,9 @@ CAMLexport value caml_ephemeron_create (mlsize_t len)
+   value res;
+ 
+   CAMLassert(len <= CAML_EPHE_MAX_WOSIZE);
++  if (!vergc_weak_allowed ())
++    caml_fatal_error ("verified GC: weak arrays and ephemerons are not "
++                      "supported with VERGC_MAJOR=incremental");
    size = len + CAML_EPHE_FIRST_KEY;
    if (size < CAML_EPHE_FIRST_KEY || size > Max_wosize)
      caml_invalid_argument ("Weak.create");
-+  /* The verified collector neither updates nor clears weak and ephemeron
-+     keys, so a key can be left pointing at freed memory (issue #43). */
-+  VERGC_UNSUPPORTED ("Weak arrays and ephemerons are");
-   res = caml_alloc_shr (size, Abstract_tag);
-   for (i = 1; i < size; i++) Field (res, i) = caml_ephe_none;
-   Field (res, CAML_EPHE_LINK_OFFSET) = caml_ephe_list_head;
+@@ -292,6 +308,7 @@ CAMLexport void caml_ephemeron_set_data (value ar, value el)
+ {
+   value old_data;
+   CAMLassert_valid_ephemeron(ar);
++  VERGC_NO_EPHE_DATA ();
+ 
+   old_data = Field (ar, CAML_EPHE_DATA_OFFSET);
+   if (caml_gc_phase == Phase_mark && !Is_White_During_Mark(old_data))
+@@ -313,6 +330,7 @@ CAMLprim value caml_ephe_set_data (value ar, value el)
+ CAMLexport void caml_ephemeron_unset_data (value ar)
+ {
+   CAMLassert_valid_ephemeron(ar);
++  VERGC_NO_EPHE_DATA ();
+ 
+   Field (ar, CAML_EPHE_DATA_OFFSET) = caml_ephe_none;
+ }
+@@ -375,6 +393,7 @@ CAMLexport int caml_ephemeron_get_data (value ar, value *data)
+ {
+   value elt;
+   CAMLassert_valid_ephemeron(ar);
++  VERGC_NO_EPHE_DATA ();
+ 
+   if(caml_gc_phase == Phase_clean) caml_ephe_clean(ar);
+   elt = Field (ar, CAML_EPHE_DATA_OFFSET);
+@@ -490,6 +509,7 @@ CAMLexport int caml_ephemeron_get_data_copy (value ar, value *data)
+   CAMLparam1 (ar);
+   value elt = Val_unit, v; /* Caution: they are NOT local roots. */
+   CAMLassert_valid_ephemeron(ar);
++  VERGC_NO_EPHE_DATA ();
+ 
+   while(1) {
+     if (caml_gc_phase == Phase_clean) caml_ephe_clean(ar);
+@@ -557,6 +577,7 @@ CAMLprim value caml_weak_check (value ar, value n)
+ CAMLexport int caml_ephemeron_data_is_set (value ar)
+ {
+   CAMLassert_valid_ephemeron(ar);
++  VERGC_NO_EPHE_DATA ();
+ 
+   if(caml_gc_phase == Phase_clean) caml_ephe_clean(ar);
+   return Field (ar, CAML_EPHE_DATA_OFFSET) != caml_ephe_none;
+@@ -654,6 +675,7 @@ CAMLexport void caml_ephemeron_blit_data (value ars, value ard)
+   value data, old_data;
+   CAMLassert_valid_ephemeron(ars);
+   CAMLassert_valid_ephemeron(ard);
++  VERGC_NO_EPHE_DATA ();
+ 
+   if(caml_gc_phase == Phase_clean) {
+     caml_ephe_clean(ars);

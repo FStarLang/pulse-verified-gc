@@ -85,13 +85,12 @@ the reason given, but none is covered by a proof:
   chunk outside the verified heap.
 - **Infix headers** (`CLOSUREREC`, `caml_alloc_dummy_infix`) are written inside
   a closure block; their colour is irrelevant.
-- **Weak arrays and ephemerons** are `Abstract_tag` blocks that nothing cleans
-  (see "finalisers and weak pointers are not run"). `Weak.get` can return a
-  block that marking did not reach: stop-the-world a freed one, mid-sweep a
-  one *pending free* (white, in front of the cursor), whose resurrection breaks the
-  sweep phase's invariant. Same class of bug in both modes; the weak and
-  ephemeron tests are expected failures (`regression/pr5233` among them since
-  `Gc.full_major` runs the verified collector).
+- **Weak arrays** are cleaned stop-the-world (the verified clean and young-key
+  passes, `GC.Gen.Impl.Ephe`; OCAML_INTEGRATION.md, "Weak Arrays"). Under
+  `VERGC_MAJOR=incremental` `Weak.create` is a fatal error (4.14's
+  incremental protocol, darkening on `Weak.get` while marking, is not
+  implemented), and in both modes so is every operation on an ephemeron's
+  *data* (`Ephemeron.K1` & co.): the data's liveness depends on the keys'.
 - **Stock's major collector, compaction, and heap finalisation** never run:
   `Gc.major`, `Gc.full_major` and `Gc.compact` call the verified collector
   directly, `caml_major_collection_slice` and `caml_finish_major_cycle` forward
@@ -160,36 +159,30 @@ from the extracted C).
 
 ---
 
-## Open: finalisers, weak arrays and ephemerons are not supported
+## Open: finalisers are not run
 
 **Issues:** [#42](https://github.com/FStarLang/pulse-verified-gc/issues/42)
 (finalisers), [#43](https://github.com/FStarLang/pulse-verified-gc/issues/43)
 (weak arrays and ephemerons)
 **Regression test:** `tests/unsupported_features.ml` (`make correctness`,
 `make test-native`)
-**Severity:** memory unsafety for weak arrays and ephemerons, before they were
-made to fail early
+**Severity:** a finaliser table that only grows; for weak arrays, memory
+unsafety until they were cleaned (stop-the-world)
 
-The verified collector neither runs finalisers nor updates or clears weak and
-ephemeron keys. A finaliser table only grows, until the root set overflows (Sandmark's
-`finalise`). A young key stored in a weak array or ephemeron dangles into the
-emptied nursery after the next minor collection, because the minor collection
-ignores `ephe_ref_table`, so the program reads freed memory (Sandmark's `zdd`).
-
-Until they are implemented, both fail early. Creating a weak array or an
-ephemeron (`caml_ephemeron_create`, behind `Weak.create`, every
-`Ephemeron` table and the C API) stops the program with
-
-    Fatal error: Weak arrays and ephemerons are not supported by the verified GC (caml_ephemeron_create)
-
-and registering a finaliser (`Gc.finalise`, `Gc.finalise_last`) with
+The verified collector does not run finalisers. A finaliser table would only
+grow, until the root set overflows (Sandmark's `finalise`), so registering one
+(`Gc.finalise`, `Gc.finalise_last`) fails early:
 
     Fatal error: Gc.finalise is not supported by the verified GC (generic_final_register)
 
 An invalid argument still raises `Invalid_argument` first, as on stock OCaml.
-The testsuite tests that use these features are listed in
+The testsuite tests that use finalisers are listed in
 `ci/expected-failures.txt`. `tests/no_scan.ml` section 4 registers its
 finalisers only under stock OCaml (`NO_SCAN_RUNTIME` is not `verified`).
+
+Weak arrays are supported stop-the-world (`tests/weak_arrays.ml`); under
+`VERGC_MAJOR=incremental`, and for ephemeron data, the runtime stops with a
+fatal error (`runtime_gen.patch`, `weak.c`).
 
 Custom-block finalisers are a separate gap and still do not run
 (`regression/pr3612`).

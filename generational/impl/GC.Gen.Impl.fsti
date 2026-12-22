@@ -451,7 +451,11 @@ fn minor_collect_with (gh: gen_heap_t)
     pts_to queue qv2 **
     pts_to slots 'sl **
     pure (minor_collect_post_with 'ph free ({ data = 'd; bump = 'b } <: minor_state) 's 'fp 'rs
-            ok d2 b2 s2 fp2 rs2)
+            ok d2 b2 s2 fp2 rs2 /\
+          // the forwarding array the collection leaves (the young keys of
+          // weak arrays are rewritten through it: GC.Gen.Impl.Ephe)
+          FA.represents_fwd farr2
+            (CheneySpec.cheney_promote 'ph ({ data = 'd; bump = 'b } <: minor_state) 's 'fp 'rs).fwd_map)
 
 /// --- The stop-the-world instance ---
 
@@ -650,7 +654,9 @@ fn minor_collect (gh: gen_heap_t)
     pts_to slots 'sl **
     pure (minor_collect_post_with 'ph (GI.phase_free 'ph) ({ data = 'd; bump = 'b } <: minor_state)
             's 'fp 'rs ok d2 b2 s2 fp2 rs2 /\
-          (Ph.Marking? 'ph ==> MP.outside_refs_reached s2 'sp (GMM.root_refs s2 rs2)))
+          (Ph.Marking? 'ph ==> MP.outside_refs_reached s2 'sp (GMM.root_refs s2 rs2)) /\
+          FA.represents_fwd farr2
+            (CheneySpec.cheney_promote 'ph ({ data = 'd; bump = 'b } <: minor_state) 's 'fp 'rs).fwd_map)
 
 /// ---------------------------------------------------------------------------
 /// The major collector: starting a cycle, and its slices
