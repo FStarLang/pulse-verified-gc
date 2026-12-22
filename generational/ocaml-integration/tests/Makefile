@@ -59,7 +59,8 @@ BT18_MAJOR_WORDS      ?= 536870912
 CORRECTNESS_TESTS = infix_closures no_scan make_vect_barrier nursery_no_scan_interior \
                     alloc_exact_promotion tiny_globals gc_explicit large_alloc_garbage \
                     gray_overflow explicit_major incremental_sweep obj_truncate \
-                    write_barrier incremental_mark mark_scanned_writes weak_arrays
+                    write_barrier incremental_mark mark_scanned_writes weak_arrays \
+                    ephe_ref_table_limit
 
 # infix_closures needs a small major heap so that real major collections
 # (mark & sweep) happen; it checks Gc.quick_stat to confirm they did.
@@ -149,12 +150,17 @@ GRAY_OVERFLOW_MAJOR_WORDS ?= 2000000
 # Weak.create must be refused (run_weak.sh).  A small heap, so that full
 # collections happen on their own too.
 WEAK_MAJOR_WORDS ?= 2000000
+
+# ephe_ref_table_limit: Weak.set of young keys into a weak array, more each
+# round than caml_ephe_ref_table's threshold, with almost no allocation.  Every
+# round must cross the threshold and get a minor collection: emptying the table
+# has to put its limit back at the threshold, as 4.14's clear_table does.
 WEAK = ./run_weak.sh
 
 BYTE_FILES = $(addsuffix .byte, $(BENCHMARKS)) $(addsuffix .byte, $(CORRECTNESS_TESTS)) \
              $(addsuffix .byte, $(KNOWN_GAP_TESTS)) $(addsuffix .byte, $(MARK_BENCHMARKS))
 NATIVE_DIFF_TESTS = explicit_major incremental_sweep write_barrier incremental_mark mark_scanned_writes \
-                    weak_arrays
+                    weak_arrays ephe_ref_table_limit
 NATIVE_FILES = $(addsuffix .native, $(BENCHMARKS)) gc_explicit.native large_alloc_garbage.native \
                gray_overflow.native obj_truncate.native $(addsuffix .native, $(NATIVE_DIFF_TESTS))
 BENCH_TARGETS = $(addsuffix .bench, $(BENCHMARKS))
@@ -286,6 +292,8 @@ correctness: $(addsuffix .byte, $(CORRECTNESS_TESTS))
 	  'MIN_EXPANSION_WORDSIZE=$(MARK_SCANNED_WRITES_MAJOR_WORDS) $(VERIFIED_GEN_OCAMLRUN) mark_scanned_writes.byte'
 	$(WEAK) weak_arrays '$(UNCHANGED_OCAMLRUN) weak_arrays.byte' \
 	  'MIN_EXPANSION_WORDSIZE=$(WEAK_MAJOR_WORDS) $(VERIFIED_GEN_OCAMLRUN) weak_arrays.byte'
+	$(WEAK) ephe_ref_table_limit '$(UNCHANGED_OCAMLRUN) ephe_ref_table_limit.byte' \
+	  '$(VERIFIED_GEN_OCAMLRUN) ephe_ref_table_limit.byte'
 	@echo "=== Correctness tests passed ==="
 
 # ---- Known-gap reproducers (expected to FAIL under the verified GC) ----
@@ -353,6 +361,8 @@ test-native: $(NATIVE_FILES) $(addsuffix .byte, $(NATIVE_DIFF_TESTS))
 	  'MIN_EXPANSION_WORDSIZE=$(MARK_SCANNED_WRITES_MAJOR_WORDS) ./mark_scanned_writes.native'
 	$(WEAK) weak_arrays.native '$(UNCHANGED_OCAMLRUN) weak_arrays.byte' \
 	  'MIN_EXPANSION_WORDSIZE=$(WEAK_MAJOR_WORDS) ./weak_arrays.native'
+	$(WEAK) ephe_ref_table_limit.native '$(UNCHANGED_OCAMLRUN) ephe_ref_table_limit.byte' \
+	  './ephe_ref_table_limit.native'
 	@echo "=== All native smoke tests passed ==="
 
 # ---- Benchmarks with hyperfine (3-way comparison) ----

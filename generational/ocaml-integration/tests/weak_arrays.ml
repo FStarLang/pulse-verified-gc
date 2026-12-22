@@ -31,6 +31,13 @@
  *       The minor collection promotes the block (through f); the key must
  *       become the promoted block plus g's offset, not be emptied (nothing
  *       forwards g's own address, only its closure's).
+ *   F6  no explicit collections: weak arrays live while the program
+ *       allocates enough for minor and major collections to happen on their
+ *       own; keys held strongly elsewhere stay intact throughout.
+ *   F7  keys that are not heap blocks: immediates, and a string literal
+ *       (static data in native code, outside both heaps); never emptied.
+ *   F8  Weak.get_copy of an infix key: the copy is callable and computes
+ *       what the original does.
  *)
 
 let section name = Printf.printf "== %s\n%!" name
@@ -206,6 +213,93 @@ let f5 () =
   Printf.printf "after full_major: %d of %d\n%!" !ok n;
   ignore (Sys.opaque_identity fs)
 
+(* ---- F6: collections on their own ---- *)
+
+let f6 () =
+  section "F6 collections triggered by allocation, not by Gc calls";
+  let n = 2000 in
+  let w = Weak.create n in
+  let held = Array.init n (fun i -> if i mod 2 = 0 then Some (ref i) else None) in
+  for i = 0 to n - 1 do
+    match held.(i) with
+    | Some r -> Weak.set w i (Some r)
+    | None -> Weak.set w i (Some (ref i))   (* reachable only from w *)
+  done;
+  let before = Gc.quick_stat () in
+  let sink = ref [] in
+  let bad = ref 0 in
+  for round = 1 to 200 do
+    (* enough allocation for minor collections every round and major
+       cycles over the run, with a little kept so promotion happens *)
+    for j = 1 to 5000 do
+      let b = Array.make 8 j in
+      if j mod 500 = 0 then sink := b :: !sink
+    done;
+    if List.length !sink > 1000 then sink := [];
+    for i = 0 to n - 1 do
+      match held.(i), Weak.get w i with
+      | Some r, Some r' -> if r != r' || !r' <> i then incr bad
+      | Some _, None -> incr bad
+      | None, Some r' -> if !r' <> i then incr bad
+      | None, None -> ()
+    done;
+    ignore round
+  done;
+  let after = Gc.quick_stat () in
+  Printf.printf "held keys intact: %b
+" (!bad = 0);
+  Printf.printf "collections happened: %b
+%!"
+    (after.Gc.minor_collections > before.Gc.minor_collections
+     && after.Gc.major_collections > before.Gc.major_collections);
+  ignore (Sys.opaque_identity held)
+
+(* ---- F7: keys that are not heap blocks ---- *)
+
+let f7 () =
+  section "F7 immediate and static keys";
+  let wi : int Weak.t = Weak.create 3 in
+  Weak.set wi 0 (Some 42);
+  Weak.set wi 1 (Some 0);
+  Weak.set wi 2 (Some (-1));
+  let ws : string Weak.t = Weak.create 1 in
+  Weak.set ws 0 (Some "a string literal");
+  Gc.minor (); Gc.full_major (); Gc.full_major ();
+  let show = function Some v -> string_of_int v | None -> "none" in
+  Printf.printf "immediates: %s %s %s\n" (show (Weak.get wi 0)) (show (Weak.get wi 1))
+    (show (Weak.get wi 2));
+  Printf.printf "literal: %s\n%!"
+    (match Weak.get ws 0 with Some s -> s | None -> "none")
+
+(* ---- F8: Weak.get_copy of an infix key ---- *)
+
+let f8 () =
+  section "F8 get_copy of an infix key";
+  let n = 10 in
+  let w = Weak.create n in
+  let fs = Array.make n (fun (_: int) -> 0) in
+  for i = 0 to n - 1 do
+    let (f, g) = make_pair i in
+    fs.(i) <- f;
+    Weak.set w i (Some g)
+  done;
+  let check () =
+    let ok = ref 0 in
+    for i = 0 to n - 1 do
+      match Weak.get_copy w i with
+      | Some g' -> if g' 0 = 2 * i && g' 3 = fs.(i) 2 + 1 then incr ok
+      | None -> ()
+    done;
+    !ok
+  in
+  let young = check () in
+  Gc.minor ();
+  let promoted = check () in
+  Gc.full_major ();
+  Printf.printf "copies callable: young %d, promoted %d, after full_major %d (of %d)\n%!"
+    young promoted (check ()) n;
+  ignore (Sys.opaque_identity fs)
+
 let () =
-  f1 (); f2 (); f3 (); f4 (); f5 ();
+  f1 (); f2 (); f3 (); f4 (); f5 (); f6 (); f7 (); f8 ();
   print_endline "weak_arrays: done"
