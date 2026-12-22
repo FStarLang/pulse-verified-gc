@@ -81,7 +81,7 @@ let rec clear_from_keeps (none: U64.t) (r: real_state) (h: H.cycle_history) (g0:
     end
 #pop-options
 
-/// Setting the data of a non-white ephemeron to `none`, when due.
+/// Releasing the data of a non-white ephemeron (setting it to `none`), when due.
 #push-options "--z3rlimit 60 --fuel 0 --ifuel 0"
 let clear_data_keeps (none: U64.t) (rel: bool) (r: real_state) (h: H.cycle_history) (g0: heap) (x: obj_addr)
   : Lemma (requires PD.run_invariant r h /\ r.phase == Ph.Sweeping zero_addr /\
@@ -92,7 +92,7 @@ let clear_data_keeps (none: U64.t) (rel: bool) (r: real_state) (h: H.cycle_histo
     same_heads_obj g0 g x;
     field_in_body g x 1;
     let a : hp_addr = U64.uint_to_t (U64.v x + 8) in
-    if rel || dead_target g (read_word g a) then begin
+    if rel then begin
       store_field_keeps r h g0 x 1 none;
       eblock_not_closure g0 x;
       body_write g 0UL x 1 none;

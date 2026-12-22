@@ -6,8 +6,9 @@
 
    - clean_ephemerons: between the end of marking and the sweep, unlink the
      white ephemerons from the list at `*head` (4.14's caml_ephe_list_head)
-     and, in the others, set every field naming a white block to
-     caml_ephe_none (4.14's Phase_clean);
+     and, in the others, set every key naming a white block to
+     caml_ephe_none and, if one was, release the data (set it to
+     caml_ephe_none; nothing is freed) (4.14's Phase_clean);
    - fix_young_keys: after a minor collection, give each remembered key slot
      (4.14's Caml_state->ephe_ref_table) the forwarded address of its
      nursery target, or caml_ephe_none if the target was not promoted.
@@ -199,57 +200,6 @@ let big_index (x: obj_addr) (iv: U64.t)
   = assert_norm (0x40000000000000 * 8 == pow2 57);
     assert_norm (pow2 57 < pow2 64)
 
-/// Erase the fields `start .. n-1` of `x` that name white blocks.
-#push-options "--z3rlimit 40 --fuel 0 --ifuel 0"
-fn clear_fields (heap: heap_t) (none: U64.t) (x: obj_addr) (start: U64.t) (n: U64.t)
-  requires is_heap heap 's ** pure (U64.v start >= 1)
-  ensures is_heap heap (E.clear_from none 's x (U64.v start) (U64.v n))
-{
-  let mut i = start;
-  let mut go = true;
-  while (!go)
-    invariant exists* g iv b.
-      is_heap heap g ** R.pts_to i iv ** R.pts_to go b **
-      pure (U64.v iv >= 1 /\ (b ==> U64.v iv <= U64.v n + U64.v start) /\
-            E.clear_from none g x (U64.v iv) (U64.v n) == E.clear_from none 's x (U64.v start) (U64.v n) /\
-            (not b ==> E.clear_from none g x (U64.v iv) (U64.v n) == g))
-    decreases (if !go then U64.v n + U64.v start + 1 - U64.v !i else 0)
-  {
-    let iv = !i;
-    with g. assert (is_heap heap g);
-    clear_from_unfold none g x (U64.v iv) (U64.v n);
-    if (U64.gte iv n) {
-      go := false
-    } else {
-      // x + 8 * iv, checked against the heap without overflow
-      big_index x iv;
-      if (U64.gte iv 0x40000000000000UL) {
-        go := false
-      } else if (U64.gt (U64.mul iv 8UL) (U64.sub heap_size_u64 x)) {
-        go := false
-      } else {
-        let p = U64.add x (U64.mul iv 8UL);
-        if (U64.gt p (U64.sub heap_size_u64 8UL)) {
-          go := false
-        } else {
-          let a : hp_addr = p;
-          let v = read_word heap a;
-          let d = dead_target heap v;
-          if d {
-            write_word heap a none;
-            i := U64.add iv 1UL
-          } else {
-            i := U64.add iv 1UL
-          }
-        }
-      }
-    }
-  };
-  with g. assert (is_heap heap g);
-  rewrite (is_heap heap g) as (is_heap heap (E.clear_from none 's x (U64.v start) (U64.v n)))
-}
-#pop-options
-
 let any_dead_unfold (g: heap_state) (x: obj_addr) (i n: nat)
   : Lemma (E.any_dead g x i n ==
            (if i >= n then false
@@ -308,39 +258,94 @@ fn any_dead (heap: heap_t) (x: obj_addr) (start: U64.t) (n: U64.t)
 }
 #pop-options
 
-/// The data of `x` set to `none` when `rel` holds or it names a white block
-/// (`E.clear_data`).
+/// **The keys of `x`** (fields `start .. n-1`), in one pass: every one
+/// naming a white block set to `none` (`E.clear_from`), and whether one was
+/// (`E.any_dead`, read in the heap before the pass) -- 4.14's single loop
+/// over the keys in `caml_ephe_clean`.
+#push-options "--z3rlimit 40 --fuel 0 --ifuel 0"
+fn clean_keys (heap: heap_t) (none: U64.t) (x: obj_addr) (start: U64.t) (n: U64.t)
+  requires is_heap heap 's ** pure (U64.v start >= 1)
+  returns rel: bool
+  ensures is_heap heap (E.clear_from none 's x (U64.v start) (U64.v n)) **
+          pure (rel == E.any_dead 's x (U64.v start) (U64.v n))
+{
+  let mut i = start;
+  let mut go = true;
+  let mut res = false;
+  while (!go)
+    invariant exists* g iv b r.
+      is_heap heap g ** R.pts_to i iv ** R.pts_to go b ** R.pts_to res r **
+      pure (U64.v iv >= 1 /\ (b ==> U64.v iv <= U64.v n + U64.v start) /\
+            E.clear_from none g x (U64.v iv) (U64.v n) == E.clear_from none 's x (U64.v start) (U64.v n) /\
+            (r || E.any_dead g x (U64.v iv) (U64.v n)) == E.any_dead 's x (U64.v start) (U64.v n) /\
+            (not b ==> E.clear_from none g x (U64.v iv) (U64.v n) == g /\
+                       E.any_dead g x (U64.v iv) (U64.v n) == false))
+    decreases (if !go then U64.v n + U64.v start + 1 - U64.v !i else 0)
+  {
+    let iv = !i;
+    with g. assert (is_heap heap g);
+    clear_from_unfold none g x (U64.v iv) (U64.v n);
+    any_dead_unfold g x (U64.v iv) (U64.v n);
+    if (U64.gte iv n) {
+      go := false
+    } else {
+      // x + 8 * iv, checked against the heap without overflow
+      big_index x iv;
+      if (U64.gte iv 0x40000000000000UL) {
+        go := false
+      } else if (U64.gt (U64.mul iv 8UL) (U64.sub heap_size_u64 x)) {
+        go := false
+      } else {
+        let p = U64.add x (U64.mul iv 8UL);
+        if (U64.gt p (U64.sub heap_size_u64 8UL)) {
+          go := false
+        } else {
+          let a : hp_addr = p;
+          let v = read_word heap a;
+          let d = dead_target heap v;
+          if d {
+            write_word heap a none;
+            res := true;
+            i := U64.add iv 1UL
+          } else {
+            i := U64.add iv 1UL
+          }
+        }
+      }
+    }
+  };
+  with g. assert (is_heap heap g);
+  rewrite (is_heap heap g) as (is_heap heap (E.clear_from none 's x (U64.v start) (U64.v n)));
+  !res
+}
+#pop-options
+
+/// **Release** the data of `x` when `rel` holds: set it to `none`
+/// (`E.clear_data`; nothing is freed).
 #push-options "--z3rlimit 40 --fuel 0 --ifuel 0"
 fn clear_data (heap: heap_t) (none: U64.t) (rel: bool) (x: obj_addr)
   requires is_heap heap 's
   ensures is_heap heap (E.clear_data none rel 's x)
 {
-  if (U64.gt x (U64.sub heap_size_u64 16UL)) {
-    rewrite (is_heap heap 's) as (is_heap heap (E.clear_data none rel 's x))
-  } else {
+  if (rel && not (U64.gt x (U64.sub heap_size_u64 16UL))) {
     let a : hp_addr = U64.add x 8UL;
-    let v = read_word heap a;
-    let d = dead_target heap v;
-    if (rel || d) {
-      write_word heap a none;
-      rewrite (is_heap heap (SpecHeap.write_word 's a none)) as (is_heap heap (E.clear_data none rel 's x))
-    } else {
-      rewrite (is_heap heap 's) as (is_heap heap (E.clear_data none rel 's x))
-    }
+    write_word heap a none;
+    rewrite (is_heap heap (SpecHeap.write_word 's a none)) as (is_heap heap (E.clear_data none rel 's x))
+  } else {
+    rewrite (is_heap heap 's) as (is_heap heap (E.clear_data none rel 's x))
   }
 }
 #pop-options
 
 /// **The clean of one non-white ephemeron** `x` of `n` fields
-/// (`E.clean_one`): its keys naming white blocks erased, and its data when
-/// one was.
+/// (`E.clean_one`): one pass over its keys, erasing those naming white
+/// blocks, then its data released if one was (4.14's `caml_ephe_clean`).
 #push-options "--z3rlimit 40 --fuel 0 --ifuel 0"
 fn clean_one (heap: heap_t) (none: U64.t) (x: obj_addr) (n: U64.t)
   requires is_heap heap 's
   ensures is_heap heap (E.clean_one none 's x (U64.v n))
 {
-  let rel = any_dead heap x 2UL n;
-  clear_fields heap none x 2UL n;
+  let rel = clean_keys heap none x 2UL n;
   clear_data heap none rel x;
   rewrite (is_heap heap (E.clear_data none rel (E.clear_from none 's x 2 (U64.v n)) x))
        as (is_heap heap (E.clean_one none 's x (U64.v n)))

@@ -1230,9 +1230,12 @@ the bridge (`alloc_gen.c`, "Weak arrays and ephemerons") runs verified passes
   starts it.
 - **When marking ends**, `clean_ephemerons` walks the list from
   `caml_ephe_list_head` (fuel `UINT64_MAX`): a white ephemeron is unlinked;
-  in every other each key that names a white block is set to
-  `caml_ephe_none`, and the data too if a key was, or if it names a white
-  block itself (`GC.Gen.Ephe.Defs.clean`, `clean_one`).
+  in every other, in one pass over the keys, each key that names a white
+  block is set to `caml_ephe_none`, and if one was the data is released --
+  set to `caml_ephe_none`, which frees nothing -- as 4.14's
+  `caml_ephe_clean` does (`GC.Gen.Ephe.Defs.clean`, `clean_one`).  The data
+  itself is not examined: after the ephemeron marking, the data of an
+  ephemeron that is not white names a white block only if a key does.
 
 One difference from 4.14 is observable.  4.14 promotes the young data of an
 ephemeron only when its young keys are promoted (`caml_oldify_mopup`); the
@@ -1278,7 +1281,9 @@ nursery object) at the phase's notion of free.
   that were not white, keeps every header, changes no word outside the
   bodies of those, and (erasure soundness) a key either is unchanged or
   named a white block and is now `none`, and the data either is unchanged or
-  is now `none` and a key or the data named a white block (`data_rel`);
+  is now `none` (released) and a key named a white block (`data_rel`) --
+  given `datas_guarded` (the data of a listed ephemeron that is not white
+  names a white block only if a key does: what the fixpoint leaves);
   `list_fits`: the list has fewer than `UINT64_MAX` elements, so the fuel
   suffices.  `mark_keeps_ephe_ok`, `sweep_keeps_ephe_ok` and `set_key_ok`
   (`Weak.set`, `Ephemeron.*.set_data`) carry `ephe_ok` across marking, a
@@ -1302,7 +1307,10 @@ Runs with weak arrays (`GC.Gen.Run.WeakRun`): a weak state is the real state
 with the list head, the ghost list, the remembered key slots and whether
 the clean is due; a weak event is a base event (a minor collection followed
 by the pass), `WeakCreate`, `WeakSet` (a key or the data), `WeakGet` or
-`Clean` (due when a slice ends marking, and the only event then).  While
+`Clean` (due when a slice ends marking, and the only event then; a slice
+may end marking only where `datas_guarded` holds -- the ephemeron marking
+would darken nothing, always so for a weak array, whose data is `none` --
+and the invariant keeps it while the clean is due).  While
 there is a weak array the program runs at `Idle` only (stop-the-world).
 `winv_along`: along a weak run, the run invariant and `ephe_ok` (at
 `free_stw` while the clean is due, else at the phase's notion of free -- the
@@ -1319,7 +1327,8 @@ program and minor collections at `Idle` only) add to these events
 release of the data, with the drop flags `young_key_drops` computes and
 the data slots of the remembered slots' ephemerons, `data_of`),
 `EpheMark` (a mark slice with the ephemeron marking: `ephe_slice_post`,
-the clean due when it ends marking) and `SetData` / `GetData` /
+the clean due when it ends marking, with `datas_guarded` from the
+fixpoint) and `SetData` / `GetData` /
 `UnsetData` / `BlitData` (stores and reads of field 1; a young value stored
 is remembered).  The ephemeron marking darkens data reachable only through
 an ephemeron, a no-scan block, so in no snapshot: the run invariant's

@@ -23,7 +23,10 @@
 ///     (`GC.Gen.Impl.Ephe.ephe_mark_slice`: mark moves, then, when the mark
 ///     stack is empty, a pass darkening the data of every live ephemeron
 ///     whose keys are all live, `GC.Gen.Ephe.Defs.darken_go`); when it ends
-///     marking the clean becomes due.
+///     marking the clean becomes due, and the data of every listed live
+///     ephemeron names a white block only if a key does (`datas_guarded`,
+///     kept in `einv` while the clean is due), so the clean may release the
+///     data -- set it to `none` -- on a dead key alone, as 4.14 does.
 ///
 /// **What is kept and what is dropped of the run invariant.**  The run
 /// invariant (`GC.Gen.Run.Invariant.Defs.run_invariant`) is the collector's
@@ -341,7 +344,7 @@ let einv (none: U64.t) (w: wstate) : prop =
   let g = w.rs.memory.major in
   PD.phase_shape w.rs /\ none_ok none /\
   ephe_ok none (weak_free w) ms g w.hd w.el /\
-  (w.clean_due ==> w.rs.phase == Ph.Sweeping zero_addr) /\
+  (w.clean_due ==> w.rs.phase == Ph.Sweeping zero_addr /\ datas_guarded g w.el) /\
   WM.slots_ok g w.el w.eslots /\ WM.young_covered g w.el w.eslots /\
   (~(Ph.Idle? w.rs.phase) ==> Seq.length w.eslots == 0 /\ Seq.length (minor_objects ms) == 0) /\
   (Seq.length (minor_objects ms) == 0 ==> Seq.length w.eslots == 0)
@@ -611,7 +614,8 @@ let marking_after (none: U64.t) (w w': wstate)
                     ephe_ok none free_stw w.rs.memory.nursery w'.rs.memory.major w.hd w.el /\
                     w'.rs.memory.nursery == w.rs.memory.nursery /\ w'.rs.free_list == w.rs.free_list /\
                     w'.rs.ref_table == w.rs.ref_table /\ w'.hd == w.hd /\ w'.el == w.el /\
-                    w'.eslots == w.eslots /\ w'.clean_due == Ph.Sweeping? w'.rs.phase)
+                    w'.eslots == w.eslots /\ w'.clean_due == Ph.Sweeping? w'.rs.phase /\
+                    (w'.clean_due ==> datas_guarded w'.rs.memory.major w.el))
           (ensures einv none w')
   = let ms = w.rs.memory.nursery in
     let g = w.rs.memory.major in
@@ -649,8 +653,8 @@ let mark_steps_facts (none: U64.t) (w: wstate) (g1: heap) (sp1: MP.scan_pos)
     MPC.mark_steps_keep_blocks r.memory.major g1 r.scan_pos sp1;
     EM.mark_keeps_ephe_ok none r.memory.nursery r.memory.major g1 r.scan_pos sp1 w.hd w.el
 
-/// **A mark slice** (no ephemeron marking: memory-safe all the same, the
-/// clean clearing white data).
+/// **A mark slice** (no ephemeron marking: it may end marking only where
+/// the ephemeron marking would darken nothing, `wstep`'s `datas_guarded`).
 #push-options "--z3rlimit 60 --fuel 0 --ifuel 1"
 let mark_slice_keeps (none: U64.t) (w: wstate) (b: nat) (w': wstate)
   : Lemma (requires einv none w /\ w.rs.phase == Ph.Marking /\ estep none w (W (Ev (Slice b))) w')
@@ -686,7 +690,10 @@ let ephe_mark_keeps (none: U64.t) (w: wstate) (fuel budget: nat) (w': wstate)
         darken_go_facts ms g1 r.free_list sp1 w.hd fuel;
         EM.darken_go_ok none ms g1 w.hd w.el w.hd w.el fuel;
         recoloured_trans r.memory.major g1 (fst (darken_go g1 w.hd fuel));
-        if Ph.Sweeping? ph' then GI.marking_done_shape ms g1 r.free_list sp1 sp';
+        if Ph.Sweeping? ph' then begin
+          GI.marking_done_shape ms g1 r.free_list sp1 sp';
+          not_to_darken_guarded g' w.el
+        end;
         marking_after none w w'
     in
     FStar.Classical.forall_intro_2 (fun g1 sp1 -> FStar.Classical.move_requires (aux g1) sp1)

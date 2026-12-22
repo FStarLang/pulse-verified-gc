@@ -17,12 +17,14 @@
 ///
 ///   * `clean_ok`: the clean, right after marking (nothing grey, the nursery
 ///     empty), leaves the list of the ephemerons that were not white, in
-///     order, with every key naming a white block erased, and the data too
-///     when a key was or it named a white block itself -- `ephe_ok` at the
-///     start of the sweep (`free_incremental zero_addr`: a white block is
-///     pending free).  It changes only the links of listed ephemerons and
-///     the fields of listed black ones that named white blocks (or the data
-///     of one a key of which did), to `none` (**erasure soundness**);
+///     order, with every key naming a white block erased, and the data
+///     released (set to `none`) when a key was -- `ephe_ok` at the start of
+///     the sweep (`free_incremental zero_addr`: a white block is pending
+///     free), given that the data of a listed black ephemeron names a white
+///     block only if a key does (`datas_guarded`, what the ephemeron marking
+///     leaves).  It changes only the links of listed ephemerons, the keys of
+///     listed black ones that named white blocks, and the data of one a key
+///     of which did, to `none` (**erasure soundness**);
 ///   * `ephe_transport`: a change that keeps every allocated block allocated
 ///     with its size, tag and fields (marking, a sweep slice, promotion)
 ///     keeps `ephe_ok`.
@@ -287,11 +289,12 @@ let cleared (none: U64.t) (g0 g: heap) (x: obj_addr) (i: nat) : prop =
   (field g x i == field g0 x i /\ ~(dead_target g0 (field g0 x i))) \/
   (field g x i == none /\ dead_target g0 (field g0 x i))
 
-/// What the clean leaves in the data (field 1) of a kept ephemeron `x`: the
-/// data as it was, if neither it nor a key named a white block; `none`
-/// otherwise (4.14's `caml_ephe_clean`: a dead key releases the data).
+/// Whether the clean releases the data (field 1) of a kept ephemeron `x`:
+/// when a key named a white block (4.14's `caml_ephe_clean`).  Releasing
+/// sets the data to `none`; it frees nothing.  What the clean leaves there:
+/// the data as it was if no key named a white block, `none` otherwise.
 let data_rel (g0: heap) (x: obj_addr) : GTot bool =
-  any_dead g0 x 2 (U64.v (wosize_of_object x g0)) || dead_target g0 (field g0 x 1)
+  any_dead g0 x 2 (U64.v (wosize_of_object x g0))
 
 let data_cleared (none: U64.t) (g0 g: heap) (x: obj_addr) : prop =
   (field g x 1 == field g0 x 1 /\ ~(data_rel g0 x)) \/
@@ -362,7 +365,7 @@ let clear_at_ok (none: U64.t) (g0 g: heap) (s: list obj_addr) (x: obj_addr) (i: 
 #pop-options
 
 /// One step of `clear_data`, on a kept block: the data set to `none` when
-/// `rel` holds or it names a white block.
+/// `rel` holds.
 #push-options "--z3rlimit 80 --fuel 0 --ifuel 0"
 let clear_data_ok (none: U64.t) (g0 g: heap) (s: list obj_addr) (x: obj_addr) (rel: bool)
   : Lemma (requires clear_pre none g0 g s x /\ 2 <= U64.v (wosize_of_object x g0) /\
@@ -370,17 +373,15 @@ let clear_data_ok (none: U64.t) (g0 g: heap) (s: list obj_addr) (x: obj_addr) (r
           (ensures (let g1 = clear_data none rel g x in
                     clear_pre none g0 g1 s x /\
                     (forall (b: hp_addr). U64.v b <> U64.v x + 8 ==> read_word g1 b == read_word g b) /\
-                    field g1 x 1 == (if rel || dead_target g0 (field g0 x 1) then none else field g0 x 1)))
+                    field g1 x 1 == (if rel then none else field g0 x 1)))
   = reveal_opaque (`%clear_pre) clear_pre;
     same_heads_obj g0 g x;
     field_in_body g0 x 1;
     field_in_body g x 1;
     let p = U64.v x + 8 in
     let a : hp_addr = U64.uint_to_t p in
-    let v = read_word g a in
-    dead_target_kept g0 g s v;
     let g1 = clear_data none rel g x in
-    if rel || dead_target g v then begin
+    if rel then begin
       eblock_not_closure g0 x;
       body_write g 0UL x 1 none;
       SPM.same_heads_trans g0 g g1;
@@ -898,7 +899,7 @@ let storable_finc (g: heap) (v: U64.t)
 #push-options "--z3rlimit 40 --fuel 0 --ifuel 0"
 let kept_field_ok (none: U64.t) (ms: minor_state) (g0 g': heap) (y: obj_addr) (i: nat)
   : Lemma (requires none_ok none /\ kept_one none g0 g' y /\ 1 <= i /\ i < U64.v (wosize_of_object y g0) /\
-                    key_ok free_stw ms g0 (field g0 y i) /\ no_infix_block g0 /\
+                    key_ok free_stw ms g0 (field g0 y i) /\ no_infix_block g0 /\ data_guarded g0 y /\
                     SPI.same_heads g0 g' /\ SPI.heads_kept finc g0 g')
           (ensures key_ok finc ms g' (field g' y i))
   = let v = field g0 y i in
@@ -923,16 +924,22 @@ let kept_field_ok (none: U64.t) (ms: minor_state) (g0 g': heap) (y: obj_addr) (i
 /// order stop-the-world (nothing listed is free, nor anything a key names),
 /// the clean of the whole list leaves:
 ///
+/// Given that the data of every listed ephemeron that is not white names a
+/// white block only if a key does (`datas_guarded`: the ephemeron marking
+/// has ended; for a weak array, the data is `none`),
+///
 ///   * the list of the ephemerons that were not white, in order, chained
 ///     from the new head, every key of them `key_ok` at the start of the
 ///     sweep (`finc`: a white block is pending free) -- `ephe_ok`;
 ///   * every header as it was (`same_heads`), and every word outside the
 ///     bodies of the kept ephemerons as it was (`outside`);
-///   * **erasure soundness**: a field after the link of a listed ephemeron
-///     either is as it was, or named a white block and is now `none`, in a
-///     kept (not white) ephemeron.
+///   * **erasure soundness**: a key of a listed ephemeron either is as it
+///     was, or named a white block and is now `none`, in a kept (not white)
+///     ephemeron; its data either is as it was, or a key of a kept one
+///     named a white block and the data is now `none` (released).
 let clean_ok (none: U64.t) (ms: minor_state) (g0: heap) (hd: U64.t) (l: list obj_addr) (fuel: nat)
-  : Lemma (requires no_infix_block g0 /\ ephe_ok none free_stw ms g0 hd l /\ L.length l <= fuel)
+  : Lemma (requires no_infix_block g0 /\ ephe_ok none free_stw ms g0 hd l /\ datas_guarded g0 l /\
+                    L.length l <= fuel)
           (ensures (let (g', hd') = clean none g0 hd fuel in
                     let l' = kept_of g0 l in
                     ephe_ok none finc ms g' hd' l' /\

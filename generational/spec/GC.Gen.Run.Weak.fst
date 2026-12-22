@@ -131,12 +131,14 @@ let set_key_ok (none: U64.t) (free: free_def) (ms: minor_state) (g: heap) (hd: U
 /// **The marking of a stop-the-world collection, then the clean** with the
 /// fuel the bridge passes (`UINT64_MAX`): the kept list is chained and its
 /// keys are `key_ok` at the start of the sweep, every key erased named a
-/// block marking left white, and the data erased named one or belonged to
-/// an ephemeron one of whose keys did (`clean_ok`).
+/// block marking left white, and the data released (set to `none`) belonged
+/// to an ephemeron one of whose keys did (`clean_ok`) -- given that marking
+/// left the data of no live ephemeron white with its keys live
+/// (`datas_guarded`).
 let mark_then_clean (none: U64.t) (ms: minor_state) (g gm: heap) (sp sp': MP.scan_pos)
                     (hd: U64.t) (l: list obj_addr)
   : Lemma (requires well_formed_heap g /\ GC.Spec.MarkPhase.Slice.mark_steps g sp gm sp' /\
-                    no_infix_block g /\ ephe_ok none free_stw ms g hd l)
+                    no_infix_block g /\ ephe_ok none free_stw ms g hd l /\ datas_guarded gm l)
           (ensures (let (g', hd') = clean none gm hd (pow2 64 - 1) in
                     ephe_ok none finc ms g' hd' (kept_of gm l) /\
                     SPI.same_heads gm g' /\ outside gm (kept_of gm l) g' /\

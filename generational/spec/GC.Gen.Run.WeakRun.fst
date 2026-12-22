@@ -12,7 +12,11 @@
 ///   * a base event (`Ev e`), on the real state -- a minor collection is
 ///     followed by the pass over the remembered key slots
 ///     (`GC.Gen.Run.WeakMinor.minor_fix`); a slice that ends marking makes
-///     the clean due, and nothing but the clean may follow it;
+///     the clean due, and nothing but the clean may follow it.  It may end
+///     marking only where the data of no listed live ephemeron names a white
+///     block with all its keys live (`datas_guarded`: the ephemeron marking
+///     would darken nothing; for a weak array, whose data is `none`, always),
+///     since the clean releases the data on a dead key alone;
 ///   * `WeakCreate` (`Weak.create`: a major block of `Abstract_tag`, its link
 ///     the old head, its keys `none`, made the new head), `WeakSet` (a raw
 ///     store into a key, the slot remembered if the value is young),
@@ -128,6 +132,7 @@ let wstep (none: U64.t) (w: wstate) (e: wevent) (w': wstate) : prop =
                      eslots = Seq.empty }
   | Ev (Slice b) ->
       ev_ok w (Slice b) /\ step w.rs (Slice b) w'.rs /\
+      (Ph.Marking? w.rs.phase /\ Ph.Sweeping? w'.rs.phase ==> datas_guarded w'.rs.memory.major w.el) /\
       w' == { w with rs = w'.rs; clean_due = (Ph.Marking? w.rs.phase && Ph.Sweeping? w'.rs.phase) }
   | Ev e ->
       ev_ok w e /\ step w.rs e w'.rs /\ w' == { w with rs = w'.rs }
@@ -194,7 +199,7 @@ let winv (none: U64.t) (w: wstate) (h: H.cycle_history) : prop =
   let g = w.rs.memory.major in
   PD.run_invariant w.rs h /\ none_ok none /\
   ephe_ok none (weak_free w) ms g w.hd w.el /\
-  (w.clean_due ==> w.rs.phase == Ph.Sweeping zero_addr) /\
+  (w.clean_due ==> w.rs.phase == Ph.Sweeping zero_addr /\ datas_guarded g w.el) /\
   WM.slots_ok g w.el w.eslots /\ WM.young_covered g w.el w.eslots /\
   (~(Ph.Idle? w.rs.phase) ==> Seq.length w.eslots == 0) /\
   (Seq.length (minor_objects ms) == 0 ==> Seq.length w.eslots == 0)
@@ -672,7 +677,7 @@ let wpart (none: U64.t) (w: wstate) : prop =
   let g = w.rs.memory.major in
   none_ok none /\
   ephe_ok none (weak_free w) ms g w.hd w.el /\
-  (w.clean_due ==> w.rs.phase == Ph.Sweeping zero_addr) /\
+  (w.clean_due ==> w.rs.phase == Ph.Sweeping zero_addr /\ datas_guarded g w.el) /\
   WM.slots_ok g w.el w.eslots /\ WM.young_covered g w.el w.eslots /\
   (~(Ph.Idle? w.rs.phase) ==> Seq.length w.eslots == 0) /\
   (Seq.length (minor_objects ms) == 0 ==> Seq.length w.eslots == 0)
