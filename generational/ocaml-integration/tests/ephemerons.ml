@@ -34,6 +34,9 @@
  *   E6  a weak hash table with data (Ephemeron.K1.Make): half the keys kept
  *       alive; after a full collection exactly those bindings are found,
  *       with their values.
+ *   E7  an n-key ephemeron (Kn, five keys, two of them young): the data lives
+ *       while every key does and goes when any one dies, whichever it is;
+ *       Ephemeron.Kn.Make finds exactly the bindings whose keys are all kept.
  *)
 
 [@@@alert "-old_ephemeron_api"]
@@ -243,6 +246,66 @@ let e6 () =
   Printf.printf "after clean: %d bindings\n%!" (T.length t);
   ignore (Sys.opaque_identity kept)
 
+(* ---- E7 ---- *)
+
+module KnTbl = Ephemeron.Kn.Make (struct
+  type t = int ref
+  let equal a b = !a = !b
+  let hash a = Hashtbl.hash !a
+end)
+
+let kn_keep : int ref list ref = ref []
+
+(* Keys 0-2 are major (old_keys), 3-4 young; [die] names the key, if any,
+   that is not kept alive: a young one (3) or an old one replaced by a fresh
+   major key (2). *)
+let[@inline never] kn_make old_keys n die =
+  let e = Ephemeron.Kn.create n in
+  for i = 0 to n - 1 do
+    let k =
+      if i < 3 && die <> Some i then old_keys.(i)
+      else ref (100 * i)
+    in
+    if die <> Some i && i >= 3 then kn_keep := k :: !kn_keep;
+    Ephemeron.Kn.set_key e i k
+  done;
+  Ephemeron.Kn.set_data e (Array.make 4 7);
+  e
+
+let e7 () =
+  section "E7 n keys (Kn)";
+  let n = 5 in
+  let old_keys = Array.init 3 (fun i -> ref (100 + i)) in
+  Gc.full_major ();
+  (* old_keys are major now *)
+  let alive = kn_make old_keys n None in
+  let dead_young = kn_make old_keys n (Some 3) in
+  let dead_old = kn_make old_keys n (Some 2) in
+  Gc.minor ();
+  Printf.printf "after minor: all alive data %s; a young key dead data %s\n%!"
+    (opt_sum (Ephemeron.Kn.get_data alive)) (opt_sum (Ephemeron.Kn.get_data dead_young));
+  Gc.full_major ();
+  Printf.printf "after full: all alive data %s; an old key dead data %s key0 %s\n%!"
+    (opt_sum (Ephemeron.Kn.get_data alive)) (opt_sum (Ephemeron.Kn.get_data dead_old))
+    (opt_key (Ephemeron.Kn.get_key dead_old 0));
+  let t = KnTbl.create 16 in
+  let kept = ref [] in
+  for i = 0 to 19 do
+    let ks = Array.init 3 (fun j -> ref (1000 * i + j)) in
+    if i mod 2 = 0 then kept := ks :: !kept;
+    KnTbl.add t ks (i * i)
+  done;
+  Gc.full_major ();
+  let found = ref 0 and right = ref 0 in
+  List.iter (fun ks ->
+      match KnTbl.find_opt t (Array.map (fun k -> ref !k) ks) with
+      | Some v -> incr found; if v = (!(ks.(0)) / 1000) * (!(ks.(0)) / 1000) then incr right
+      | None -> ())
+    !kept;
+  Printf.printf "Kn.Make: kept keys found %d of %d, values right %d\n%!"
+    !found (List.length !kept) !right;
+  ignore (Sys.opaque_identity (old_keys, !kept, !kn_keep))
+
 let () =
   e1 ();
   e2 ();
@@ -250,4 +313,5 @@ let () =
   e4 ();
   e5 ();
   e6 ();
+  e7 ();
   print_endline "done"
