@@ -23,8 +23,9 @@
 #   - Gc.finalise fails early (issue #42): registering a finaliser stops with
 #     "Fatal error: ... not supported by the verified GC", so tests that use
 #     one only incidentally stop there: backtrace/backtraces_and_finalizers
-#     (native only), lib-marshal/intern_final (Gc.create_alarm) and
-#     misc/finaliser
+#     (native only), lib-marshal/intern_final (Gc.create_alarm),
+#     misc/finaliser, and misc/weaktest and regression/pr5233, which use
+#     weak arrays (supported) but also register finalisers
 #   - Gc.Memprof sampling: not implemented (every tests/statmemprof entry,
 #     including the timeouts)
 #   - custom-block finalisers: not run (regression/pr3612)
@@ -38,9 +39,9 @@
 #   - packaging, not GC behaviour: no libasmrun_i.a (instrumented-runtime),
 #     -output-complete-obj does not carry the verified GC's objects
 #
-# Do NOT add tests/misc/'weaktest.ml': it passes now that weak arrays are
-# cleaned. A timing-sensitive test that times out (lib-systhreads/eintr's
-# variants): investigate rather than baseline it.
+# A timing-sensitive test that times out (lib-systhreads/eintr's variants):
+# investigate rather than baseline it.  (tests/misc/'weaktest.ml' is listed
+# for its finaliser, above; its weak arrays are cleaned.)
 tests/backtrace/'backtraces_and_finalizers.ml' with 1 (native)
 tests/backtrace/'callstack.ml' with 1.1.1 (native)
 tests/backtrace/'callstack.ml' with 1.1.2 (bytecode)
@@ -76,10 +77,14 @@ tests/misc/'ephetest_new.ml' with 1 (native)
 tests/misc/'ephetest_new.ml' with 2 (bytecode)
 tests/misc/'finaliser.ml' with 1 (native)
 tests/misc/'finaliser.ml' with 2 (bytecode)
+tests/misc/'weaktest.ml' with 1 (native)
+tests/misc/'weaktest.ml' with 2 (bytecode)
 tests/output-complete-obj/'test.ml' with 1.1.1 (script)
 tests/output-complete-obj/'test.ml' with 2.1.1 (script)
 tests/regression/pr3612/'pr3612.ml' with 1 (native)
 tests/regression/pr3612/'pr3612.ml' with 2 (bytecode)
+tests/regression/pr5233/'pr5233.ml' with 1 (native)
+tests/regression/pr5233/'pr5233.ml' with 2 (bytecode)
 tests/regression/pr9292/'pr9292.ml' with 1 (native)
 tests/regression/pr9292/'pr9292.ml' with 2 (bytecode)
 tests/regression/pr9326/'gc_set.ml' with 1 (native)
