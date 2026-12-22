@@ -1,5 +1,5 @@
 #!/bin/sh
-# A weak-array test: weak arrays are supported stop-the-world only.
+# A weak-array or ephemeron test: they are supported stop-the-world only.
 #
 #   run_weak.sh NAME 'STOCK COMMAND' 'VERIFIED COMMAND'
 #

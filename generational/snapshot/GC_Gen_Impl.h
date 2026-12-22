@@ -10,13 +10,6 @@
 
 #include "krmllib.h"
 
-typedef struct heap_t_s
-{
-  uint8_t *data;
-  size_t size;
-}
-heap_t;
-
 typedef struct gray_stack_rec_s
 {
   uint64_t *storage;
@@ -24,6 +17,13 @@ typedef struct gray_stack_rec_s
   size_t cap;
 }
 gray_stack_rec;
+
+typedef struct heap_t_s
+{
+  uint8_t *data;
+  size_t size;
+}
+heap_t;
 
 typedef struct minor_heap_t_s
 {
@@ -115,7 +115,13 @@ bool initialize_field(gen_heap_t *ghr, uint64_t slot, uint64_t v);
 
 bool dead_target(heap_t heap, uint64_t v);
 
-void clear_fields(heap_t heap, uint64_t none, uint64_t x, uint64_t n);
+bool any_dead(heap_t heap, uint64_t x, uint64_t start, uint64_t n);
+
+bool clean_keys(heap_t heap, uint64_t none, uint64_t x, uint64_t start, uint64_t n);
+
+void clear_data(heap_t heap, uint64_t none, bool rel, uint64_t x);
+
+void clean_one(heap_t heap, uint64_t none, uint64_t x, uint64_t n);
 
 bool is_obj(uint64_t v);
 
@@ -139,6 +145,32 @@ fix_young_keys(
   size_t n,
   uint64_t none
 );
+
+uint64_t drop_one(heap_t major, uint64_t *fwd_arr, uint64_t s, uint64_t d);
+
+void
+young_key_drops(
+  heap_t major,
+  uint64_t *fwd_arr,
+  uint64_t *slots,
+  uint64_t *deltas,
+  uint64_t *drops,
+  size_t n
+);
+
+void release_one(heap_t major, uint64_t none, uint64_t e, uint64_t dr);
+
+void release_young_data(heap_t major, uint64_t *es, uint64_t *drops, size_t n, uint64_t none);
+
+uint64_t read_data(heap_t heap, uint64_t x);
+
+bool to_darken(heap_t heap, uint64_t x);
+
+void darken_bounded(heap_t heap, gray_stack_rec st, bool *ovr, uint64_t w);
+
+bool darken_pass(heap_t heap, gray_stack_rec stk, bool *ovr, uint64_t hd, uint64_t fuel);
+
+bool ephe_mark_slice(gen_heap_t gh, uint64_t hd, uint64_t fuel, uint64_t budget);
 
 uint64_t minor_read(minor_heap_t mh, uint64_t addr);
 

@@ -12,14 +12,11 @@
 # below.
 #
 # Why these fail:
-#   - ephemerons with data, finalisers: not implemented.  Weak arrays are
-#     (stop-the-world); every ephemeron-data primitive (Ephemeron.K1/K2/Kn,
-#     the hashtables built on them) is a fatal error by design
-#     (runtime_gen.patch, weak.c): tests/misc/ephe*, ephe-c-api,
-#     lib-hashtbl/htbl (Ephemeron.K1.Make), misc/ephe_infix and
-#     misc/ephe_issue9391 (which passed before only because nothing was
-#     cleaned); and three whose names hide finalisers: lib-sys/opaque,
-#     backtrace/callstack and c-api/alloc_async all assert on Gc.finalise
+#   - finalisers: not implemented (Gc.finalise and Gc.finalise_last never
+#     run): misc/ephetest_new (it watches its keys and data with
+#     Gc.finalise_last), and three whose names hide finalisers: lib-sys/opaque,
+#     backtrace/callstack and c-api/alloc_async all assert on Gc.finalise.
+#     (Weak arrays and ephemerons are supported stop-the-world.)
 #   - Gc.finalise fails early (issue #42): registering a finaliser stops with
 #     "Fatal error: ... not supported by the verified GC", so tests that use
 #     one only incidentally stop there: backtrace/backtraces_and_finalizers
@@ -48,31 +45,13 @@ tests/backtrace/'callstack.ml' with 1.1.2 (bytecode)
 tests/c-api/'alloc_async.ml' with 1 (native)
 tests/c-api/'alloc_async.ml' with 2 (bytecode)
 tests/callback/'signals_alloc.ml' with 1.1 (bytecode)
-tests/ephe-c-api/'test.ml' with 1 (native)
-tests/ephe-c-api/'test.ml' with 2 (bytecode)
 tests/instrumented-runtime/'main.ml' with 1.1 (native)
-tests/lib-hashtbl/'htbl.ml' with 1 (native)
-tests/lib-hashtbl/'htbl.ml' with 2 (bytecode)
 tests/lib-marshal/'intern_final.ml' with 1 (native)
 tests/lib-marshal/'intern_final.ml' with 2 (bytecode)
 tests/lib-sys/'opaque.ml' with 1 (native)
 tests/lib-sys/'opaque.ml' with 2 (bytecode)
 tests/lib-systhreads/'eintr.ml' with 1.1.1 (bytecode)
 tests/lib-systhreads/'eintr.ml' with 1.1.2 (native)
-tests/misc/'ephe_infix.ml' with 1 (native)
-tests/misc/'ephe_infix.ml' with 2 (bytecode)
-tests/misc/'ephe_infix_new.ml' with 1 (native)
-tests/misc/'ephe_infix_new.ml' with 2 (bytecode)
-tests/misc/'ephe_issue9391.ml' with 1 (native)
-tests/misc/'ephe_issue9391.ml' with 2 (bytecode)
-tests/misc/'ephetest.ml' with 1 (native)
-tests/misc/'ephetest.ml' with 2 (bytecode)
-tests/misc/'ephetest2.ml' with 1 (native)
-tests/misc/'ephetest2.ml' with 2 (bytecode)
-tests/misc/'ephetest2_new.ml' with 1 (native)
-tests/misc/'ephetest2_new.ml' with 2 (bytecode)
-tests/misc/'ephetest3.ml' with 1 (native)
-tests/misc/'ephetest3.ml' with 2 (bytecode)
 tests/misc/'ephetest_new.ml' with 1 (native)
 tests/misc/'ephetest_new.ml' with 2 (bytecode)
 tests/misc/'finaliser.ml' with 1 (native)

@@ -12,7 +12,11 @@
 ///   * a base event (`Ev e`), on the real state -- a minor collection is
 ///     followed by the pass over the remembered key slots
 ///     (`GC.Gen.Run.WeakMinor.minor_fix`); a slice that ends marking makes
-///     the clean due, and nothing but the clean may follow it;
+///     the clean due, and nothing but the clean may follow it.  It may end
+///     marking only where the data of no listed live ephemeron names a white
+///     block with all its keys live (`datas_guarded`: the ephemeron marking
+///     would darken nothing; for a weak array, whose data is `none`, always),
+///     since the clean releases the data on a dead key alone;
 ///   * `WeakCreate` (`Weak.create`: a major block of `Abstract_tag`, its link
 ///     the old head, its keys `none`, made the new head), `WeakSet` (a raw
 ///     store into a key, the slot remembered if the value is young),
@@ -128,6 +132,7 @@ let wstep (none: U64.t) (w: wstate) (e: wevent) (w': wstate) : prop =
                      eslots = Seq.empty }
   | Ev (Slice b) ->
       ev_ok w (Slice b) /\ step w.rs (Slice b) w'.rs /\
+      (Ph.Marking? w.rs.phase /\ Ph.Sweeping? w'.rs.phase ==> datas_guarded w'.rs.memory.major w.el) /\
       w' == { w with rs = w'.rs; clean_due = (Ph.Marking? w.rs.phase && Ph.Sweeping? w'.rs.phase) }
   | Ev e ->
       ev_ok w e /\ step w.rs e w'.rs /\ w' == { w with rs = w'.rs }
@@ -194,7 +199,7 @@ let winv (none: U64.t) (w: wstate) (h: H.cycle_history) : prop =
   let g = w.rs.memory.major in
   PD.run_invariant w.rs h /\ none_ok none /\
   ephe_ok none (weak_free w) ms g w.hd w.el /\
-  (w.clean_due ==> w.rs.phase == Ph.Sweeping zero_addr) /\
+  (w.clean_due ==> w.rs.phase == Ph.Sweeping zero_addr /\ datas_guarded g w.el) /\
   WM.slots_ok g w.el w.eslots /\ WM.young_covered g w.el w.eslots /\
   (~(Ph.Idle? w.rs.phase) ==> Seq.length w.eslots == 0) /\
   (Seq.length (minor_objects ms) == 0 ==> Seq.length w.eslots == 0)
@@ -248,7 +253,7 @@ let recolour_keeps (none: U64.t) (ms: minor_state) (g g': heap) (hd: U64.t) (el:
           (ensures no_infix_block g' /\ ephe_ok none free_stw ms g' hd el /\
                    blocks_kept free_stw free_stw g g')
   = free_stw_ok ();
-    RW.recoloured_no_infix g g';
+    GC.Gen.Ephe.Mark.recoloured_no_infix g g';
     ephe_transport none free_stw free_stw ms g g' hd el
 
 /// ---------------------------------------------------------------------------
@@ -572,6 +577,20 @@ let slice_keeps_winv (none: U64.t) (w: wstate) (h: H.cycle_history) (b: nat) (w'
     slots_transport r.memory.major r'.memory.major w.el w.eslots
 #pop-options
 
+/// A field of a listed ephemeron after the clean: as it was, so not a
+/// nursery pointer, or `none`.
+let clean_field_not_young (none: U64.t) (g g': heap) (el: list obj_addr) (x: obj_addr) (i: nat)
+  : Lemma (requires none_ok none /\ no_young g el /\ L.memP x el /\ 1 <= i /\
+                    i < U64.v (wosize_of_object x g) /\
+                    (forall (y: obj_addr) (j: nat). L.memP y el /\ 2 <= j /\ j < U64.v (wosize_of_object y g) ==>
+                       field g' y j == field g y j \/
+                       (dead_target g (field g y j) /\ field g' y j == none /\ ~(is_white y g))) /\
+                    (forall (y: obj_addr). L.memP y el ==>
+                       field g' y 1 == field g y 1 \/
+                       (data_rel g y /\ field g' y 1 == none /\ ~(is_white y g))))
+          (ensures ~(GB.is_young (field g' x i)))
+  = if i = 1 then () else assert (2 <= i)
+
 /// **The clean**, the sweep's notion of free after it.
 #push-options "--z3rlimit 100 --fuel 0 --ifuel 0"
 let clean_keeps_winv (none: U64.t) (w: wstate) (h: H.cycle_history) (w': wstate)
@@ -589,16 +608,20 @@ let clean_keeps_winv (none: U64.t) (w: wstate) (h: H.cycle_history) (w': wstate)
     covered_empty g w.el;
     SPI.same_heads_facts g g';
     let ny (x: obj_addr) (i: nat)
-      : Lemma (L.memP x l' /\ 1 <= i /\ i < U64.v (wosize_of_object x g') ==> ~(GB.is_young (field g' x i)))
-      = if L.memP x l' && 1 <= i && i < U64.v (wosize_of_object x g') then begin
-          free_stw_ok ();
-          kept_of_mem g w.el x;
-          segment_mem free_stw g w.hd w.el 0UL;
-          eblock_of_ephe free_stw g x;
-          same_heads_obj g g' x
-        end
+      : Lemma (requires L.memP x l' /\ 1 <= i /\ i < U64.v (wosize_of_object x g'))
+              (ensures ~(GB.is_young (field g' x i)))
+      = free_stw_ok ();
+        kept_of_mem g w.el x;
+        segment_mem free_stw g w.hd w.el 0UL;
+        eblock_of_ephe free_stw g x;
+        same_heads_obj g g' x;
+        clean_field_not_young none g g' w.el x i
     in
-    FStar.Classical.forall_intro_2 ny;
+    let ny2 (x: obj_addr) (i: nat)
+      : Lemma (L.memP x l' /\ 1 <= i /\ i < U64.v (wosize_of_object x g') ==> ~(GB.is_young (field g' x i)))
+      = FStar.Classical.move_requires (ny x) i
+    in
+    FStar.Classical.forall_intro_2 ny2;
     covered_empty g' l';
     slots_empty g' l'
 #pop-options
@@ -654,7 +677,7 @@ let wpart (none: U64.t) (w: wstate) : prop =
   let g = w.rs.memory.major in
   none_ok none /\
   ephe_ok none (weak_free w) ms g w.hd w.el /\
-  (w.clean_due ==> w.rs.phase == Ph.Sweeping zero_addr) /\
+  (w.clean_due ==> w.rs.phase == Ph.Sweeping zero_addr /\ datas_guarded g w.el) /\
   WM.slots_ok g w.el w.eslots /\ WM.young_covered g w.el w.eslots /\
   (~(Ph.Idle? w.rs.phase) ==> Seq.length w.eslots == 0) /\
   (Seq.length (minor_objects ms) == 0 ==> Seq.length w.eslots == 0)

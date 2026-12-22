@@ -9,6 +9,42 @@
 
 #include "internal/GC_Gen_Base_GC_Spec_GC_Lib_Header_GC_Lib_Address.h"
 
+static bool is_full(gray_stack_rec st)
+{
+  size_t top_val = st.top[0U];
+  return top_val == (size_t)0U;
+}
+
+static void push(gray_stack_rec st, uint64_t addr)
+{
+  size_t top_val = st.top[0U];
+  size_t new_top = top_val - (size_t)1U;
+  st.storage[new_top] = addr;
+  st.top[0U] = new_top;
+}
+
+static bool is_empty(gray_stack_rec st)
+{
+  size_t top_val = st.top[0U];
+  return top_val == st.cap;
+}
+
+static uint64_t pop(gray_stack_rec st)
+{
+  size_t top_val = st.top[0U];
+  uint64_t v_raw = st.storage[top_val];
+  size_t new_top = top_val + (size_t)1U;
+  st.top[0U] = new_top;
+  return v_raw;
+}
+
+static bool quarter_full(gray_stack_rec st)
+{
+  size_t top_val = st.top[0U];
+  size_t q = st.cap / (size_t)4U;
+  return top_val <= st.cap - q;
+}
+
 static color_sem white = White;
 
 static uint64_t makeHeader(uint64_t wz, color_sem c, uint64_t t)
@@ -78,26 +114,6 @@ static bool is_white(uint64_t hdr)
   return is_white_object(hdr);
 }
 
-static void fill__uint8_t(size_t l, uint8_t *a, uint8_t v)
-{
-  size_t i = (size_t)0U;
-  size_t __anf0 = i;
-  bool cond = __anf0 < l;
-  while (cond)
-  {
-    size_t vi = i;
-    a[vi] = v;
-    i = vi + (size_t)1U;
-    size_t __anf0 = i;
-    cond = __anf0 < l;
-  }
-}
-
-static void zeroize(size_t l, uint8_t *a)
-{
-  fill__uint8_t(l, a, 0U);
-}
-
 extern uint64_t read_u64_le(uint8_t *x0, size_t x1);
 
 extern void write_u64_le(uint8_t *x0, size_t x1, uint64_t x2);
@@ -126,6 +142,26 @@ static uint64_t hd_address(uint64_t f_addr)
   return f_addr - 8ULL;
 }
 
+static void fill__uint8_t(size_t l, uint8_t *a, uint8_t v)
+{
+  size_t i = (size_t)0U;
+  size_t __anf0 = i;
+  bool cond = __anf0 < l;
+  while (cond)
+  {
+    size_t vi = i;
+    a[vi] = v;
+    i = vi + (size_t)1U;
+    size_t __anf0 = i;
+    cond = __anf0 < l;
+  }
+}
+
+static void zeroize(size_t l, uint8_t *a)
+{
+  fill__uint8_t(l, a, 0U);
+}
+
 static bool is_pointer(uint64_t v)
 {
   uint64_t lo = zero_addr1 + 8ULL;
@@ -150,42 +186,6 @@ static uint64_t read_field(heap_t heap, uint64_t h_addr, uint64_t i)
 {
   uint64_t addr = field_address_pure(h_addr, i);
   return read_word(heap, addr);
-}
-
-static bool is_full(gray_stack_rec st)
-{
-  size_t top_val = st.top[0U];
-  return top_val == (size_t)0U;
-}
-
-static void push(gray_stack_rec st, uint64_t addr)
-{
-  size_t top_val = st.top[0U];
-  size_t new_top = top_val - (size_t)1U;
-  st.storage[new_top] = addr;
-  st.top[0U] = new_top;
-}
-
-static bool is_empty(gray_stack_rec st)
-{
-  size_t top_val = st.top[0U];
-  return top_val == st.cap;
-}
-
-static uint64_t pop(gray_stack_rec st)
-{
-  size_t top_val = st.top[0U];
-  uint64_t v_raw = st.storage[top_val];
-  size_t new_top = top_val + (size_t)1U;
-  st.top[0U] = new_top;
-  return v_raw;
-}
-
-static bool quarter_full(gray_stack_rec st)
-{
-  size_t top_val = st.top[0U];
-  size_t q = st.cap / (size_t)4U;
-  return top_val <= st.cap - q;
 }
 
 static void
@@ -945,10 +945,47 @@ bool dead_target(heap_t heap, uint64_t v)
     return false;
 }
 
-void clear_fields(heap_t heap, uint64_t none, uint64_t x, uint64_t n)
+bool any_dead(heap_t heap, uint64_t x, uint64_t start, uint64_t n)
 {
-  uint64_t i = 1ULL;
+  uint64_t i = start;
   bool go = true;
+  bool res = false;
+  while (go)
+  {
+    uint64_t iv = i;
+    if (iv >= n)
+      go = false;
+    else if (iv >= 0x40000000000000ULL)
+      go = false;
+    else if (iv * 8ULL > heap_size_u640 - x)
+      go = false;
+    else
+    {
+      uint64_t p = x + iv * 8ULL;
+      if (p > heap_size_u640 - 8ULL)
+        go = false;
+      else
+      {
+        uint64_t v = read_word(heap, p);
+        bool d = dead_target(heap, v);
+        if (d)
+        {
+          res = true;
+          go = false;
+        }
+        else
+          i = iv + 1ULL;
+      }
+    }
+  }
+  return res;
+}
+
+bool clean_keys(heap_t heap, uint64_t none, uint64_t x, uint64_t start, uint64_t n)
+{
+  uint64_t i = start;
+  bool go = true;
+  bool res = false;
   while (go)
   {
     uint64_t iv = i;
@@ -970,6 +1007,7 @@ void clear_fields(heap_t heap, uint64_t none, uint64_t x, uint64_t n)
         if (d)
         {
           write_word(heap, p, none);
+          res = true;
           i = iv + 1ULL;
         }
         else
@@ -977,6 +1015,22 @@ void clear_fields(heap_t heap, uint64_t none, uint64_t x, uint64_t n)
       }
     }
   }
+  return res;
+}
+
+void clear_data(heap_t heap, uint64_t none, bool rel, uint64_t x)
+{
+  if (rel && !(x > heap_size_u640 - 16ULL))
+  {
+    uint64_t a = x + 8ULL;
+    write_word(heap, a, none);
+  }
+}
+
+void clean_one(heap_t heap, uint64_t none, uint64_t x, uint64_t n)
+{
+  bool rel = clean_keys(heap, none, x, 2ULL, n);
+  clear_data(heap, none, rel, x);
 }
 
 bool is_obj(uint64_t v)
@@ -1020,7 +1074,7 @@ void clean_ephemerons(heap_t heap, uint64_t *head, uint64_t none, uint64_t fuel)
       else
       {
         uint64_t wz = getWosize(hdr);
-        clear_fields(heap, none, c, wz);
+        clean_one(heap, none, c, wz);
         prev = c;
         cur = nx;
         fl = f - 1ULL;
@@ -1181,6 +1235,241 @@ fix_young_keys(
     size_t __anf0 = i;
     cond = __anf0 < n;
   }
+}
+
+uint64_t drop_one(heap_t major, uint64_t *fwd_arr, uint64_t s, uint64_t d)
+{
+  if (s < heap_size_u640 && s % 8ULL == 0ULL)
+  {
+    uint64_t v = read_word(major, s);
+    uint64_t off = v - minor_base_addr;
+    uint64_t off1 = off < minor_heap_size_u64 && v % 8ULL == 0ULL ? off : v;
+    if (off1 >= 8ULL && off1 < minor_heap_size_u64 && off1 % 8ULL == 0ULL)
+    {
+      uint64_t f;
+      if (d <= off1)
+      {
+        uint64_t p = off1 - d;
+        if (p >= 8ULL && p % 8ULL == 0ULL)
+        {
+          size_t idx = (size_t)(p / 8ULL);
+          f = fwd_arr[idx];
+        }
+        else
+          f = 0ULL;
+      }
+      else
+        f = 0ULL;
+      return f == 0ULL ? 1ULL : 0ULL;
+    }
+    else
+      return 0ULL;
+  }
+  else
+    return 0ULL;
+}
+
+void
+young_key_drops(
+  heap_t major,
+  uint64_t *fwd_arr,
+  uint64_t *slots,
+  uint64_t *deltas,
+  uint64_t *drops,
+  size_t n
+)
+{
+  size_t i = (size_t)0U;
+  size_t __anf0 = i;
+  bool cond = __anf0 < n;
+  while (cond)
+  {
+    size_t iv = i;
+    uint64_t s = slots[iv];
+    uint64_t d = deltas[iv];
+    uint64_t r;
+    if (s < heap_size_u640 && s % 8ULL == 0ULL)
+    {
+      uint64_t v = read_word(major, s);
+      uint64_t off = v - minor_base_addr;
+      uint64_t off1 = off < minor_heap_size_u64 && v % 8ULL == 0ULL ? off : v;
+      if (off1 >= 8ULL && off1 < minor_heap_size_u64 && off1 % 8ULL == 0ULL)
+      {
+        uint64_t f;
+        if (d <= off1)
+        {
+          uint64_t p = off1 - d;
+          if (p >= 8ULL && p % 8ULL == 0ULL)
+          {
+            size_t idx = (size_t)(p / 8ULL);
+            f = fwd_arr[idx];
+          }
+          else
+            f = 0ULL;
+        }
+        else
+          f = 0ULL;
+        r = f == 0ULL ? 1ULL : 0ULL;
+      }
+      else
+        r = 0ULL;
+    }
+    else
+      r = 0ULL;
+    drops[iv] = r;
+    i = iv + (size_t)1U;
+    size_t __anf0 = i;
+    cond = __anf0 < n;
+  }
+}
+
+void release_one(heap_t major, uint64_t none, uint64_t e, uint64_t dr)
+{
+  if (!(dr == 0ULL || e >= heap_size_u640 || !(e % 8ULL == 0ULL)))
+    write_word(major, e, none);
+}
+
+void release_young_data(heap_t major, uint64_t *es, uint64_t *drops, size_t n, uint64_t none)
+{
+  size_t i = (size_t)0U;
+  size_t __anf0 = i;
+  bool cond = __anf0 < n;
+  while (cond)
+  {
+    size_t iv = i;
+    uint64_t e = es[iv];
+    uint64_t dr = drops[iv];
+    if (!(dr == 0ULL || e >= heap_size_u640 || !(e % 8ULL == 0ULL)))
+      write_word(major, e, none);
+    i = iv + (size_t)1U;
+    size_t __anf0 = i;
+    cond = __anf0 < n;
+  }
+}
+
+uint64_t read_data(heap_t heap, uint64_t x)
+{
+  if (x > heap_size_u640 - 16ULL)
+    return 0ULL;
+  else
+  {
+    uint64_t a = x + 8ULL;
+    return read_word(heap, a);
+  }
+}
+
+bool to_darken(heap_t heap, uint64_t x)
+{
+  uint64_t hdp = x - 8ULL;
+  uint64_t hdr = read_word(heap, hdp);
+  if (is_white(hdr))
+    return false;
+  else
+  {
+    uint64_t wz = getWosize(hdr);
+    bool ad = any_dead(heap, x, 2ULL, wz);
+    if (ad)
+      return false;
+    else
+    {
+      uint64_t v;
+      if (x > heap_size_u640 - 16ULL)
+        v = 0ULL;
+      else
+      {
+        uint64_t a = x + 8ULL;
+        v = read_word(heap, a);
+      }
+      return dead_target(heap, v);
+    }
+  }
+}
+
+void darken_bounded(heap_t heap, gray_stack_rec st, bool *ovr, uint64_t w)
+{
+  bool full = is_full(st);
+  bool o = ovr[0U];
+  ovr[0U] = o || full;
+  check_and_darken_bounded(heap, st, w);
+}
+
+bool darken_pass(heap_t heap, gray_stack_rec stk, bool *ovr, uint64_t hd, uint64_t fuel)
+{
+  uint64_t cur = hd;
+  uint64_t fl = fuel;
+  bool acc = false;
+  bool go = true;
+  while (go)
+  {
+    uint64_t f = fl;
+    uint64_t c = cur;
+    if (f == 0ULL || !(c >= 8ULL && c < heap_size_u640 && c % 8ULL == 0ULL))
+      go = false;
+    else
+    {
+      uint64_t nx = read_word(heap, c);
+      bool d = to_darken(heap, c);
+      if (d)
+      {
+        uint64_t w;
+        if (c > heap_size_u640 - 16ULL)
+          w = 0ULL;
+        else
+        {
+          uint64_t a = c + 8ULL;
+          w = read_word(heap, a);
+        }
+        bool full = is_full(stk);
+        bool o = ovr[0U];
+        ovr[0U] = o || full;
+        check_and_darken_bounded(heap, stk, w);
+        acc = true;
+        cur = nx;
+        fl = f - 1ULL;
+      }
+      else
+      {
+        cur = nx;
+        fl = f - 1ULL;
+      }
+    }
+  }
+  return acc;
+}
+
+bool ephe_mark_slice(gen_heap_t gh, uint64_t hd, uint64_t fuel, uint64_t budget)
+{
+  bool
+  fin =
+    mark_slice(gh.major,
+      gh.mark_stack,
+      gh.mark_overflow,
+      gh.mark_cur,
+      gh.mark_field,
+      gh.mark_rescan,
+      gh.mark_words,
+      budget);
+  if (fin)
+  {
+    bool ch = darken_pass(gh.major, gh.mark_stack, gh.mark_overflow, hd, fuel);
+    if (ch)
+      return true;
+    else
+    {
+      gh.phase_ref[0U] =
+        (
+          (phase_state){
+            .ps_kind = 1ULL,
+            .ps_cursor = zero_addr1,
+            .ps_swept_tail = 0ULL,
+            .ps_last_fragment = 0ULL
+          }
+        );
+      return false;
+    }
+  }
+  else
+    return true;
 }
 
 uint64_t minor_read(minor_heap_t mh, uint64_t addr)

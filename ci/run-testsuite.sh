@@ -4,7 +4,7 @@
 #
 # This is the local equivalent of .github/workflows/testsuite.yml. Same gate:
 # "no NEW failures", not "zero failures". The verified GC has documented gaps
-# (statmemprof, weak/ephemeron), so ci/expected-failures.txt is the baseline.
+# (statmemprof, finalisers), so ci/expected-failures.txt is the baseline.
 #
 #   sh ci/run-testsuite.sh              the whole suite (~30 min)
 #   sh ci/run-testsuite.sh tests/lib-hashtbl    one directory

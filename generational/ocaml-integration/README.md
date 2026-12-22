@@ -98,9 +98,9 @@ The runtime paths that used to reach them now use the verified collector:
 | `Gc.set` with a new `minor_heap_size` | Ignored |
 | Memprof's minor-heap refill | The verified minor collection |
 
-Weak arrays are supported stop-the-world (`tests/weak_arrays.ml`); under
-`VERGC_MAJOR=incremental`, and for ephemeron data, the runtime stops with a
-fatal error.  Finalisers (`Gc.finalise`, custom-block finalisers) are not
+Weak arrays and ephemerons are supported stop-the-world
+(`tests/weak_arrays.ml`, `tests/ephemerons.ml`); under
+`VERGC_MAJOR=incremental` creating one stops with a fatal error.  Finalisers (`Gc.finalise`, custom-block finalisers) are not
 implemented yet.  Registering a `Gc.finalise` finaliser fails early with
 `caml_fatal_error` ("Gc.finalise is not supported by the verified GC"; issue
 #42, `tests/unsupported_features.ml`) instead of letting the finaliser table

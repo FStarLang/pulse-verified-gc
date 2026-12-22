@@ -20,15 +20,26 @@
 /// tag is no-scan), so a key keeps nothing alive.  Two collector passes
 /// look at them instead:
 ///
+///   * **the ephemeron marking**, at the end of marking (4.14's
+///     `mark_ephe_aux`): the data of an ephemeron that marking left non-white
+///     and none of whose keys names a white block is darkened, and marking
+///     goes on; marking ends when a pass over the list darkens nothing
+///     (`darken_go`);
 ///   * **clean** (4.14's `Phase_clean`), between the end of marking and the
 ///     sweep: an ephemeron left white is unlinked from the list in place
-///     (`prev.link := cur.link`), and in a black one every field (data and
-///     keys) naming a white block -- resolved, an interior pointer names its
-///     closure -- is set to `caml_ephe_none` (`clean_go`);
+///     (`prev.link := cur.link`), and in a black one every key naming a white
+///     block -- resolved, an interior pointer names its closure -- is set to
+///     `caml_ephe_none`, and the data is released (set to `caml_ephe_none`;
+///     nothing is freed) if a key was (`clean_go`, `clean_one`).  The data
+///     itself is not looked at: once the ephemeron marking has run, the data
+///     of a black ephemeron names a white block only if a key does
+///     (`data_guarded`);
 ///   * **the young keys**, after a minor collection: a key slot that held a
 ///     nursery pointer (the runtime remembers it, `Caml_state->ephe_ref_table`)
 ///     gets the forwarded address if its target was promoted, and
-///     `caml_ephe_none` otherwise (`fix_slots`).
+///     `caml_ephe_none` otherwise (`fix_slots`); the data of an ephemeron one
+///     of whose keys was not promoted is set to `caml_ephe_none`
+///     (`release_slots`, 4.14's `caml_empty_minor_heap`).
 ///
 /// Both are total functions over any heap, with the run-time checks of the
 /// Pulse code (`GC.Gen.Impl.Ephe`), which computes exactly them.  What they
@@ -49,6 +60,7 @@ module SPI = GC.Spec.SweepPhase.Intrinsic
 module GB = GC.Gen.Barrier
 module GBase = GC.Gen.Base
 module Promote = GC.Gen.Promote
+module MM = GC.Spec.MarkPhase.Mutator
 
 /// ---------------------------------------------------------------------------
 /// Words
@@ -91,6 +103,41 @@ let rec clear_from (none: U64.t) (g: heap) (x: obj_addr) (i: nat) (n: nat)
       let g' = if dead_target g (read_word g a) then write_word g a none else g in
       clear_from none g' x (i + 1) n
 
+/// Does one of the fields `i .. n-1` of `x` name a white block?
+let rec any_dead (g: heap) (x: obj_addr) (i: nat) (n: nat)
+  : GTot bool (decreases (n - i)) =
+  if i >= n then false
+  else
+    let p = U64.v x + i * 8 in
+    if p + 8 > heap_size then false
+    else dead_target g (read_word g (U64.uint_to_t p)) || any_dead g x (i + 1) n
+
+/// **Release** the data (field 1) of `x` when `rel` holds: set it to
+/// `none` (4.14's `caml_ephe_clean`, `release_data`).  This drops the
+/// ephemeron's reference to the data; it frees nothing.
+let clear_data (none: U64.t) (rel: bool) (g: heap) (x: obj_addr) : GTot heap =
+  let p = U64.v x + 8 in
+  if p + 8 > heap_size || not rel then g
+  else write_word g (U64.uint_to_t p) none
+
+/// **The clean of one non-white ephemeron** `x` of `n` fields: every key
+/// (fields `2 .. n-1`) naming a white block is set to `none`, and the data
+/// released if a key was (4.14's `caml_ephe_clean`).
+let clean_one (none: U64.t) (g: heap) (x: obj_addr) (n: nat) : GTot heap =
+  let rel = any_dead g x 2 n in
+  clear_data none rel (clear_from none g x 2 n) x
+
+/// **The data of `x` names a white block only if a key does**: what the
+/// ephemeron marking leaves when it ends (a non-white ephemeron is then
+/// not `to_darken`), and what lets the clean release the data on a dead
+/// key alone, as 4.14 does, without looking at the data.
+let data_guarded (g: heap) (x: obj_addr) : prop =
+  dead_target g (field g x 1) == true ==> any_dead g x 2 (U64.v (wosize_of_object x g)) == true
+
+/// ... for every non-white ephemeron of `l`.
+let datas_guarded (g: heap) (l: list obj_addr) : prop =
+  forall (x: obj_addr). memP x l /\ ~(is_white x g) ==> data_guarded g x
+
 /// The link that points at the current ephemeron: the list head when `prev`
 /// is not an object (0), else field 0 of `prev`.
 let set_link (g: heap) (hd: U64.t) (prev: U64.t) (v: U64.t) : GTot (heap & U64.t) =
@@ -98,9 +145,8 @@ let set_link (g: heap) (hd: U64.t) (prev: U64.t) (v: U64.t) : GTot (heap & U64.t
 
 /// **The clean**, from `cur` (with `prev` the last ephemeron kept, 0 for
 /// none), for at most `fuel` ephemerons: the heap and the list head it
-/// leaves.  A white ephemeron is unlinked; a black (any non-white) one has
-/// its dead fields erased, from field 1 (its data, then its keys), and
-/// becomes `prev`.  It stops at a word that is not an object address (the
+/// leaves.  A white ephemeron is unlinked; a black (any non-white) one is
+/// cleaned (`clean_one`) and becomes `prev`.  It stops at a word that is not an object address (the
 /// list ends at 0, the initial `caml_ephe_list_head`), or when the fuel runs
 /// out.
 let rec clean_go (none: U64.t) (g: heap) (hd: U64.t) (prev: U64.t) (cur: U64.t) (fuel: nat)
@@ -113,7 +159,7 @@ let rec clean_go (none: U64.t) (g: heap) (hd: U64.t) (prev: U64.t) (cur: U64.t) 
       let (g', hd') = set_link g hd prev nx in
       clean_go none g' hd' prev nx (fuel - 1)
     else
-      let g' = clear_from none g x 1 (U64.v (wosize_of_object x g)) in
+      let g' = clean_one none g x (U64.v (wosize_of_object x g)) in
       clean_go none g' hd cur nx (fuel - 1)
 
 /// The clean of the whole list from the head `hd`.
@@ -175,3 +221,76 @@ let rec fix_slots (none: U64.t) (fwd: Promote.forwarding_map) (g: heap) (slots d
   : GTot heap (decreases (n - i)) =
   if i >= n || i >= Seq.length slots || i >= Seq.length deltas then g
   else fix_slots none fwd (fix_one none fwd g (Seq.index slots i) (Seq.index deltas i)) slots deltas (i + 1) n
+
+/// ---------------------------------------------------------------------------
+/// The data after a minor collection
+/// ---------------------------------------------------------------------------
+
+/// The forwarded address of the block of a nursery key `v` with delta `d`,
+/// 0 if the minor collection did not promote it (`fixed_key`'s test).
+let key_fwd (fwd: Promote.forwarding_map) (v: U64.t) (d: U64.t) : GTot U64.t =
+  let off = GBase.to_minor_offset v in
+  let p = U64.uint_to_t ((U64.v off - U64.v d) % pow2 64) in
+  if U64.v d <= U64.v off && Promote.is_minor_pointer p then fwd p else 0UL
+
+let fixed_key_fwd (none: U64.t) (fwd: Promote.forwarding_map) (v: U64.t) (d: U64.t)
+  : Lemma (fixed_key none fwd v d ==
+           (if key_fwd fwd v d <> 0UL then U64.add_mod (key_fwd fwd v d) d else none))
+  = ()
+
+/// **The minor collection dropped the key at slot `s`**: it holds, after the
+/// collection (before the pass), a nursery pointer whose block was not
+/// promoted.
+let key_dropped (fwd: Promote.forwarding_map) (g: heap) (s: U64.t) (d: U64.t) : GTot bool =
+  if U64.v s >= heap_size || U64.v s % 8 <> 0 then false
+  else
+    let v = read_word g (s <: hp_addr) in
+    GB.is_young v && key_fwd fwd v d = 0UL
+
+/// The drop flag of a slot, as the bridge holds it (1 dropped, 0 not).
+let drop_flag (fwd: Promote.forwarding_map) (g: heap) (s: U64.t) (d: U64.t) : GTot U64.t =
+  if key_dropped fwd g s d then 1UL else 0UL
+
+/// The data slot `e` of the ephemeron whose key was dropped (`dr <> 0`)
+/// gets `none`.
+let release_one (none: U64.t) (g: heap) (e: U64.t) (dr: U64.t) : GTot heap =
+  if dr = 0UL || U64.v e >= heap_size || U64.v e % 8 <> 0 then g
+  else write_word g (e <: hp_addr) none
+
+/// The data slots `i .. n-1`, with their drop flags (4.14's
+/// `caml_empty_minor_heap`: a key not copied clears the data).
+let rec release_slots (none: U64.t) (g: heap) (es drs: seq U64.t) (i n: nat)
+  : GTot heap (decreases (n - i)) =
+  if i >= n || i >= Seq.length es || i >= Seq.length drs then g
+  else release_slots none (release_one none g (Seq.index es i) (Seq.index drs i)) es drs (i + 1) n
+
+/// ---------------------------------------------------------------------------
+/// The ephemeron marking
+/// ---------------------------------------------------------------------------
+
+/// **The data of `x` is to be darkened**: `x` is not white, none of its keys
+/// names a white block (4.14's `mark_ephe_aux`: a key that is not set holds
+/// `caml_ephe_none`, which names nothing), and the data names a white block.
+let to_darken (g: heap) (x: obj_addr) : GTot bool =
+  not (is_white x g) && not (any_dead g x 2 (U64.v (wosize_of_object x g))) &&
+  dead_target g (field g x 1)
+
+/// **A pass of the ephemeron marking** over the list from `cur`, for at most
+/// `fuel` ephemerons: the heap with the data of every ephemeron `to_darken`
+/// darkened (`MM.darken`, 4.14's `caml_darken`), and whether any was.
+let rec darken_go (g: heap) (cur: U64.t) (fuel: nat) : GTot (heap & bool) (decreases fuel) =
+  if fuel = 0 || not (is_obj cur) then (g, false)
+  else
+    let x : obj_addr = cur in
+    let nx = read_word g x in
+    let d = to_darken g x in
+    let g1 = if d then MM.darken g (field g x 1) else g in
+    let (g2, c) = darken_go g1 nx (fuel - 1) in
+    (g2, d || c)
+
+/// **When the ephemeron marking ends**, nothing listed is `to_darken`: the
+/// data of every non-white one is guarded by its keys.
+let not_to_darken_guarded (g: heap) (l: list obj_addr)
+  : Lemma (requires forall (x: obj_addr). memP x l ==> not (to_darken g x))
+          (ensures datas_guarded g l)
+  = ()
