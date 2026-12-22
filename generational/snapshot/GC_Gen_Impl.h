@@ -115,9 +115,9 @@ bool initialize_field(gen_heap_t *ghr, uint64_t slot, uint64_t v);
 
 bool dead_target(heap_t heap, uint64_t v);
 
-void clear_fields(heap_t heap, uint64_t none, uint64_t x, uint64_t start, uint64_t n);
-
 bool any_dead(heap_t heap, uint64_t x, uint64_t start, uint64_t n);
+
+bool clean_keys(heap_t heap, uint64_t none, uint64_t x, uint64_t start, uint64_t n);
 
 void clear_data(heap_t heap, uint64_t none, bool rel, uint64_t x);
 

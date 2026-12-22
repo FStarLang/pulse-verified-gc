@@ -945,40 +945,6 @@ bool dead_target(heap_t heap, uint64_t v)
     return false;
 }
 
-void clear_fields(heap_t heap, uint64_t none, uint64_t x, uint64_t start, uint64_t n)
-{
-  uint64_t i = start;
-  bool go = true;
-  while (go)
-  {
-    uint64_t iv = i;
-    if (iv >= n)
-      go = false;
-    else if (iv >= 0x40000000000000ULL)
-      go = false;
-    else if (iv * 8ULL > heap_size_u640 - x)
-      go = false;
-    else
-    {
-      uint64_t p = x + iv * 8ULL;
-      if (p > heap_size_u640 - 8ULL)
-        go = false;
-      else
-      {
-        uint64_t v = read_word(heap, p);
-        bool d = dead_target(heap, v);
-        if (d)
-        {
-          write_word(heap, p, none);
-          i = iv + 1ULL;
-        }
-        else
-          i = iv + 1ULL;
-      }
-    }
-  }
-}
-
 bool any_dead(heap_t heap, uint64_t x, uint64_t start, uint64_t n)
 {
   uint64_t i = start;
@@ -1015,22 +981,55 @@ bool any_dead(heap_t heap, uint64_t x, uint64_t start, uint64_t n)
   return res;
 }
 
+bool clean_keys(heap_t heap, uint64_t none, uint64_t x, uint64_t start, uint64_t n)
+{
+  uint64_t i = start;
+  bool go = true;
+  bool res = false;
+  while (go)
+  {
+    uint64_t iv = i;
+    if (iv >= n)
+      go = false;
+    else if (iv >= 0x40000000000000ULL)
+      go = false;
+    else if (iv * 8ULL > heap_size_u640 - x)
+      go = false;
+    else
+    {
+      uint64_t p = x + iv * 8ULL;
+      if (p > heap_size_u640 - 8ULL)
+        go = false;
+      else
+      {
+        uint64_t v = read_word(heap, p);
+        bool d = dead_target(heap, v);
+        if (d)
+        {
+          write_word(heap, p, none);
+          res = true;
+          i = iv + 1ULL;
+        }
+        else
+          i = iv + 1ULL;
+      }
+    }
+  }
+  return res;
+}
+
 void clear_data(heap_t heap, uint64_t none, bool rel, uint64_t x)
 {
-  if (!(x > heap_size_u640 - 16ULL))
+  if (rel && !(x > heap_size_u640 - 16ULL))
   {
     uint64_t a = x + 8ULL;
-    uint64_t v = read_word(heap, a);
-    bool d = dead_target(heap, v);
-    if (rel || d)
-      write_word(heap, a, none);
+    write_word(heap, a, none);
   }
 }
 
 void clean_one(heap_t heap, uint64_t none, uint64_t x, uint64_t n)
 {
-  bool rel = any_dead(heap, x, 2ULL, n);
-  clear_fields(heap, none, x, 2ULL, n);
+  bool rel = clean_keys(heap, none, x, 2ULL, n);
   clear_data(heap, none, rel, x);
 }
 
