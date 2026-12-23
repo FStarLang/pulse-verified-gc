@@ -24,8 +24,12 @@
 #   - weak arrays are not cleaned, so Weak.get returns a dangling pointer once
 #     the collector frees its target (regression/pr5233). It started failing
 #     when Gc.full_major began running the verified collector (it used to run
-#     stock's, which freed nothing in the verified heap); the same commit made
-#     misc/ephe_infix, misc/ephe_issue9391 and misc/finaliser pass
+#     stock's, which freed nothing in the verified heap)
+#   - since 2026-12-10 the runtime refuses weak arrays, ephemerons and
+#     finalisers at creation ("verified gen GC: weak references and ephemerons
+#     are not supported" / "... finalisers are not supported", design doc
+#     §18.29), so every test that creates one stops at once; the entries
+#     marked with that comment below were added for it
 #   - signal handlers are not run at allocation safe points: the verified
 #     allocator does not consult young_limit (callback/signals_alloc,
 #     lib-systhreads/eintr)
@@ -39,25 +43,44 @@
 #     large compiler runs ("verified gen GC: root overflow":
 #     typing-modules/merge_constraint, unboxed-primitive-args)
 #
-# Do NOT add tests/misc/'weaktest.ml': it is slow here (~108s native against
-# 0.2s on stock, no weak table) but passes within TIMEOUT=300. If it times
-# out, the collector or the runner got slower -- investigate rather than
-# baseline it. The same goes for lib-systhreads/eintr's timing-sensitive
-# variants.
+# tests/misc/'weaktest.ml' is listed since 2026-12-10 (it uses Weak.Make, so
+# it is refused at creation). Do NOT add lib-systhreads/eintr's
+# timing-sensitive variants: if they time out, the collector or the runner
+# got slower -- investigate rather than baseline them.
+# uses weak references, ephemerons or finalisers: refused at creation (§18.29)
+tests/backtrace/'backtraces_and_finalizers.ml' with 1 (native)
 tests/backtrace/'callstack.ml' with 1.1.1 (native)
 tests/backtrace/'callstack.ml' with 1.1.2 (bytecode)
+# uses weak references, ephemerons or finalisers: refused at creation (§18.29)
+tests/basic/'opt_variants.ml' with 1 (native)
+tests/basic/'opt_variants.ml' with 2 (bytecode)
 tests/c-api/'alloc_async.ml' with 1 (native)
 tests/c-api/'alloc_async.ml' with 2 (bytecode)
 tests/callback/'signals_alloc.ml' with 1.1 (bytecode)
 tests/ephe-c-api/'test.ml' with 1 (native)
 tests/ephe-c-api/'test.ml' with 2 (bytecode)
 tests/instrumented-runtime/'main.ml' with 1.1 (native)
+# uses weak references, ephemerons or finalisers: refused at creation (§18.29)
+tests/lib-bigarray/'weak_bigarray.ml' with 1 (native)
+tests/lib-bigarray/'weak_bigarray.ml' with 2 (bytecode)
+# uses weak references, ephemerons or finalisers: refused at creation (§18.29)
+tests/lib-hashtbl/'htbl.ml' with 1 (native)
+tests/lib-hashtbl/'htbl.ml' with 2 (bytecode)
+# uses weak references, ephemerons or finalisers: refused at creation (§18.29)
+tests/lib-marshal/'intern_final.ml' with 1 (native)
+tests/lib-marshal/'intern_final.ml' with 2 (bytecode)
 tests/lib-sys/'opaque.ml' with 1 (native)
 tests/lib-sys/'opaque.ml' with 2 (bytecode)
 tests/lib-systhreads/'eintr.ml' with 1.1.1 (bytecode)
 tests/lib-systhreads/'eintr.ml' with 1.1.2 (native)
+# uses weak references, ephemerons or finalisers: refused at creation (§18.29)
+tests/misc/'ephe_infix.ml' with 1 (native)
+tests/misc/'ephe_infix.ml' with 2 (bytecode)
 tests/misc/'ephe_infix_new.ml' with 1 (native)
 tests/misc/'ephe_infix_new.ml' with 2 (bytecode)
+# uses weak references, ephemerons or finalisers: refused at creation (§18.29)
+tests/misc/'ephe_issue9391.ml' with 1 (native)
+tests/misc/'ephe_issue9391.ml' with 2 (bytecode)
 tests/misc/'ephetest.ml' with 1 (native)
 tests/misc/'ephetest.ml' with 2 (bytecode)
 tests/misc/'ephetest2.ml' with 1 (native)
@@ -68,10 +91,16 @@ tests/misc/'ephetest3.ml' with 1 (native)
 tests/misc/'ephetest3.ml' with 2 (bytecode)
 tests/misc/'ephetest_new.ml' with 1 (native)
 tests/misc/'ephetest_new.ml' with 2 (bytecode)
+# uses weak references, ephemerons or finalisers: refused at creation (§18.29)
+tests/misc/'finaliser.ml' with 1 (native)
+tests/misc/'finaliser.ml' with 2 (bytecode)
 tests/misc/'weaklifetime.ml' with 1 (native)
 tests/misc/'weaklifetime.ml' with 2 (bytecode)
 tests/misc/'weaklifetime2.ml' with 1 (native)
 tests/misc/'weaklifetime2.ml' with 2 (bytecode)
+# uses weak references, ephemerons or finalisers: refused at creation (§18.29)
+tests/misc/'weaktest.ml' with 1 (native)
+tests/misc/'weaktest.ml' with 2 (bytecode)
 tests/output-complete-obj/'test.ml' with 1.1.1 (script)
 tests/output-complete-obj/'test.ml' with 2.1.1 (script)
 tests/regression/pr3612/'pr3612.ml' with 1 (native)

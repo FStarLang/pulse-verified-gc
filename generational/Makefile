@@ -237,9 +237,11 @@ CUSTARD_ENTRY_MODS = \
 FF_CHECKED = $(CACHE_DIR)/GC.Impl.FFMinorGen.fst.checked
 
 # The pages code as the runtime drives it under VERGC_ALLOC=pages (design
-# doc §18.22): GC.Impl.Pages.TopRt (alloc_rt, grow_rt, minor_rt, sweep_rt,
-# full_rt, phase_rt) and GC.Impl.Pages.TopMark (init3, write3, start3,
-# slice3, ...), whose minor collection is GC.Impl.Pages.Minor, our verified
+# doc §18.22): GC.Impl.Pages.TopRt (init_rt, alloc_rt, grow_rt, minor_rt,
+# sweep_rt, full_rt, phase_rt; init_rt is TopMark.init3 on a heap that is
+# zero on entry, without zeroing it, and the runtime calls it at start-up in
+# place of init3) and GC.Impl.Pages.TopMark (write3, start3, slice3, ...),
+# whose minor collection is GC.Impl.Pages.Minor, our verified
 # page promotion.  They keep their prefix for the same reason, and so do the
 # modules below them whose names clash with akhil's (see the bundle below).
 # Their checked files come from the top-level verify too, through

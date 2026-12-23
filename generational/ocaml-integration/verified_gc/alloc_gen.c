@@ -53,9 +53,11 @@
  *     §18.23), whose precondition and postcondition are the same
  *     representation (TopMark.crep3: the code's state is the model's
  *     configuration after the events so far), so the page invariant at
- *     every step is proved, not a condition of this bridge.  stw only for
- *     now (VERGC_MAJOR=incremental with pages is a fatal error).  The
- *     heap is laid out as pages by init_rt; every major allocation is
+ *     every step is proved, not a condition of this bridge.  Both major
+ *     modes: stw, and VERGC_MAJOR=incremental (start3, slice3, sweep_rt:
+ *     "Pages mode, incremental" below); only VERGC_FF=1 with pages is
+ *     refused (refuse_mode_combinations).  The heap is laid out as pages
+ *     by init_rt; every major allocation is
  *     alloc_rt (fields filled with Val_unit); caml_modify and
  *     caml_initialize on a major slot are write3, which keeps its own
  *     remembered table (grown by grow_rt when full), so in this mode
