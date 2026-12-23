@@ -159,7 +159,7 @@ let d24 () : GTot dsc = { d21 with dys = YW.ms2 vK2 iw; dym = YW.ym2 vK2 iw; drt
 /// Words the run stores
 /// ---------------------------------------------------------------------------
 
-#push-options "--fuel 3"
+#push-options "--fuel 4"
 let stores (_: unit)
   : Lemma (requires ff_room)
           (ensures R.storable_all byte_rep [i1; i1] /\ R.storable_all byte_rep [i1] /\ R.storable_all byte_rep [vB] /\

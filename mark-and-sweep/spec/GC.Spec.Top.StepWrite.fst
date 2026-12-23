@@ -351,10 +351,9 @@ let w_scan (#c: comps) (x x': config c) (o i: nat) (v: value) (h': c.t) (rem': l
   = reveal_opaque (`%r_col) (r_col #c);
     w_basic x x' o i v h' rem' m';
     assert (scan_of x' == scan_of x);
-    (match scan_of x with
-     | Some (s, _) -> wp_hd x o i v rem' m' s; wp_col x o i v rem' m' s
-     | None -> wp_hd x o i v rem' m' 0);
-    fleft_same (mj x) m' (scan_of x)
+    match scan_of x with
+    | Some (s, _) -> wp_hd x o i v rem' m' s; wp_col x o i v rem' m' s; fleft_same (mj x) m' (scan_of x)
+    | None -> wp_hd x o i v rem' m' 0; fleft_same (mj x) m' (scan_of x)
 
 let w_tri (#c: comps) (x x': config c) (o i: nat) (v: value) (h': c.t) (rem': list slot) (m': mheap)
   : Lemma (requires wok x x' o i v h' rem' m' /\ Marking? x.ph) (ensures tri_iu x' m' /\ scan_ok x' m')

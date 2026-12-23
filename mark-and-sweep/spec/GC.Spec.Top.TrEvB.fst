@@ -170,7 +170,10 @@ let read_world (#c: comps) (x: config c) (p: ptr) (i: nat) (rn: renaming) (r: rs
     read_cw x p i;
     yng_same x x';
     ip_of x e rn r;
-    C.forall_intro_2 (fun (q: ptr) (j: nat) -> C.move_requires (flds_same x e rn r q) j);
+    let fs (q: ptr) (j: nat)
+      : Lemma (requires visible (vw x) q /\ j < wz_of (ph (vw x) q) (pa q)) (ensures fld (vw x') q j == fld (vw x) q j)
+      = flds_same x e rn r q j in
+    C.forall_intro_2 (fun (q: ptr) (j: nat) -> C.move_requires (fs q) j);
     read_facts x p i rn r
 
 /// The reference side of a read.
