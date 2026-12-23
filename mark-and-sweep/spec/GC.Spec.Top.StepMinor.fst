@@ -683,8 +683,9 @@ let n_cs (#c: comps) (x x': config c) (hc': c.t) (st': c.a.state) (roots': list 
       C.forall_intro (C.move_requires (n_measure1 x x' hc' st' roots' fwd m'));
       n_wf x x' hc' st' roots' fwd m';
       reveal_opaque (`%r_col) (r_col #c);
-      (match scan_of x with Some (s, _) -> (n_live_lt x s; n_keepsy x x' hc' st' roots' fwd m' s) | None -> ());
-      fleft_keepy x (mj x) m'
+      match scan_of x with
+      | Some (s, _) -> n_live_lt x s; n_keepsy x x' hc' st' roots' fwd m' s; fleft_keepy x (mj x) m'
+      | None -> fleft_keepy x (mj x) m'
     end);
     reveal_opaque (`%cs_mark) (cs_mark #c);
     C.forall_intro (mp_fwd x hc' st' roots' fwd m')
