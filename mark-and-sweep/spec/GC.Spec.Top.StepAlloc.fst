@@ -536,8 +536,9 @@ let a_cs_mark (#c: comps) (x x': config c) (sz: size_t) (tag: tag_t) (vs: list v
       a_basic x x' sz tag vs h' st' o m' h'' rem';
       reveal_opaque (`%r_col) (r_col #c);
       reveal_opaque (`%r_live) (r_live #c);
-      (match scan_of x with Some (s, _) -> a_keep x x' sz tag vs h' st' o m' h'' rem' s | None -> ());
-      fleft_keepy x (mj x) (fill m' o vs)
+      match scan_of x with
+      | Some (s, _) -> a_keep x x' sz tag vs h' st' o m' h'' rem' s; fleft_keepy x (mj x) (fill m' o vs)
+      | None -> fleft_keepy x (mj x) (fill m' o vs)
     end;
     reveal_opaque (`%cs_mark) (cs_mark #c)
 

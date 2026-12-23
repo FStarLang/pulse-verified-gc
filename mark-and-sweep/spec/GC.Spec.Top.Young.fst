@@ -791,16 +791,21 @@ let par_arith (a o k: nat)
   : Lemma (requires k == a - o /\ o < a) (ensures k * 8 <= 8 * a + 8 /\ (8 * a + 8) - k * 8 == 8 * o + 8)
   = ()
 
+let par_value (ms: minor_state) (v: U64.t) (a o k: nat)
+  : Lemma (requires U64.v v == 8 * a + 8 /\ minor_wosize ms v == k /\ k == a - o /\ o < a)
+          (ensures U64.v (infix_parent ms v) == 8 * o + 8)
+  = par_arith a o k
+
 #push-options "--z3rlimit 40"
 let young_resolve (m: M.mheap) (ms: minor_state) (a o: nat)
   : Lemma (requires yrepr m ms /\ a + 1 < ywords /\ M.resolve m a == Some o)
           (ensures (msz (); resolve_minor ms (U64.uint_to_t (8 * a + 8)) == U64.uint_to_t (8 * o + 8)))
-  = msz ();
+  = let hdr = yw ms.data (8 * a) in
+    msz ();
     vpos a;
-    yrepr_elim m ms;
     let v = U64.uint_to_t (8 * a + 8) in
     assert (U64.v v == 8 * a + 8);
-    let hdr = yw ms.data (8 * a) in
+    yrepr_elim m ms;
     minor_reads ms a;
     hdr_bits hdr;
     R.agree_blocks m (yabs ms) a;
@@ -820,8 +825,7 @@ let young_resolve (m: M.mheap) (ms: minor_state) (a o: nat)
       assert (minor_tag ms v == 249);
       assert (minor_wosize ms v == k);
       assert (is_infix_in_minor ms v);
-      par_arith a o k;
-      assert (minor_wosize ms v * 8 <= U64.v v);
+      par_value ms v a o k;
       assert (U64.v (infix_parent ms v) == 8 * o + 8);
       U64.v_inj (infix_parent ms v) (U64.uint_to_t (8 * o + 8))
     end
