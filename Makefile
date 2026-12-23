@@ -167,6 +167,53 @@ ROOT_MODULES = \
   mark-and-sweep/spec/GC.Spec.Pages.IncrVacuity.fst \
   mark-and-sweep/spec/GC.Spec.Pages.Cycle.IdleVacuity.fst \
   mark-and-sweep/spec/GC.Spec.Pages.Promote.PulseVacuity.fst \
+  mark-and-sweep/spec/GC.Spec.Top.Vacuity.fst \
+  mark-and-sweep/spec/GC.Spec.Top.Broken.fst \
+  mark-and-sweep/spec/GC.Spec.Top.PagesFree.fst \
+  mark-and-sweep/spec/GC.Spec.Top.ByteRep.fst \
+  mark-and-sweep/spec/GC.Spec.Top.PagesFrame.fst \
+  mark-and-sweep/spec/GC.Spec.Top.PagesStepOk.fst \
+  mark-and-sweep/spec/GC.Spec.Top.PagesFits.fst \
+  mark-and-sweep/spec/GC.Spec.Top.PagesComps.fst \
+  mark-and-sweep/spec/GC.Spec.Top.FFComps.fst \
+  mark-and-sweep/spec/GC.Spec.Top.FFWInc.fst \
+  mark-and-sweep/spec/GC.Spec.Top.FollowWitness.fst \
+  mark-and-sweep/spec/GC.Spec.Top.Correct.fst \
+  mark-and-sweep/spec/GC.Spec.Top.T2.fst \
+  mark-and-sweep/spec/GC.Spec.Top.T1.fst \
+  mark-and-sweep/spec/GC.Spec.Top.PWHyps.fst \
+  mark-and-sweep/impl/GC.Impl.Pages.Top.fst \
+  mark-and-sweep/impl/GC.Impl.Pages.TopMinor.fst \
+  mark-and-sweep/impl/GC.Impl.FFTop.fst \
+  mark-and-sweep/spec/GC.Spec.Top.FFNoGrow.fst \
+  mark-and-sweep/spec/GC.Spec.Top.FFRepeat.fst \
+  mark-and-sweep/spec/GC.Spec.Top.CodeFFGen.fst \
+  mark-and-sweep/spec/GC.Spec.Top.CodeFFWrite.fst \
+  mark-and-sweep/spec/GC.Spec.Top.CodeFFMark.fst \
+  mark-and-sweep/spec/GC.Spec.Top.CodeFFMinor.fst \
+  mark-and-sweep/spec/GC.Spec.Top.CodeFFDup.fst \
+  mark-and-sweep/spec/GC.Spec.Top.CodeFFGlue.fst \
+  mark-and-sweep/spec/GC.Spec.Top.CodeFFOwn.fst \
+  mark-and-sweep/spec/GC.Spec.Top.FFStop.fst \
+  mark-and-sweep/spec/GC.Spec.Top.FFWCoalHeap.fst \
+  mark-and-sweep/spec/GC.Spec.Top.FFWCoal.fst \
+  mark-and-sweep/spec/GC.Spec.Top.T1Phys.fst \
+  mark-and-sweep/impl/GC.Impl.FFForward.fst \
+  mark-and-sweep/impl/GC.Impl.FFMinor.fst \
+  mark-and-sweep/impl/GC.Impl.FFGen.fst \
+  mark-and-sweep/spec/GC.Spec.Top.PromoteRepOk.fst \
+  mark-and-sweep/spec/GC.Spec.Top.CodePagesDup.fst \
+  mark-and-sweep/spec/GC.Spec.Top.CodePagesOwn.fst \
+  mark-and-sweep/spec/GC.Spec.Top.CodePagesMark.fst \
+  mark-and-sweep/spec/GC.Spec.Top.CodePagesWrite.fst \
+  mark-and-sweep/impl/GC.Impl.Pages.TopMark.fst \
+  mark-and-sweep/spec/GC.Spec.Top.CodeEnd.fst \
+  mark-and-sweep/impl/GC.Impl.CodeEnd.fst \
+  mark-and-sweep/spec/GC.Spec.Top.CodeExample.fst \
+  mark-and-sweep/impl/GC.Impl.CodeExample.fst \
+  mark-and-sweep/spec/GC.Spec.Top.CodePagesExample.fst \
+  mark-and-sweep/impl/GC.Impl.CodePagesExample.fst \
+  mark-and-sweep/spec/GC.Spec.Pages.Promote.FollowWitness.fst \
   mark-and-sweep/impl/GC.Impl.Pages.fst \
   generational/impl/GC.Gen.Impl.fsti \
   generational/impl/GC.Gen.Impl.fst \
