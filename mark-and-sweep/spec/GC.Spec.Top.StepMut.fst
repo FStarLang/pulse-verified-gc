@@ -181,9 +181,9 @@ let read_major_step (#c: comps) (x: config c) (o i: nat)
     let out (o': nat) : Lemma (requires outside_ref w' o') (ensures reachable w o')
       = (match v with
          | VPtr (Major a) ->
-           C.forall_intro (C.move_requires (reach_field w o i a))
-         | _ -> ());
-        C.move_requires (roots_outside w w') o';
+           C.forall_intro (C.move_requires (reach_field w o i a));
+           C.move_requires (roots_outside w w') o'
+         | _ -> C.move_requires (roots_outside w w') o');
         if FStar.IndefiniteDescription.strong_excluded_middle (young_ref w' o') then begin
           assert (young_ref w o'); reach_outside w o'
         end in
@@ -211,9 +211,9 @@ let read_young_step (#c: comps) (x: config c) (o i: nat)
     let out (o': nat) : Lemma (requires outside_ref w' o') (ensures reachable w o')
       = (match v with
          | VPtr (Major a) ->
-           C.forall_intro (C.move_requires (reach_young w o i a))
-         | _ -> ());
-        C.move_requires (roots_outside w w') o';
+           C.forall_intro (C.move_requires (reach_young w o i a));
+           C.move_requires (roots_outside w w') o'
+         | _ -> C.move_requires (roots_outside w w') o');
         if FStar.IndefiniteDescription.strong_excluded_middle (young_ref w' o') then begin
           assert (young_ref w o'); reach_outside w o'
         end in

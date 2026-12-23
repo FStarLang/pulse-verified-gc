@@ -132,6 +132,16 @@ let fword_addr (o i: nat)
           (ensures U64.v (hp (o + 1 + i)) == U64.v (obj_of o) + 8 * i)
   = ()
 
+/// A field of a block of `cabs g` is a field word, read from `g`.
+let cabs_field (g: heap) (o i: nat)
+  : Lemma (requires M.is_block (cabs g) o /\ i < M.wz_of (cabs g) o)
+          (ensures M.covers (abs g) o (o + 1 + i) /\ M.field (cabs g) o i == absv (word g (o + 1 + i)))
+  = let k = o + 1 + i in
+    assert (M.covers (abs g) o k);
+    assert (R.field_word (abs g) k);
+    is_fw_iff g k;
+    assert (M.field (cabs g) o i == cabs_body g k)
+
 /// While akhil's barrier runs, the old value's target as the model resolves
 /// it is the block `MM.darken` darkens.
 #push-options "--z3rlimit 40"
@@ -141,6 +151,7 @@ let darken_old_real (free: free_def) (g: heap) (o i: nat)
           (ensures pos (o + 1 + i) < heap_size /\ darken_old g o i == MM.darken g (word g (o + 1 + i)))
   = let m = cabs g in
     let k = o + 1 + i in
+    cabs_field g o i;
     abs_block_walk g o;
     abs_is_block g o;
     abs_header g o;
@@ -205,9 +216,10 @@ let tdark_heq (marking: bool) (h h': M.mheap) (o i: nat)
     assert (M.ptr_field h o i == M.ptr_field h' o i);
     assert (M.field h o i == M.field h' o i);
     (match M.field h o i with
-     | M.VPtr (M.Major a) -> assert (M.resolve h a == M.resolve h' a)
-     | _ -> ());
-    assert (T.old_target h o i == T.old_target h' o i);
+     | M.VPtr (M.Major a) ->
+       assert (M.resolve h a == M.resolve h' a);
+       assert (T.old_target h o i == T.old_target h' o i)
+     | _ -> assert (T.old_target h o i == T.old_target h' o i));
     if marking then
       match T.old_target h o i with
       | Some t ->
