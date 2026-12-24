@@ -130,10 +130,10 @@ index 1735d77..29ae9fa 100644
  Caml_inline void caml_make_free_blocks
    (value *p, mlsize_t size, int do_merge, int color)
 diff --git a/runtime/caml/memory.h b/runtime/caml/memory.h
-index d9e58bc..fbf757d 100644
+index d9e58bc..74b5c7f 100644
 --- a/runtime/caml/memory.h
 +++ b/runtime/caml/memory.h
-@@ -217,6 +217,50 @@ extern void caml_alloc_small_dispatch (intnat wosize, int flags,
+@@ -217,6 +217,59 @@ extern void caml_alloc_small_dispatch (intnat wosize, int flags,
                                         int nallocs, unsigned char* alloc_lens);
  // Do not call asynchronous callbacks from allocation functions
  #define Alloc_small_origin CAML_FROM_C
@@ -150,13 +150,22 @@ index d9e58bc..fbf757d 100644
 +   [hp], at the collector's current phase (GC.Spec.Phase.allocation_color):
 +   black mid-sweep at or above the sweep cursor, white otherwise. */
 +extern color_t vergc_allocation_color (void *hp);
-+/* Stock's major-GC entry points forward to these, so that no stock mark or
-+   sweep ever runs over the verified heap: caml_major_collection_slice
-+   (Gc.major_slice) to a sweep slice when the verified collector is mid-sweep;
-+   Gc.major, Gc.full_major, Gc.compact and caml_finish_major_cycle (Gc.set's
-+   policy change) to one whole verified collection. */
-+extern void verified_major_collection_slice (intnat howmuch);
++/* Gc.major, Gc.full_major, Gc.compact and caml_finish_major_cycle (Gc.set's
++   policy change): one whole verified collection. */
 +extern void verified_do_full_gc (void);
++/* Stock's pacing and triggers (caml_major_collection_slice, caml_gc_dispatch)
++   drive the verified major collector through these: */
++extern int vergc_major_incremental (void); /* VERGC_MAJOR=incremental */
++extern int vergc_major_phase (void);       /* Phase_idle, _mark or _sweep */
++extern int vergc_nursery_empty (void);
++extern double vergc_pacing_heap_wsz (void); /* the size 4.14's heap would have */
++extern void vergc_start_cycle (void);
++extern void vergc_major_work (intnat words);
++extern void vergc_update_minor_limit (void);
++extern void caml_vergc_drop_backlog (void);
++/* Bytecode: where the nursery's bump pointer stops for the next trigger
++   (the middle or the end, as young_trigger), in bytes. */
++extern uint64_t vergc_minor_limit;
 +/* The verified write barrier, for a slot not in the nursery: caml_modify
 +   (darken the old value while marking, write) and caml_initialize (write).
 +   Each returns whether the caller must add the slot to the ref table. */
@@ -184,7 +193,7 @@ index d9e58bc..fbf757d 100644
  #define Alloc_small_aux(result, wosize, tag, profinfo, track) do {     \
    CAMLassert ((wosize) >= 1);                                          \
    CAMLassert ((tag_t) (tag) < 256);                                    \
-@@ -233,6 +277,38 @@ extern void caml_alloc_small_dispatch (intnat wosize, int flags,
+@@ -233,6 +286,38 @@ extern void caml_alloc_small_dispatch (intnat wosize, int flags,
    (result) = Val_hp (Caml_state_field(young_ptr));                     \
    DEBUG_clear ((result), (wosize));                                    \
  }while(0)
@@ -199,8 +208,8 @@ index d9e58bc..fbf757d 100644
 +  CAMLassert ((wosize) <= Max_young_wosize);                           \
 +  if (vergc_minor_bump_ref != NULL && vergc_minor_base != NULL) {      \
 +    uint64_t vergc_bump = *vergc_minor_bump_ref;                       \
-+    if (vergc_bump <= vergc_minor_size &&                               \
-+        vergc_needed <= vergc_minor_size - vergc_bump) {               \
++    if (vergc_bump <= vergc_minor_limit &&                              \
++        vergc_needed <= vergc_minor_limit - vergc_bump) {              \
 +      vergc_alloc_hp = (value)(vergc_minor_base + vergc_bump);         \
 +      *vergc_minor_bump_ref = vergc_bump + vergc_needed;               \
 +      vergc_fast_alloc = 1;                                            \
@@ -292,7 +301,7 @@ index a1e26cf..b1a7121 100644
  
    if (final->young >= final->size){
 diff --git a/runtime/gc_ctrl.c b/runtime/gc_ctrl.c
-index 9c47b91..c6edb1d 100644
+index 9c47b91..eb4d8e4 100644
 --- a/runtime/gc_ctrl.c
 +++ b/runtime/gc_ctrl.c
 @@ -49,6 +49,7 @@ extern uintnat caml_allocation_policy;    /*        see freelist.c */
@@ -425,6 +434,15 @@ index 9c47b91..c6edb1d 100644
    CAML_EV_END(EV_EXPLICIT_GC_FULL_MAJOR);
    caml_raise_if_exception(exn);
  
+@@ -607,7 +599,7 @@ CAMLprim value caml_gc_major_slice (value v)
+   value exn = Val_unit;
+   CAML_EV_BEGIN(EV_EXPLICIT_GC_MAJOR_SLICE);
+   CAMLassert (Is_long (v));
+-  if (caml_gc_phase == Phase_idle){
++  if (vergc_major_phase () == Phase_idle){
+     /* We need to start a new major GC cycle. Go through the pending_action
+        machinery. */
+     caml_request_major_slice ();
 @@ -629,20 +621,15 @@ CAMLprim value caml_gc_compaction(value v)
    CAML_EV_BEGIN(EV_EXPLICIT_GC_COMPACT);
    CAMLassert (v == Val_unit);
@@ -541,7 +559,7 @@ index 9b18f3c..6c90643 100644
        Store_double_flat_field(block, 0, Double_val(accu));
        for (i = 1; i < size; i++){
 diff --git a/runtime/major_gc.c b/runtime/major_gc.c
-index 3da350e..77d1a88 100644
+index 3da350e..3180e25 100644
 --- a/runtime/major_gc.c
 +++ b/runtime/major_gc.c
 @@ -277,6 +277,7 @@ static void is_naked_pointer_safe (value v, value *p);
@@ -552,29 +570,148 @@ index 3da350e..77d1a88 100644
  #ifdef NO_NAKED_POINTERS
    if (Is_block(v) && !Is_young (v)) {
  #else
-@@ -940,6 +941,20 @@ void caml_major_collection_slice (intnat howmuch)
+@@ -940,6 +941,23 @@ void caml_major_collection_slice (intnat howmuch)
    double p, dp, filt_p, spend;
    intnat computed_work;
    int i;
-+
-+  /* Verified GC: stock's major collector must never run. Its mark would
-+     darken the verified heap's objects (that heap is In_heap in the page
-+     table) and its sweep, which walks only stock's own chunks, would never
-+     whiten them again, leaving black objects in an idle heap: the next
-+     verified mark then skips their children and frees live objects.
-+     Any caller gets the verified collector's slice instead
-+     (verified_major_collection_slice: with VERGC_MAJOR=incremental a paced
-+     slice, or the start of a cycle when idle; nothing stop-the-world).
-+     Gc.major_slice calls that directly (runtime/gc_ctrl.c), and the other
-+     caller, caml_gc_dispatch, is unreachable: runtime/minor_gc.c. */
-+  verified_major_collection_slice (howmuch);
-+  return;
++  /* Verified GC: stock's pacing, with the verified collector doing the work.
++     Stock's own mark and sweep must never run: its mark would darken the
++     verified heap's objects (In_heap in the page table) and its sweep, which
++     walks only stock's chunks, would never whiten them again.  So the phase
++     is the verified collector's (vergc_major_phase; caml_gc_phase stays
++     Phase_idle, which keeps weak.c and the rest of stock off their
++     mark-time paths), the heap size is the one 4.14's heap would have
++     (vergc_pacing_heap_wsz: the verified heap has a fixed size), and
++     start_cycle, mark_slice and sweep_slice are vergc_start_cycle and
++     vergc_major_work (verified_gc/alloc_gen.c).  Stop-the-world, there are
++     no slices: that mode paces its whole collections itself. */
++  int phase;
++  double heap_wsz;
++  if (!vergc_major_incremental ()) return;
++  phase = vergc_major_phase ();
++  heap_wsz = vergc_pacing_heap_wsz ();
 +
    /*
       Free memory at the start of the GC cycle (garbage + free list) (assumed):
                   FM = Caml_state->stat_heap_wsz * caml_percent_free
-@@ -1177,6 +1192,15 @@ void caml_major_collection_slice (intnat howmuch)
+@@ -1001,7 +1019,7 @@ void caml_major_collection_slice (intnat howmuch)
+   if (caml_major_slice_begin_hook != NULL) (*caml_major_slice_begin_hook) ();
+ 
+   p = (double) caml_allocated_words * 3.0 * (100 + caml_percent_free)
+-      / Caml_state->stat_heap_wsz / caml_percent_free / 2.0;
++      / heap_wsz / caml_percent_free / 2.0;
+   if (caml_dependent_size > 0){
+     dp = (double) caml_dependent_allocated * (100 + caml_percent_free)
+          / caml_dependent_size / caml_percent_free;
+@@ -1068,7 +1086,7 @@ void caml_major_collection_slice (intnat howmuch)
+     }else{
+       /* manual setting */
+       filt_p = (double) howmuch * 3.0 * (100 + caml_percent_free)
+-               / Caml_state->stat_heap_wsz / caml_percent_free / 2.0;
++               / heap_wsz / caml_percent_free / 2.0;
+     }
+     caml_major_work_credit += filt_p;
+     /* Limit work credit to 1.0 */
+@@ -1081,12 +1099,12 @@ void caml_major_collection_slice (intnat howmuch)
+                          ARCH_INTNAT_PRINTF_FORMAT "du\n",
+                    (intnat) (p * 1000000));
+ 
+-  if (caml_gc_phase == Phase_idle){
+-    if (Caml_state->young_ptr == Caml_state->young_alloc_end){
++  if (phase == Phase_idle){
++    if (vergc_nursery_empty ()){
+       /* We can only start a major GC cycle if the minor allocation arena
+          is empty, otherwise we'd have to treat it as a set of roots. */
+       CAML_EV_BEGIN(EV_MAJOR_ROOTS);
+-      start_cycle ();
++      vergc_start_cycle ();
+       CAML_EV_END(EV_MAJOR_ROOTS);
+     }
+     p = 0;
+@@ -1098,56 +1116,37 @@ void caml_major_collection_slice (intnat howmuch)
+     goto finished;
+   }
+ 
+-  if (caml_gc_phase == Phase_mark || caml_gc_phase == Phase_clean){
+-    computed_work = (intnat) (p * ((double) Caml_state->stat_heap_wsz * 250
++  /* caml_incremental_roots_count stays 0: the verified start_cycle darkens
++     every root at once, outside any slice. */
++  if (phase == Phase_mark){
++    computed_work = (intnat) (p * (heap_wsz * 250
+                                    / (100 + caml_percent_free)
+                                    + caml_incremental_roots_count));
+   }else{
+-    computed_work = (intnat) (p * Caml_state->stat_heap_wsz * 5 / 3);
++    computed_work = (intnat) (p * heap_wsz * 5 / 3);
+   }
+   caml_gc_message (0x40, "computed work = %"
+                    ARCH_INTNAT_PRINTF_FORMAT "d words\n", computed_work);
+-  if (caml_gc_phase == Phase_mark){
++  /* One verified slice: it marks or sweeps about computed_work words, and
++     the slice that ends the sweep counts the collection and requests the
++     minor collection that starts the next cycle, as stock's sweep_slice.
++     There is no compaction (the verified heap does not move). */
++  if (phase == Phase_mark){
+     CAML_EV_COUNTER (EV_C_MAJOR_WORK_MARK, computed_work);
+     CAML_EV_BEGIN(EV_MAJOR_MARK);
+-    mark_slice (computed_work);
+-    CAML_EV_END(EV_MAJOR_MARK);
+-    caml_gc_message (0x02, "!");
+-  }else if (caml_gc_phase == Phase_clean){
+-    clean_slice (computed_work);
+-    caml_gc_message (0x02, "%%");
+   }else{
+-    CAMLassert (caml_gc_phase == Phase_sweep);
+     CAML_EV_COUNTER (EV_C_MAJOR_WORK_SWEEP, computed_work);
+     CAML_EV_BEGIN(EV_MAJOR_SWEEP);
+-    sweep_slice (computed_work);
++  }
++  vergc_major_work (computed_work);
++  if (phase == Phase_mark){
++    CAML_EV_END(EV_MAJOR_MARK);
++    caml_gc_message (0x02, "!");
++  }else{
+     CAML_EV_END(EV_MAJOR_SWEEP);
+     caml_gc_message (0x02, "$");
+   }
+ 
+-  if (caml_gc_phase == Phase_idle){
+-    double previous_overhead; // overhead at the end of the previous cycle
+-
+-    CAML_EV_BEGIN(EV_MAJOR_CHECK_AND_COMPACT);
+-    caml_gc_message (0x200, "marked words = %"
+-                     ARCH_INTNAT_PRINTF_FORMAT "u words\n",
+-                     marked_words);
+-    caml_gc_message (0x200, "heap size at start of cycle = %"
+-                     ARCH_INTNAT_PRINTF_FORMAT "u words\n",
+-                     heap_wsz_at_cycle_start);
+-    if (marked_words == 0){
+-      previous_overhead = 1000000.;
+-      caml_gc_message (0x200, "overhead at start of cycle = +inf\n");
+-    }else{
+-      previous_overhead =
+-        100.0 * (heap_wsz_at_cycle_start - marked_words) / marked_words;
+-      caml_gc_message (0x200, "overhead at start of cycle = %.0f%%\n",
+-                       previous_overhead);
+-    }
+-    caml_compact_heap_maybe (previous_overhead);
+-    CAML_EV_END(EV_MAJOR_CHECK_AND_COMPACT);
+-  }
+-
+  finished:
+   caml_gc_message (0x40, "work-done = %"
+                          ARCH_INTNAT_PRINTF_FORMAT "du\n",
+@@ -1175,8 +1174,24 @@ void caml_major_collection_slice (intnat howmuch)
+    free and live memory are only valid for a cycle done incrementally.
+    Besides, this function itself is called by [caml_compact_heap_maybe].
  */
++/* Verified GC: what caml_finish_major_cycle does to the pacing when it
++   starts a cycle at Idle (verified_gc/alloc_gen.c's full collection). */
++void caml_vergc_drop_backlog (void)
++{
++  p_backlog = 0.0; /* full major GC cycle, the backlog becomes irrelevant */
++}
++
  void caml_finish_major_cycle (void)
  {
 +  /* Verified GC: a whole verified collection instead of a stock cycle (see
@@ -589,7 +726,7 @@ index 3da350e..77d1a88 100644
    if (caml_gc_phase == Phase_idle){
      p_backlog = 0.0; /* full major GC cycle, the backlog becomes irrelevant */
      start_cycle ();
-@@ -1280,19 +1304,11 @@ void caml_set_major_window (int w){
+@@ -1280,19 +1295,11 @@ void caml_set_major_window (int w){
  
  void caml_finalise_heap (void)
  {
@@ -615,7 +752,7 @@ index 3da350e..77d1a88 100644
  
  #if defined(NAKED_POINTERS_CHECKER) && defined(NATIVE_CODE)
 diff --git a/runtime/memory.c b/runtime/memory.c
-index 66d1c50..4a23e5e 100644
+index 66d1c50..b06aeac 100644
 --- a/runtime/memory.c
 +++ b/runtime/memory.c
 @@ -311,6 +311,7 @@ void caml_free_for_heap (char *mem)
@@ -642,7 +779,7 @@ index 66d1c50..4a23e5e 100644
  
    /* Never deallocate the first chunk, because caml_heap_start is both the
       first block and the base address for page numbers, and we don't
-@@ -449,53 +452,45 @@ void caml_shrink_heap (char *chunk)
+@@ -449,53 +452,52 @@ void caml_shrink_heap (char *chunk)
  
  CAMLexport color_t caml_allocation_color (void *hp)
  {
@@ -695,9 +832,21 @@ index 66d1c50..4a23e5e 100644
 -                && (char *)hp < (char *)caml_gc_sweep_hp));
 -    Hd_hp (hp) = Make_header_with_profinfo (wosize, tag, Caml_white, profinfo);
 -  }
+-  CAMLassert (Hd_hp (hp)
+-    == Make_header_with_profinfo (wosize, tag, caml_allocation_color (hp),
+-                                  profinfo));
+-  caml_allocated_words += Whsize_wosize (wosize);
+-  if (caml_allocated_words > Caml_state->minor_heap_wsz){
 +  hp = (header_t *) verified_allocate(wosize, (uint8_t)tag);
 +  if (hp == NULL) return 0;
 +  caml_allocated_words += Whsize_wosize(wosize);
++  /* Stop-the-world has no slices to request (verified_gc/alloc_gen.c paces
++     its whole collections itself). */
++  if (vergc_major_incremental ()
++      && caml_allocated_words > Caml_state->minor_heap_wsz){
+     CAML_EV_COUNTER (EV_C_REQUEST_MAJOR_ALLOC_SHR, 1);
+     caml_request_major_slice ();
+   }
 +  /* verified_allocate() has already written this block's header: wosize
 +     (a zero wosize rounded up to 1), tag, and the colour the collector's
 +     phase gives it (GC.Spec.Phase.allocation_color): white when idle or
@@ -713,21 +862,14 @@ index 66d1c50..4a23e5e 100644
 +                               Color_hd (Hd_hp (hp)), profinfo);
 +#else
 +  (void) profinfo;
-   CAMLassert (Hd_hp (hp)
--    == Make_header_with_profinfo (wosize, tag, caml_allocation_color (hp),
--                                  profinfo));
--  caml_allocated_words += Whsize_wosize (wosize);
--  if (caml_allocated_words > Caml_state->minor_heap_wsz){
--    CAML_EV_COUNTER (EV_C_REQUEST_MAJOR_ALLOC_SHR, 1);
--    caml_request_major_slice ();
--  }
++  CAMLassert (Hd_hp (hp)
 +              == Make_header (wosize == 0 ? 1 : wosize, tag,
 +                              vergc_allocation_color (hp)));
 +#endif
  #ifdef DEBUG
    {
      uintnat i;
-@@ -504,8 +499,6 @@ Caml_inline value caml_alloc_shr_aux (mlsize_t wosize, tag_t tag, int track,
+@@ -504,8 +506,6 @@ Caml_inline value caml_alloc_shr_aux (mlsize_t wosize, tag_t tag, int track,
      }
    }
  #endif
@@ -736,7 +878,7 @@ index 66d1c50..4a23e5e 100644
    return Val_hp (hp);
  }
  
-@@ -597,8 +590,13 @@ CAMLexport void caml_adjust_gc_speed (mlsize_t res, mlsize_t max)
+@@ -597,8 +597,13 @@ CAMLexport void caml_adjust_gc_speed (mlsize_t res, mlsize_t max)
  CAMLexport CAMLweakdef void caml_initialize (value *fp, value val)
  {
    CAMLassert(Is_in_heap_or_young(fp));
@@ -752,7 +894,7 @@ index 66d1c50..4a23e5e 100644
      add_to_ref_table (Caml_state->ref_table, fp);
    }
  }
-@@ -629,31 +627,22 @@ CAMLexport CAMLweakdef void caml_modify (value *fp, value val)
+@@ -629,31 +634,22 @@ CAMLexport CAMLweakdef void caml_modify (value *fp, value val)
       avoid repeated calls to caml_modify and repeated tests on the
       values.  Don't forget to update caml_array_fill if the logic
       below changes!
@@ -794,24 +936,8 @@ index 66d1c50..4a23e5e 100644
    }
  }
  
-diff --git a/runtime/memprof.c b/runtime/memprof.c
-index 1f6d9cb..54b6729 100644
---- a/runtime/memprof.c
-+++ b/runtime/memprof.c
-@@ -907,7 +907,10 @@ void caml_memprof_track_young(uintnat wosize, int from_caml,
-        [Alloc_small_aux]. */
-     if (Caml_state->young_ptr - whsize < Caml_state->young_trigger) {
-       CAML_EV_COUNTER(EV_C_FORCE_MINOR_MEMPROF, 1);
--      caml_gc_dispatch();
-+      /* Verified GC: empty the minor heap with the verified collector
-+         instead of the stock caml_gc_dispatch (which would also run a
-+         stock major slice). */
-+      verified_do_minor_gc();
-     }
- 
-     /* Re-allocate the blocks in the minor heap. We should not call the
 diff --git a/runtime/minor_gc.c b/runtime/minor_gc.c
-index 18cfe3e..a4c0aef 100644
+index 18cfe3e..368112c 100644
 --- a/runtime/minor_gc.c
 +++ b/runtime/minor_gc.c
 @@ -141,6 +141,11 @@ void caml_set_minor_heap_size (asize_t bsz)
@@ -864,84 +990,34 @@ index 18cfe3e..a4c0aef 100644
  
  #ifdef CAML_INSTR
  extern uintnat caml_instr_alloc_jump;
-@@ -460,6 +473,7 @@ extern uintnat caml_instr_alloc_jump;
+@@ -460,6 +473,18 @@ extern uintnat caml_instr_alloc_jump;
  */
  void caml_gc_dispatch (void)
  {
-+  VERGC_STOCK_GC_UNREACHABLE ();
++  /* Verified GC, stop-the-world: no slices (that mode paces its whole
++     collections itself, verified_gc/alloc_gen.c), so the nursery has no
++     mid-point trigger and this is a minor collection -- unless all that was
++     asked for is a slice. */
++  if (!vergc_major_incremental ()){
++    int minor = Caml_state->requested_minor_gc
++                || !Caml_state->requested_major_slice;
++    Caml_state->requested_minor_gc = 0;
++    Caml_state->requested_major_slice = 0;
++    if (minor) caml_empty_minor_heap ();
++    return;
++  }
    CAML_EVENTLOG_DO({
      CAML_EV_COUNTER(EV_C_ALLOC_JUMP, caml_instr_alloc_jump);
      caml_instr_alloc_jump =  0;
-@@ -536,7 +550,13 @@ void caml_alloc_small_dispatch (intnat wosize, int flags,
-     /* If not, then empty the minor heap, and check again for async
-        callbacks. */
-     CAML_EV_COUNTER (EV_C_FORCE_MINOR_ALLOC_SMALL, 1);
--    caml_gc_dispatch ();
-+    #ifdef NATIVE_CODE
-+      vergc_native_run_minor_collection();
-+    #else
-+      /* Not reached in practice: bytecode allocates through the patched
-+         Alloc_small, which never moves young_ptr. */
-+      verified_do_minor_gc ();
-+    #endif
+@@ -472,7 +497,7 @@ void caml_gc_dispatch (void)
+     /* The minor heap is half-full, do a major GC slice. */
+     Caml_state->requested_major_slice = 1;
    }
- 
-   /* Re-do the allocation: we now have enough space in the minor heap. */
-@@ -562,19 +582,47 @@ void caml_alloc_small_dispatch (intnat wosize, int flags,
- /* Exported for backward compatibility with Lablgtk: do a minor
-    collection to ensure that the minor heap is empty.
- */
-+
- CAMLexport void caml_minor_collection (void)
- {
--  Caml_state->requested_minor_gc = 1;
--  caml_gc_dispatch ();
-+  /* This must NOT be a no-op.  Every caller uses it to establish the
-+     invariant "the value I am holding is no longer in the minor heap",
-+     and then relies on that invariant to store the value without a write
-+     barrier.  caml_make_vect (runtime/array.c) is the sharpest example:
-+
-+         if (Is_block(init) && Is_young(init)) caml_minor_collection ();
-+         CAMLassert(!(Is_block(init) && Is_young(init)));
-+         res = caml_alloc_shr(size, 0);
-+         // "no need to call [caml_initialize]"
-+         for (i = 0; i < size; i++) Field(res, i) = init;
-+
-+     With an empty body [init] stays young, the CAMLassert is compiled out
-+     of a release build, and those `size` raw stores create major->minor
-+     pointers recorded in neither the ref_table nor any root set.  The next
-+     minor collection then promotes the target without updating them, and
-+     every slot is left dangling.  Observable from pure OCaml as
-+
-+         let y = Array.make 4 7 in
-+         let a = Array.make 300 y in   (* 300 > Max_young_wosize *)
-+         ... minor collection ...      (* a.(0) is now garbage *)
-+
-+     so run the verified minor collection for real. */
-+  verified_do_minor_gc ();
- }
- 
- CAMLexport value caml_check_urgent_gc (value extra_root)
- {
--  if (Caml_state->requested_major_slice || Caml_state->requested_minor_gc){
--    CAMLparam1 (extra_root);
--    caml_gc_dispatch();
--    CAMLdrop;
--  }
-+  if (Caml_state->requested_minor_gc) {
-+     CAMLparam1 (extra_root);
-+     Caml_state->requested_minor_gc = 0;
-+     verified_do_minor_gc();
-+     CAMLdrop;
-+   }
-+  /* Major slices run after the verified minor collections and from
-+     verified_allocate() (verified_gc/alloc_gen.c), which paces them itself,
-+     so a requested slice needs nothing here. Clear the flag rather than let
-+     it accumulate. */
-+  Caml_state->requested_major_slice = 0;
-   return extra_root;
- }
- 
+-  if (caml_gc_phase == Phase_idle){
++  if (vergc_major_phase () == Phase_idle){
+     /* The major GC needs an empty minor heap in order to start a new cycle.
+        If a major slice was requested, we need to do a minor collection
+        before we can do the major slice that starts a new major GC cycle.
 diff --git a/runtime/obj.c b/runtime/obj.c
 index 4530415..9514c37 100644
 --- a/runtime/obj.c
@@ -970,6 +1046,20 @@ index 4530415..9514c37 100644
  }
  
  CAMLprim value caml_obj_add_offset (value v, value offset)
+diff --git a/runtime/signals.c b/runtime/signals.c
+index ee775c7..08bfbbf 100644
+--- a/runtime/signals.c
++++ b/runtime/signals.c
+@@ -241,6 +241,9 @@ void caml_update_young_limit (void)
+ 
+   if(caml_something_to_do)
+     Caml_state->young_limit = Caml_state->young_alloc_end;
++  /* Verified GC: bytecode allocates through the verified nursery's bump
++     pointer, not young_ptr; give it the trigger too. */
++  vergc_update_minor_limit ();
+ }
+ 
+ /* Arrange for a garbage collection to be performed as soon as possible */
 diff --git a/runtime/startup_byt.c b/runtime/startup_byt.c
 index de75497..cbe58be 100644
 --- a/runtime/startup_byt.c
