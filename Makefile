@@ -220,6 +220,7 @@ ROOT_MODULES = \
   mark-and-sweep/impl/GC.Impl.FFRtExample.fst \
   generational/impl/GC.Gen.Impl.Extract.fst \
   mark-and-sweep/spec/GC.Spec.Top.CodePagesExample.fst \
+  mark-and-sweep/spec/GC.Spec.WriteTableExample.fst \
   mark-and-sweep/impl/GC.Impl.CodePagesExample.fst \
   mark-and-sweep/spec/GC.Spec.Pages.Promote.FollowWitness.fst \
   mark-and-sweep/impl/GC.Impl.Pages.fst \
