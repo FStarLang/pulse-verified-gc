@@ -1,0 +1,16 @@
+# Integration tests (generational/ocaml-integration/tests, `make test` and
+# `make test-native`) that VERGC_FF=1 refuses, in both major modes.
+#
+# VERGC_FF=1 runs the program as a run of FFGen's top model, which has no
+# finalisers, weak references or ephemerons: the runtime refuses them when they
+# are created, in every mode (VERGC_UNSUPPORTED, patches/runtime_gen.patch),
+# with a fatal error.  A test that creates one stops there.
+#
+# One entry a line, three fields separated by " | ":
+#   <make target> | <test, as its "--- " header names it> | <the refusal line>
+# ci/check_ff1_integration.py fails the job on any failure not listed here,
+# and on any entry that no longer fails (remove it then).
+#
+# No entry at present: no_scan registers its finalisers only under stock OCaml
+# (NO_SCAN_RUNTIME, tests/Makefile), and unsupported_features expects the
+# refusal (check_unsupported.sh).

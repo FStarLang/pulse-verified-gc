@@ -22,7 +22,56 @@
  *                     (4.14's caml_major_collection_slice)
  *   full_gc()       — a whole collection: minor_collect, start_cycle, then
  *                     major_slice with an unbounded budget until idle (one
- *                     slice marks, one sweeps)
+ *                     slice marks, one sweeps).  With VERGC_MINOR=ff or
+ *                     compare the bridge runs those steps itself
+ *                     (do_full_gc_stw), so that the minor collection is the
+ *                     one VERGC_MINOR chooses.
+ * and, from GC.Impl.FFMinorGen (design doc §18.20):
+ *   GC_Impl_FFMinorGen_minor_collect() — our first-fit minor collection
+ *                     (GC.Impl.FFMinor: exactly the model's), with akhil's
+ *                     minor_collect contract plus first-fit's invariant
+ *                     (FFWrite.fshape) before and after
+ *
+ * Minor collection (VERGC_MINOR, read once at start-up):
+ *   akhil (default) — minor_collect
+ *   ff              — GC_Impl_FFMinorGen_minor_collect.  Its extra
+ *     precondition, first-fit's invariant, is a trusted condition of this
+ *     bridge (design doc §18.5): every block in use has a field, and, idle,
+ *     no two adjacent free blocks.  VERGC_CHECK_HEAP=1 checks it.
+ *   compare         — both, on the same input (akhil's first, then the
+ *     input restored and ours), aborting unless the results are the same
+ *     (flag, major heap, free-list head, phase record, nursery, roots,
+ *     forwarding array); ours is kept.  Testing only: it copies the heap
+ *     twice per collection.
+ * VERGC_MINOR_STATS=1 prints at exit the minor collections' pauses
+ * ("vergc-minor:"): the verified call alone and the whole minor collection.
+ *
+ * Allocator (VERGC_ALLOC, read once at start-up):
+ *   firstfit (default) — everything above.
+ *   pages — the page allocator, driven only through the wrappers of
+ *     GC.Impl.Pages.TopMark and GC.Impl.Pages.TopRt (design doc §18.22,
+ *     §18.23), whose precondition and postcondition are the same
+ *     representation (TopMark.crep3: the code's state is the model's
+ *     configuration after the events so far), so the page invariant at
+ *     every step is proved, not a condition of this bridge.  Both major
+ *     modes: stw, and VERGC_MAJOR=incremental (start3, slice3, sweep_rt:
+ *     "Pages mode, incremental" below); only VERGC_FF=1 with pages is
+ *     refused (refuse_mode_combinations).  The heap is laid out as pages
+ *     by init_rt; every major allocation is
+ *     alloc_rt (fields filled with Val_unit); caml_modify and
+ *     caml_initialize on a major slot are write3, which keeps its own
+ *     remembered table (grown by grow_rt when full), so in this mode
+ *     caml_ref_table holds only slots outside both heaps; a minor
+ *     collection is minor_rt, which returns the rewritten young roots; a
+ *     full collection is minor_rt then full_rt (the minor collection on the
+ *     empty nursery, start, mark, sweep).  What the bridge still owes
+ *     (trusted) is listed at "Pages mode" below.
+ *   VERGC_MINOR in pages mode: pages (default) — minor_rt, as above;
+ *     akhil — TEST ONLY, UNVERIFIED: akhil's minor_collect with its
+ *     `allocate` sent to the page allocator (the build's hooked copy,
+ *     pages/hook_allocate.py), the reference the pages collection is
+ *     compared with; compare — TEST ONLY: both on the same input, aborting
+ *     unless the results are the same; ours is kept.
  *
  * Major mode (VERGC_MAJOR, read once at start-up; VERGC_SWEEP is an alias,
  * VERGC_MAJOR wins when both are set):
@@ -31,8 +80,9 @@
  *     the bridge keeps 4.14's pacing sum (P, from the words promoted or
  *     allocated directly, on a model of 4.14's heap size: see "4.14's heap,
  *     modelled" below) and collects once P reaches a whole cycle's work; and,
- *     as a safety net for the fixed heap, once the words promoted or allocated
- *     directly since the last collection would exceed half the heap.
+ *     as a safety net for the fixed heap, once the words in use (what the last
+ *     collection marked, plus what was promoted or allocated directly since)
+ *     and the room for the next two promotions would not fit in the heap.
  *   incremental   — 4.14's rhythm: the cycle runs in slices, marking and then
  *     sweeping, with the program running in between.  After every minor
  *     collection: at Idle, start_cycle (4.14 starts a cycle at the first slice
@@ -61,9 +111,11 @@
  *     fills caml_ref_table, the remembered set handed to every minor
  *     collection, and darkens the old value while marking;
  *   - the minor collection's arguments: the forwarding array is zeroed before
- *     every call, the remembered set is caml_ref_table (reset after every
- *     minor collection, so it never names a slot in an object that was
- *     unreachable when marking ended), its targets are added to the roots;
+ *     every call (by the bridge; in pages mode with VERGC_MINOR=pages by the
+ *     wrappers themselves, TopMinor.zero_fwd), the remembered set is
+ *     caml_ref_table (reset after every minor collection, so it never names
+ *     a slot in an object that was unreachable when marking ended), its
+ *     targets are added to the roots;
  *   - while marking, every white object the program holds is one the marker
  *     will reach: the roots are darkened at once by start_cycle, and the
  *     program only obtains values by allocating (black) or loading fields of
@@ -126,6 +178,7 @@ extern uintnat caml_major_heap_increment;  /* `i`, 4.14's heap increment (major_
 /* --- Patched externs from GC_Gen_Impl.c --- */
 #include "GC_Spec_ZeroAddr.h"  /* zero_addr, heap_size_u64 */
 #include "profiling_counters.h"
+#include "ff_bridge.h"   /* VERGC_FF=1: the FFGen route (ff_bridge.c) */
 extern size_t queue_size_sz;
 
 /* --- Globals --- */
@@ -133,6 +186,15 @@ extern size_t queue_size_sz;
  * caml_initialize (runtime/memory.c) pass its address to the extracted
  * barrier directly. */
 gen_heap_t          gc_gen_heap;
+/* Pages mode: the pages collector's state (GC.Impl.Pages.TopMark.pcs),
+ * passed by value to every wrapper; see "Pages mode" below. */
+static GC_Impl_Pages_TopMark_pcs vergc_pc;
+static void pages_init(void);
+static void barrier_stats_init(void);   /* VERGC_BARRIER_STATS (measurement) */
+static void pages_measure_space(void);  /* pages: the space in use, after a full collection */
+static int  pages_room_low(uint64_t bump);
+static void pages_start_cycle(void);            /* incremental: start3 */
+static int  pages_major_slice(uint64_t budget); /* incremental: slice3 / sweep_rt */
 static uint64_t    *gc_fwd_arr;
 static uint64_t    *gc_queue;         /* BFS queue for Cheney promotion (heap-allocated) */
 static uint8_t     *minor_base;      /* absolute address of minor heap buffer */
@@ -140,7 +202,7 @@ static uint8_t     *nursery_data;    /* the whole nursery, as ensure_heap made i
 static uint64_t     nursery_bytes;   /*   (minor_base and minor_heap_size_u64
                                       *    differ only during a native window) */
 static int          heap_initialized = 0;
-static uint64_t    *minor_snapshot;   /* do_full_gc, stw: minor heap before full_gc */
+static uint64_t    *minor_snapshot;   /* do_full_gc, stw (akhil's full_gc): minor heap before full_gc */
 
 /* Inline minor-allocation fast-path state for Alloc_small_aux (memory.h).
  * The fast path reserves bytes by updating the same verified bump counter;
@@ -184,8 +246,9 @@ static void root_reserve(void) {
 
 /* stw: words promoted (the minor collections' exact count) or allocated
  * directly in the major heap (verified_allocate) since the last major
- * collection.  When this would exceed half the major heap, a full collection
- * runs, so that promotion never finds the heap full.  (It used to count each
+ * collection.  With stw_live, it bounds the words in use: when those would
+ * not leave room for two promotions, a full collection runs (do_minor_gc), so
+ * that promotion never finds the heap full.  (It used to count each
  * minor collection's whole nursery, not what it promoted, so that a program
  * whose young objects all died still ran a full collection every few minor
  * collections.) */
@@ -236,13 +299,15 @@ static uint64_t   stat_finish_mid_mark = 0; /* of those, finishes that started w
 static uint64_t   stat_full_explicit = 0;   /* Gc.full_major, Gc.major, Gc.compact, policy change */
 static uint64_t   stat_full_alloc = 0;      /* a failed major allocation (after finishing) */
 static uint64_t   stat_full_paced = 0;      /* stw: 4.14's cycle would have ended (the pacing) */
-static uint64_t   stat_full_room = 0;       /* stw: the half-heap safety net */
+static uint64_t   stat_full_room = 0;       /* stw: the room safety net */
 static uint64_t   stat_full_other = 0;      /* caml_trigger_verified_gc */
 static uint64_t   stat_trigger_minor = 0;   /* cycles started after a minor collection (back to back) */
 static uint64_t   stat_trigger_alloc = 0;   /* cycles started by direct major allocation at Idle */
 static uint64_t   stat_trigger_heap = 0;    /* cycles started by the heap-fraction safety net */
 static uint64_t   stat_trigger_explicit = 0;/* cycles started by Gc.major_slice at Idle */
 static uint64_t   stat_minor_mid_mark = 0;  /* minor collections while marking */
+static uint64_t   stat_minor_mid_sweep = 0; /* minor collections while sweeping */
+static uint64_t   stat_minor_idle = 0;      /* minor collections at Idle (incremental) */
 static uint64_t   stat_alloc_mid_mark = 0;  /* major allocations while marking */
 static uint64_t   stat_alloc_mid_sweep = 0; /* major allocations while sweeping */
 static uint64_t   stat_modify_mid_mark = 0; /* barrier calls on major slots while marking */
@@ -253,6 +318,27 @@ static uint64_t   stat_rescans = 0;         /* rescans of the heap started by th
 /* Pause times (CLOCK_MONOTONIC, measured only with statistics on). */
 typedef struct { uint64_t n, total_ns, max_ns; } pause_stat;
 static pause_stat pause_minor, pause_start, pause_mark, pause_sweep, pause_finish, pause_full;
+
+/* VERGC_MINOR: which verified minor collection runs (see the top of this
+ * file), and its timers, on with VERGC_MINOR_STATS or VERGC_MAJOR_STATS:
+ * pause_mcall the verified call alone (every minor collection, the ones of
+ * full collections included), pause_minor the whole minor collection (root
+ * gathering to write-back; not those of stw full collections, which
+ * pause_full counts). */
+enum { MINOR_AKHIL = 0, MINOR_FF = 1, MINOR_COMPARE = 2, MINOR_PAGES = 3 };
+static int        minor_mode = MINOR_AKHIL;
+
+/* VERGC_ALLOC=pages (see the top of this file and "Pages mode" below). */
+static int        alloc_pages = 0;
+/* Up only while akhil's minor_collect runs on the pages heap (VERGC_MINOR=
+ * akhil|compare in pages mode, TEST ONLY): the hooked `allocate`
+ * (pages/hook_allocate.py) then sends promotions to the page allocator. */
+int               vergc_akhil_pages_active = 0;
+static int        minor_stats = 0;     /* VERGC_MINOR_STATS */
+static int        time_minor = 0;      /* minor_stats || stats_enabled */
+static pause_stat pause_mcall;
+static uint64_t   stat_mcall_promoted = 0;  /* words promoted, all minor collections */
+static uint64_t   stat_compares = 0;        /* VERGC_MINOR=compare: collections compared */
 
 static inline uint64_t now_ns(void) {
     struct timespec ts;
@@ -270,6 +356,180 @@ static inline void pause_add(pause_stat *p, uint64_t ns) {
  * We set it at runtime to the actual minor heap buffer address so that
  * the verified to_minor_offset_u64 can translate absolute→offset inline. */
 extern uint64_t minor_base_addr;
+
+/* The phases of do_minor_gc_core, timed with statistics on (lap by lap):
+ * nursery_begin, root gathering, the forwarding array's zeroing, the
+ * collection (minor_collect, or VERGC_FF=1's vergc_ff_minor, whose own split
+ * ff_bridge.c prints), promoted_words, the roots' write-back and the
+ * remembered set's reset with nursery_end.  Printed as vergc-minor-split:
+ * the count, then each phase's mean in microseconds, then the words
+ * promoted a collection. */
+enum { MS_BEGIN, MS_ROOTS, MS_ZERO, MS_COLLECT, MS_COUNT, MS_WRITEBACK, MS_END, MS_N };
+static const char *const ms_names[MS_N] =
+    { "begin", "roots", "zero", "collect", "count", "writeback", "end" };
+static uint64_t ms_n, ms_ns[MS_N], ms_promoted;
+#define MS_LAP(i) do { if (stats_enabled) { uint64_t _u = now_ns(); \
+                       ms_ns[i] += _u - ms_t; ms_t = _u; } } while (0)
+
+static void print_minor_split(void) {
+    fprintf(stderr, "vergc-minor-split: n=%lu", (unsigned long)ms_n);
+    for (int i = 0; i < MS_N; i++)
+        fprintf(stderr, " %s=%.1f", ms_names[i],
+                ms_n ? (double)ms_ns[i] / (double)ms_n / 1000.0 : 0.0);
+    fprintf(stderr, " promoted_words=%.0f\n",
+            ms_n ? (double)ms_promoted / (double)ms_n : 0.0);
+}
+
+/* --- Major-cycle records and the heap census (VERGC_MAJOR_STATS=1;
+ *     design doc §18.31, markbench's major gap) ---
+ *
+ * vergc-cycle: one line a cycle, at its end: its kind (stw-full, inc, or
+ * inc-full: the cycle a full collection starts and finishes), the roots
+ * darkened at its start, the words marked, the budgeted mark slices and
+ * their budgets, the unbounded mark calls (a finish), and the time in mark
+ * slices and sweep slices (a finish's included), in finishing, and (stw)
+ * in the full collection; with
+ * x*_ms, the time inside mark_slice, sweep_slice_impl and start_cycle,
+ * which only a scratch build of the snapshot fills (vergc_mk_* below).
+ *
+ * vergc-mctx: at exit, by caller of the marking (1 a budgeted slice, 2 an
+ * unbounded slice: finishing, or an incremental full collection, 3 a stw
+ * full collection): calls, time, words marked, sweep calls and time.  Only
+ * a scratch build of the snapshot, instrumented in mark_slice and
+ * sweep_slice_impl, counts them; the tree's snapshot never does.
+ *
+ * vergc-heap (VERGC_HEAP_WALK=N as well): a census of the major heap after
+ * every Nth minor collection (after its promotion) and at the end of every
+ * cycle: blocks and their words, free blocks and words, the largest free
+ * block, the free list's length, and, over the scannable blocks' fields
+ * that point into the major heap, how far they point (within 64 bytes,
+ * 4 KB, 64 KB, and the mean of log2 of the distance). */
+int      vergc_mctx = 0;
+int      vergc_xstats = 0;
+uint64_t vergc_mk_ns[4], vergc_mk_calls[4], vergc_mk_words[4];
+uint64_t vergc_sw_ns[4], vergc_sw_calls[4];
+uint64_t vergc_sc_ns, vergc_sc_calls, vergc_sc_roots;
+
+typedef struct {
+    uint64_t roots, slices, budget, unbounded;
+    uint64_t mark_ns, sweep_ns, finish_ns, full_ns;
+    uint64_t xmk0, xsw0, xsc0;
+} cycle_rec;
+static cycle_rec cyc;
+static uint64_t  cyc_n;
+static int       cyc_full_inc = 0;    /* the cycle a full collection runs (incremental) */
+static int       cyc_in_finish = 0;   /* inside finish_cycle_now */
+static uint64_t  heap_walk_every = 0; /* VERGC_HEAP_WALK */
+static uint64_t  heap_walk_minors = 0;
+
+static uint64_t sum4(const uint64_t *a) { return a[0] + a[1] + a[2] + a[3]; }
+
+static void cycle_rec_start(uint64_t roots) {
+    memset(&cyc, 0, sizeof cyc);
+    cyc.roots = roots;
+    cyc.xmk0 = sum4(vergc_mk_ns);
+    cyc.xsw0 = sum4(vergc_sw_ns);
+    cyc.xsc0 = vergc_sc_ns;
+}
+
+static void cycle_rec_print(const char *kind, uint64_t marked) {
+    if (!vergc_xstats) return;   /* (stats_enabled is off inside a finish) */
+    fprintf(stderr, "vergc-cycle: n=%lu kind=%s roots=%lu marked=%lu slices=%lu budget=%lu "
+            "unbounded=%lu mark_ms=%.3f sweep_ms=%.3f finish_ms=%.3f full_ms=%.3f "
+            "xmark_ms=%.3f xsweep_ms=%.3f xstart_ms=%.3f\n",
+            (unsigned long)++cyc_n, kind, (unsigned long)cyc.roots, (unsigned long)marked,
+            (unsigned long)cyc.slices, (unsigned long)cyc.budget, (unsigned long)cyc.unbounded,
+            cyc.mark_ns / 1e6, cyc.sweep_ns / 1e6, cyc.finish_ns / 1e6, cyc.full_ns / 1e6,
+            (sum4(vergc_mk_ns) - cyc.xmk0) / 1e6, (sum4(vergc_sw_ns) - cyc.xsw0) / 1e6,
+            (vergc_sc_ns - cyc.xsc0) / 1e6);
+}
+
+static void print_mctx(void) {
+    if (sum4(vergc_mk_calls) == 0 && sum4(vergc_sw_calls) == 0) return;
+    for (int k = 0; k < 4; k++)
+        fprintf(stderr, "vergc-mctx: ctx=%d mark_calls=%lu mark_ms=%.3f mark_words=%lu "
+                "sweep_calls=%lu sweep_ms=%.3f\n", k, (unsigned long)vergc_mk_calls[k],
+                vergc_mk_ns[k] / 1e6, (unsigned long)vergc_mk_words[k],
+                (unsigned long)vergc_sw_calls[k], vergc_sw_ns[k] / 1e6);
+    fprintf(stderr, "vergc-mctx: start_calls=%lu start_ms=%.3f start_roots=%lu\n",
+            (unsigned long)vergc_sc_calls, vergc_sc_ns / 1e6, (unsigned long)vergc_sc_roots);
+}
+
+/* The census of the major heap (see above), walked header by header from
+ * zero_addr; the free list followed from its head. */
+static void heap_census(const char *at) {
+    uint64_t blocks = 0, words = 0, fblocks = 0, fwords = 0, maxfree = 0;
+    uint64_t ptrs = 0, n64 = 0, n4k = 0, n64k = 0, fwdp = 0;
+    /* two-field blocks whose second field points into the major heap (list
+     * cells, in markbench): their number, how many point to a lower address,
+     * how many have the same stride as their successor (a pattern the
+     * hardware prefetcher follows), and how many point within 4 KB */
+    uint64_t cells = 0, cdown = 0, csame = 0, cnear = 0, chead = 0;
+    double lsum = 0.0;
+    uint64_t h = zero_addr;
+    while (h + 8 <= heap_size_u64) {
+        uint64_t hd = *(const uint64_t *)(uintptr_t)h;
+        uint64_t wz = hd >> 10;
+        uint64_t col = (hd >> 8) & 3;
+        uint64_t next = h + 8 * (wz + 1);
+        if (next > heap_size_u64 || next <= h) break;
+        if (col == 2) {
+            fblocks++; fwords += wz + 1;
+            if (wz + 1 > maxfree) maxfree = wz + 1;
+        } else {
+            blocks++; words += wz + 1;
+            if ((hd & 0xff) == 0 && wz == 2) {
+                uint64_t t = *(const uint64_t *)(uintptr_t)(h + 16);
+                uint64_t o = h + 8;
+                if (t >= zero_addr + 8 && t < heap_size_u64 && (t & 7) == 0) {
+                    cells++;
+                    if (t < o) cdown++;
+                    uint64_t dd = t > o ? t - o : o - t;
+                    if (dd < 4096) cnear++;
+                    uint64_t t2 = *(const uint64_t *)(uintptr_t)(t + 8);
+                    if (t2 - t == t - o) csame++;
+                    uint64_t hv = *(const uint64_t *)(uintptr_t)o;
+                    uint64_t hdd = hv > o ? hv - o : o - hv;
+                    if (hdd < 4096) chead++;
+                }
+            }
+            if ((hd & 0xff) < No_scan_tag) {
+                for (uint64_t i = 1; i <= wz; i++) {
+                    uint64_t fa = h + 8 * i;
+                    uint64_t v = *(const uint64_t *)(uintptr_t)fa;
+                    if (v < zero_addr + 8 || v >= heap_size_u64 || (v & 7) != 0) continue;
+                    uint64_t d = v > fa ? v - fa : fa - v;
+                    ptrs++;
+                    if (v > fa) fwdp++;
+                    if (d < 64) n64++;
+                    if (d < 4096) n4k++;
+                    if (d < 65536) n64k++;
+                    lsum += d ? (double)(63 - __builtin_clzll(d)) : 0.0;
+                }
+            }
+        }
+        h = next;
+    }
+    uint64_t fl = 0, flw = 0;
+    uint64_t fp = *gc_gen_heap.fp_ref;
+    while (fp >= zero_addr + 8 && fp < heap_size_u64 && (fp & 7) == 0 && fl < 100000000) {
+        fl++;
+        flw += (*(const uint64_t *)(uintptr_t)(fp - 8) >> 10) + 1;
+        fp = *(const uint64_t *)(uintptr_t)fp;
+    }
+    fprintf(stderr, "vergc-heap: at=%s minor=%lu phase=%lu blocks=%lu words=%lu free_blocks=%lu "
+            "free_words=%lu max_free=%lu fl_len=%lu fl_words=%lu ptrs=%lu near64=%.4f "
+            "near4k=%.4f near64k=%.4f forward=%.4f log2d=%.2f cells=%lu cdown=%.4f csame=%.4f "
+            "cnear=%.4f chead=%.4f\n",
+            at, (unsigned long)heap_walk_minors, (unsigned long)gc_gen_heap.phase_ref->ps_kind,
+            (unsigned long)blocks, (unsigned long)words, (unsigned long)fblocks,
+            (unsigned long)fwords, (unsigned long)maxfree, (unsigned long)fl, (unsigned long)flw,
+            (unsigned long)ptrs, ptrs ? (double)n64 / ptrs : 0.0, ptrs ? (double)n4k / ptrs : 0.0,
+            ptrs ? (double)n64k / ptrs : 0.0, ptrs ? (double)fwdp / ptrs : 0.0,
+            ptrs ? lsum / ptrs : 0.0, (unsigned long)cells,
+            cells ? (double)cdown / cells : 0.0, cells ? (double)csame / cells : 0.0,
+            cells ? (double)cnear / cells : 0.0, cells ? (double)chead / cells : 0.0);
+}
 
 /* --- Heap initialization --- */
 
@@ -299,7 +559,7 @@ static void print_major_stats(void) {
         "finish_full=%lu finish_alloc=%lu finish_promote=%lu finish_mid_mark=%lu "
         "full_explicit=%lu full_alloc=%lu full_paced=%lu full_room=%lu full_other=%lu "
         "trigger_minor=%lu trigger_alloc=%lu trigger_heap=%lu "
-        "trigger_explicit=%lu minor_mid_mark=%lu alloc_mid_mark=%lu "
+        "trigger_explicit=%lu minor_idle=%lu minor_mid_mark=%lu minor_mid_sweep=%lu alloc_mid_mark=%lu "
         "alloc_mid_sweep=%lu modify_mid_mark=%lu barrier_darken=%lu "
         "overflows=%lu rescans=%lu model_heap=%lu\n",
         major_incremental ? "incremental" : "stw",
@@ -314,7 +574,8 @@ static void print_major_stats(void) {
         (unsigned long)stat_full_other,
         (unsigned long)stat_trigger_minor, (unsigned long)stat_trigger_alloc,
         (unsigned long)stat_trigger_heap, (unsigned long)stat_trigger_explicit,
-        (unsigned long)stat_minor_mid_mark, (unsigned long)stat_alloc_mid_mark,
+        (unsigned long)stat_minor_idle, (unsigned long)stat_minor_mid_mark,
+        (unsigned long)stat_minor_mid_sweep, (unsigned long)stat_alloc_mid_mark,
         (unsigned long)stat_alloc_mid_sweep, (unsigned long)stat_modify_mid_mark,
         (unsigned long)stat_barrier_darken,
         (unsigned long)stat_overflows, (unsigned long)stat_rescans,
@@ -357,7 +618,89 @@ static void read_major_mode(void) {
         slice_min_words = env_u64("VERGC_SLICE_MIN_WORDS", slice_min_words, 1);
     }
     stats_enabled = env_flag("VERGC_MAJOR_STATS") || env_flag("VERGC_SWEEP_STATS");
-    if (stats_enabled) atexit(print_major_stats);
+    if (stats_enabled) {
+        atexit(print_major_stats); atexit(print_minor_split); atexit(print_mctx);
+        vergc_xstats = 1;
+        heap_walk_every = env_u64("VERGC_HEAP_WALK", 0, 0);
+    }
+}
+
+/* VERGC_MINOR=akhil|ff|compare, read once; unset or empty is akhil, anything
+ * else is akhil with one warning.  VERGC_MINOR_STATS=1 prints the minor pauses at exit. */
+static void print_minor_stats(void) {
+    static const char *names[] = { "akhil", "ff", "compare", "pages" };
+    fprintf(stderr, "vergc-minor: mode=%s promoted=%lu compares=%lu",
+            names[minor_mode], (unsigned long)stat_mcall_promoted,
+            (unsigned long)stat_compares);
+    /* count/mean/max, in microseconds */
+    print_pause("call", &pause_mcall);
+    print_pause("minor", &pause_minor);
+    print_pause("full", &pause_full);
+    fprintf(stderr, "\n");
+}
+
+/* VERGC_ALLOC=firstfit|pages, read once, before VERGC_MINOR; unset or empty
+ * is firstfit, anything else is firstfit with one warning.  Both modes run
+ * stw or incremental (VERGC_MAJOR). */
+static void read_alloc_mode(void) {
+    const char *al = getenv("VERGC_ALLOC");
+    if (al != NULL && *al != '\0') {
+        if (strcmp(al, "pages") == 0) alloc_pages = 1;
+        else if (strcmp(al, "firstfit") != 0)
+            fprintf(stderr, "verified gen GC: unknown VERGC_ALLOC=%s, using firstfit "
+                            "(want firstfit or pages)\n", al);
+    }
+}
+
+/* VERGC_MINOR: first-fit mode akhil|ff|compare (unset: akhil); pages mode
+ * pages|akhil|compare (unset: pages; akhil and compare are test only).
+ * Anything else is the mode's default with one warning. */
+static void read_minor_mode(void) {
+    const char *mode = getenv("VERGC_MINOR");
+    if (alloc_pages) minor_mode = MINOR_PAGES;
+    if (mode != NULL && *mode != '\0') {
+        if (strcmp(mode, "akhil") == 0) minor_mode = MINOR_AKHIL;
+        else if (strcmp(mode, "compare") == 0) minor_mode = MINOR_COMPARE;
+        else if (alloc_pages && strcmp(mode, "pages") == 0) minor_mode = MINOR_PAGES;
+        else if (!alloc_pages && strcmp(mode, "ff") == 0) minor_mode = MINOR_FF;
+        else if (alloc_pages)
+            fprintf(stderr, "verified gen GC: unknown VERGC_MINOR=%s with VERGC_ALLOC=pages, "
+                            "using pages (want pages, or akhil or compare to test)\n", mode);
+        else
+            fprintf(stderr, "verified gen GC: unknown VERGC_MINOR=%s, using akhil "
+                            "(want akhil, ff or compare)\n", mode);
+    }
+    minor_stats = env_flag("VERGC_MINOR_STATS");
+    time_minor = minor_stats || stats_enabled;
+    if (minor_stats) atexit(print_minor_stats);
+}
+
+/* The flags that cannot be combined, refused at start-up (after VERGC_ALLOC,
+ * VERGC_MINOR and VERGC_FF are read): VERGC_FF=1 drives the major heap and
+ * the minor collection only through FFRt's wrappers, so it has no pages mode
+ * and no VERGC_MINOR choice. */
+static void refuse_mode_combinations(void) {
+    if (!vergc_ff) return;
+    if (alloc_pages)
+        caml_fatal_error("verified gen GC: VERGC_ALLOC=pages and VERGC_FF=1 cannot be "
+                         "combined (VERGC_FF=1 is first-fit only; unset one of them)");
+    const char *mode = getenv("VERGC_MINOR");
+    if (mode != NULL && *mode != '\0')
+        caml_fatal_error("verified gen GC: VERGC_MINOR=%s cannot be combined with "
+                         "VERGC_FF=1 (its minor collection is FFRt's; unset VERGC_MINOR)",
+                         mode);
+}
+
+/* VERGC_CHECK_HEAP (testing): before every verified minor collection, walk
+ * the major heap and abort unless first-fit's invariant, as far as akhil's
+ * state does not already give it, holds (heap_check_walk).  With
+ * VERGC_MAJOR_STATS too, the walks are counted on stderr at exit. */
+static int      heap_check = 0;
+static uint64_t heap_check_walks, heap_check_idle;
+
+static void print_heap_check(void) {
+    fprintf(stderr, "vergc-heap-check: walks=%lu idle=%lu\n",
+            (unsigned long)heap_check_walks, (unsigned long)heap_check_idle);
 }
 
 /* VERGC_CHECK_NURSERY (testing): before every verified minor collection,
@@ -378,8 +721,14 @@ static void ensure_heap(void) {
     heap_initialized = 1;
     atexit(gc_print_profile);
     read_major_mode();
+    read_alloc_mode();
+    read_minor_mode();
     nursery_check = env_flag("VERGC_CHECK_NURSERY");
     if (nursery_check && stats_enabled) atexit(print_nursery_check);
+    vergc_ff_read_mode(major_incremental);
+    heap_check = env_flag("VERGC_CHECK_HEAP");
+    if (heap_check && stats_enabled) atexit(print_heap_check);
+    refuse_mode_combinations();
 
     /* --- Major heap --- */
     size_t major_words = 32 * 1024 * 1024;  /* 256 MB / 8 = 32M words */
@@ -405,14 +754,20 @@ static void ensure_heap(void) {
     gc_gen_heap.major.data = NULL;
     gc_gen_heap.major.size = major_bytes;
 
-    /* Initialize major free list: one big blue block */
-    uint64_t total_words_u64 = (uint64_t)major_words;
-    uint64_t wosize = total_words_u64 - 1;
-    uint64_t blue_hdr = (wosize << 10) | (2ULL << 8) | 0ULL;  /* blue, tag 0 */
-    *(uint64_t *)major_base = blue_hdr;
-    *(uint64_t *)(major_base + 8) = 0;  /* free list terminator */
-
-    uint64_t initial_fp = zero_addr + 8;
+    /* Initialize major free list: one big blue block (first-fit only; in
+     * pages mode init_rt lays the heap out as pages, and the first-fit free
+     * list is empty: nothing allocates from it). */
+    uint64_t initial_fp = 0;
+    if (!alloc_pages) {
+        uint64_t total_words_u64 = (uint64_t)major_words;
+        uint64_t wosize = total_words_u64 - 1;
+        uint64_t blue_hdr = (wosize << 10) | (2ULL << 8) | 0ULL;  /* blue, tag 0 */
+        if (!vergc_ff) {   /* VERGC_FF=1: init_rt writes it, on a zero heap */
+            *(uint64_t *)major_base = blue_hdr;
+            *(uint64_t *)(major_base + 8) = 0;  /* free list terminator */
+        }
+        initial_fp = zero_addr + 8;
+    }
 
     /* fp_ref */
     uint64_t *fp_ref = (uint64_t *)malloc(sizeof(uint64_t));
@@ -561,6 +916,9 @@ static void ensure_heap(void) {
     if (caml_page_table_add(In_heap, major_base, major_base + major_bytes) != 0)
         caml_fatal_error("verified gen GC: page table registration failed");
 
+    if (vergc_ff) vergc_ff_init();
+    if (alloc_pages) pages_init();
+
     caml_gc_message(0x20, "Verified gen GC: major=%luMB minor=%luKB\n",
                     (unsigned long)(major_bytes / (1024*1024)),
                     (unsigned long)(minor_sz / 1024));
@@ -584,10 +942,19 @@ static inline value minor_offset_to_abs(uint64_t off) {
 /* --- The collector's phase --- */
 
 /* phase_ref is the collector's; we only read it.  ps_kind: 0 Idle,
- * 1 Sweeping, 2 Marking (GC.Impl.Allocator.phase_of). */
-static inline int vergc_idle(void)     { return gc_gen_heap.phase_ref->ps_kind == 0; }
-static inline int vergc_sweeping(void) { return gc_gen_heap.phase_ref->ps_kind == 1; }
-static inline int vergc_marking(void)  { return gc_gen_heap.phase_ref->ps_kind == 2; }
+ * 1 Sweeping, 2 Marking (GC.Impl.Allocator.phase_of).  In pages mode the
+ * phase is the pages collector's code instead, *vergc_pc.pr, numbered
+ * differently: 0 Idle, 1 Marking, 2 Sweeping (CodePages.phase_code;
+ * TopRt.phase_rt returns it); phase_ref stays Idle there. */
+static inline int vergc_idle(void) {
+    return alloc_pages ? *vergc_pc.pr == 0 : gc_gen_heap.phase_ref->ps_kind == 0;
+}
+static inline int vergc_sweeping(void) {
+    return alloc_pages ? *vergc_pc.pr == 2 : gc_gen_heap.phase_ref->ps_kind == 1;
+}
+static inline int vergc_marking(void) {
+    return alloc_pages ? *vergc_pc.pr == 1 : gc_gen_heap.phase_ref->ps_kind == 2;
+}
 
 /* The colour the verified allocator gives a block whose header is at `hp`
  * (GC.Spec.Phase.allocation_color, as `allocate` computes it): black while
@@ -597,6 +964,9 @@ color_t vergc_allocation_color(void *hp) {
     if (!heap_initialized) return Caml_white;
     uint64_t a = (uint64_t)(uintptr_t)hp;
     if (a < zero_addr || a >= heap_size_u64) return Caml_white;
+    /* Pages mode (GC.Impl.Pages.AllocInc.alloc_ph's colour rule): black
+     * while marking, white otherwise, mid-sweep included. */
+    if (alloc_pages) return vergc_marking() ? Caml_black : Caml_white;
     const phase_state *ph = gc_gen_heap.phase_ref;
     return (ph->ps_kind == 2 || (ph->ps_kind == 1 && a >= ph->ps_cursor))
            ? Caml_black : Caml_white;
@@ -844,6 +1214,7 @@ static int ov_seen = 0;   /* the overflow flag as last seen */
 
 static int run_major_slice(uint64_t budget) {
     if (vergc_idle()) return 1;
+    if (alloc_pages) return pages_major_slice(budget);
     int was_marking = vergc_marking();
     int budgeted = budget != UINT64_MAX;
     uint64_t c0 = gc_gen_heap.phase_ref->ps_cursor;
@@ -851,10 +1222,24 @@ static int run_major_slice(uint64_t budget) {
     if (ov0 && !ov_seen) stat_overflows++;
     uint64_t r0 = *gc_gen_heap.mark_rescan;
     uint64_t t0 = stats_enabled ? now_ns() : 0;
+    uint64_t tx = vergc_xstats ? (stats_enabled ? t0 : now_ns()) : 0;
+    int mctx0 = vergc_mctx;
+    vergc_mctx = budgeted ? 1 : 2;
     PROF_START(major_gc);
-    bool fin = major_slice(gc_gen_heap, budget);
+    bool fin = vergc_ff ? vergc_ff_slice(budget) : major_slice(gc_gen_heap, budget);
     PROF_END(major_gc);
+    vergc_mctx = mctx0;
     if (stats_enabled) pause_add(was_marking ? &pause_mark : &pause_sweep, now_ns() - t0);
+    if (vergc_xstats) {   /* the cycle's record, finishing included */
+        uint64_t dt = now_ns() - tx;
+        if (cyc_in_finish) cyc.finish_ns += dt;
+        if (was_marking) {
+            if (budgeted) { cyc.slices++; cyc.budget += budget; } else cyc.unbounded++;
+            cyc.mark_ns += dt;
+        } else {
+            cyc.sweep_ns += dt;
+        }
+    }
     ov_seen = *gc_gen_heap.mark_overflow;
     if (was_marking) {
         if (budgeted) stat_mark_slices++;
@@ -925,7 +1310,10 @@ static void paced_slice(intnat howmuch) {
 static int count_cycle_end = 1;   /* 0: do_full_gc is finishing a cycle cut short */
 
 static void cycle_ended(void) {
+    cycle_rec_print(cyc_full_inc ? "inc-full" : "inc", cycle_marked);
+    if (heap_walk_every) heap_census("end");
     stat_cycles_done++;
+    if (alloc_pages) pages_measure_space();
     if (count_cycle_end) Caml_state->_stat_major_collections++;
     occ_end = cycle_marked + in_cycle;
     since_end = 0;
@@ -946,7 +1334,9 @@ static void finish_cycle_now(uint64_t *counter) {
     uint64_t t0 = stats_enabled ? now_ns() : 0;
     int saved = stats_enabled;
     stats_enabled = 0;   /* time the finish as a whole */
+    cyc_in_finish = 1;
     while (!run_major_slice(UINT64_MAX)) { }
+    cyc_in_finish = 0;
     stats_enabled = saved;
     if (stats_enabled && counter != NULL) pause_add(&pause_finish, now_ns() - t0);
 }
@@ -961,7 +1351,7 @@ static void finish_cycle_now(uint64_t *counter) {
  * At Idle the free list is the whole of the free memory (and idle lasts only
  * until this minor collection, which starts the next cycle). */
 static void ensure_room_for_promotion(uint64_t bytes) {
-    if (vergc_idle()) return;
+    if (vergc_idle() || alloc_pages) return;   /* pages: do_minor_gc's check */
     uint64_t need = 2 * (bytes / 8);
     uint64_t in_use = occupancy_now();
     if (in_use < heap_words() && heap_words() - in_use >= need) return;
@@ -1067,7 +1457,10 @@ static void collect_minor_roots_and_refs(void) {
                 uint64_t off = v64 - (uint64_t)(uintptr_t)minor_base;
                 root_reserve();
                 root_values[root_count] = off;
-                root_locs[root_count] = NULL;
+                /* VERGC_FF=1 or pages mode: only slots outside both heaps
+                 * are in this table (major slots are writeg's or write3's):
+                 * a root, written back. */
+                root_locs[root_count] = (vergc_ff || alloc_pages) ? *r : NULL;
                 root_count++;
             }
         }
@@ -1097,19 +1490,34 @@ static void fatal_promotion_failed(void) {
  * The minor heap is zeroized by the collection, so headers come either from
  * the major copies (snapshot == NULL: valid only when nothing has swept
  * the major heap since promotion) or from a pre-collection copy of the minor
- * heap. */
+ * heap.
+ *
+ * Few objects survive, so nearly every entry is zero: the scan tests a block
+ * of 8 entries (one cache line) at once and looks inside only a block with
+ * an entry set, which reads the array at memory speed (design doc §18.25);
+ * the sum is the same as entry by entry. */
+static inline uint64_t promoted_entry_words(const uint64_t *snapshot, size_t i) {
+    uint64_t fwd = gc_fwd_arr[i];
+    header_t hd;
+    if (fwd == 0 || i == 0) return 0;   /* entry 0: no object has its header at minor word -1 */
+    hd = snapshot != NULL ? (header_t)snapshot[i - 1]
+                          : Hd_val((value)(uintptr_t)fwd);
+    if (Tag_hd(hd) == Infix_tag) return 0;
+    return Whsize_hd(hd);
+}
+
 static uint64_t promoted_words(const uint64_t *snapshot) {
+    const uint64_t *f = gc_fwd_arr;
+    const size_t n = (size_t)queue_size_sz;
+    const size_t n8 = n & ~(size_t)7;
     uint64_t words = 0;
-    size_t i;
-    for (i = 1; i < queue_size_sz; i++) {
-        uint64_t fwd = gc_fwd_arr[i];
-        header_t hd;
-        if (fwd == 0) continue;
-        hd = snapshot != NULL ? (header_t)snapshot[i - 1]
-                              : Hd_val((value)(uintptr_t)fwd);
-        if (Tag_hd(hd) == Infix_tag) continue;
-        words += Whsize_hd(hd);
+    size_t b, i;
+    for (b = 0; b < n8; b += 8) {
+        if ((f[b] | f[b + 1] | f[b + 2] | f[b + 3] | f[b + 4] | f[b + 5] | f[b + 6] | f[b + 7]) == 0)
+            continue;
+        for (i = b; i < b + 8; i++) words += promoted_entry_words(snapshot, i);
     }
+    for (i = n8; i < n; i++) words += promoted_entry_words(snapshot, i);
     return words;
 }
 
@@ -1277,6 +1685,7 @@ static void native_window_open(void) {
     minor_heap_size_u64 = size;
     *gc_gen_heap.minor.bump_ref = bump;
     krmlinit_globals();
+    if (vergc_ff) vergc_ff_sync_heap();
 }
 
 /* The whole nursery again.  The collection emptied it (bump 0); young_ptr
@@ -1292,8 +1701,56 @@ static void native_window_close(void) {
     minor_heap_size_u64 = nursery_bytes;
     *gc_gen_heap.minor.bump_ref = 0;
     krmlinit_globals();
+    if (vergc_ff) vergc_ff_sync_heap();
 }
 #endif
+
+/* VERGC_CHECK_HEAP: the part of first-fit's invariant (FFWrite.fshape,
+ * design doc §18.20) that akhil's collector state does not state, which
+ * GC_Impl_FFMinorGen_minor_collect asks of the caller:
+ *   - the walk of the major heap's blocks from zero_addr (header at the
+ *     address, wosize = header >> 10, the next header (wosize + 1) words
+ *     on) ends exactly at the end of the heap (W.reaches g zero_addr
+ *     heap_size);
+ *   - every block that is not blue (colour bits 8-9 = 2) has wosize >= 1
+ *     (FFAlloc.nz);
+ *   - idle, no two adjacent blocks are both blue (the sweep's invariant at
+ *     a finished cursor, FusedSweep.Inv.no_adjacent_free).
+ * Checked in every mode, so that the condition can be seen to hold of
+ * akhil's runtime as well. */
+static void heap_check_walk(void) {
+    const uint64_t end = heap_size_u64;
+    const int idle = vergc_idle();
+    uint64_t p = zero_addr;
+    int prev_blue = 0;
+    while (p < end) {
+        if (end - p < 8)
+            caml_fatal_error("verified gen GC: heap check: partial header at %#lx "
+                             "(heap end %#lx)", (unsigned long)p, (unsigned long)end);
+        uint64_t hd = *(const uint64_t *)(uintptr_t)p;
+        uint64_t wz = hd >> 10;
+        int blue = ((hd >> 8) & 3) == 2;
+        if (!blue && wz == 0)
+            caml_fatal_error("verified gen GC: heap check: block in use with wosize 0 "
+                             "at %#lx (offset %lu)", (unsigned long)p,
+                             (unsigned long)(p - zero_addr));
+        if (idle && blue && prev_blue)
+            caml_fatal_error("verified gen GC: heap check: two adjacent free blocks, "
+                             "idle, the second at offset %lu (wosize %lu)",
+                             (unsigned long)(p - zero_addr), (unsigned long)wz);
+        if (wz > (end - p) / 8 - 1)
+            caml_fatal_error("verified gen GC: heap check: block at offset %lu "
+                             "(wosize %lu) passes the end of the heap",
+                             (unsigned long)(p - zero_addr), (unsigned long)wz);
+        prev_blue = blue;
+        p += (wz + 1) * 8;
+    }
+    if (p != end)
+        caml_fatal_error("verified gen GC: heap check: walk ends at %#lx, not %#lx",
+                         (unsigned long)p, (unsigned long)end);
+    heap_check_walks++;
+    if (idle) heap_check_idle++;
+}
 
 /* Around every verified minor collection: the root gathering (which turns
  * nursery addresses into offsets) to the roots' write-back. */
@@ -1302,12 +1759,751 @@ static inline void nursery_begin(void) {
     native_window_open();
 #endif
     if (nursery_check) nursery_check_walk();
+    if (heap_check && !alloc_pages && !vergc_ff) heap_check_walk();   /* VERGC_FF=1: ff_bridge.c's */
 }
 
 static inline void nursery_end(void) {
 #ifdef NATIVE_CODE
     native_window_close();
 #endif
+}
+
+/* --- The verified minor collection, as VERGC_MINOR chooses --- */
+
+/* VERGC_MINOR=compare: the inputs of a collection, kept to run it twice, and
+ * akhil's results.  Allocated at the first comparison. */
+static uint8_t  *cmp_heap0, *cmp_heap_a;   /* the major heap, before / akhil's */
+static uint8_t  *cmp_nursery0;             /* the nursery bytes, before */
+static uint64_t *cmp_roots0, *cmp_roots_a; /* the roots, before / akhil's */
+static size_t    cmp_roots_cap;
+static uint64_t *cmp_fwd_a;                /* akhil's forwarding array */
+static size_t    cmp_heap_cap, cmp_nursery_cap, cmp_fwd_cap; /* their sizes */
+
+static void *cmp_alloc(void *p, size_t bytes) {
+    void *q = realloc(p, bytes == 0 ? 1 : bytes);
+    if (!q) caml_fatal_error("verified gen GC: compare: cannot allocate %lu bytes",
+                             (unsigned long)bytes);
+    return q;
+}
+
+static void compare_fail(const char *what, uint64_t at) {
+    caml_fatal_error("verified gen GC: VERGC_MINOR=compare: akhil's and our minor "
+                     "collection differ: %s (at %lu), collection %lu", what,
+                     (unsigned long)at, (unsigned long)stat_compares + 1);
+}
+
+/* The first byte offset where two buffers differ (they are known to). */
+static uint64_t first_diff(const uint8_t *a, const uint8_t *b, size_t n) {
+    size_t i;
+    for (i = 0; i < n; i++) if (a[i] != b[i]) return (uint64_t)i;
+    return (uint64_t)n;
+}
+
+/* Both minor collections on the same input: akhil's, then, the input
+ * restored, ours.  Ours is kept.  minor_collect reads and writes the major
+ * heap, the free-list head, the phase record (its caches), the nursery and
+ * its bump, the roots, the forwarding array and the queue; it reads the
+ * slots.  The queue's contents are scratch (neither result depends on
+ * them), the mark state is not touched. */
+static bool compare_minor_collect(uint64_t *roots, size_t nroots,
+                                  uint64_t *slots, size_t nslots) {
+    const size_t heap_bytes = (size_t)(heap_size_u64 - zero_addr);
+    uint8_t *heap = (uint8_t *)(uintptr_t)zero_addr;
+    uint8_t *nursery = gc_gen_heap.minor.data;
+    const size_t nursery_sz = (size_t)minor_heap_size_u64;
+    const size_t fwd_bytes = (size_t)queue_size_sz * sizeof(uint64_t);
+
+    /* The sizes can change between collections (Gc.set resizes the
+     * nursery; native narrows it to the used window), so grow as needed. */
+    if (heap_bytes > cmp_heap_cap) {
+        cmp_heap0 = cmp_alloc(cmp_heap0, heap_bytes);
+        cmp_heap_a = cmp_alloc(cmp_heap_a, heap_bytes);
+        cmp_heap_cap = heap_bytes;
+    }
+    if (nursery_sz > cmp_nursery_cap) {
+        cmp_nursery0 = cmp_alloc(cmp_nursery0, nursery_sz);
+        cmp_nursery_cap = nursery_sz;
+    }
+    if (fwd_bytes > cmp_fwd_cap) {
+        cmp_fwd_a = cmp_alloc(cmp_fwd_a, fwd_bytes);
+        cmp_fwd_cap = fwd_bytes;
+    }
+    if (nroots > cmp_roots_cap) {
+        cmp_roots0 = cmp_alloc(cmp_roots0, nroots * sizeof(uint64_t));
+        cmp_roots_a = cmp_alloc(cmp_roots_a, nroots * sizeof(uint64_t));
+        cmp_roots_cap = nroots;
+    }
+
+    /* The input. */
+    memcpy(cmp_heap0, heap, heap_bytes);
+    memcpy(cmp_nursery0, nursery, nursery_sz);
+    if (nroots) memcpy(cmp_roots0, roots, nroots * sizeof(uint64_t));
+    const uint64_t fp0 = *gc_gen_heap.fp_ref;
+    const phase_state ph0 = *gc_gen_heap.phase_ref;
+    const uint64_t bump0 = *gc_gen_heap.minor.bump_ref;
+
+    /* akhil's. */
+    bool ok_a = minor_collect(gc_gen_heap, roots, nroots, gc_fwd_arr, gc_queue,
+                              slots, nslots);
+    memcpy(cmp_heap_a, heap, heap_bytes);
+    if (nroots) memcpy(cmp_roots_a, roots, nroots * sizeof(uint64_t));
+    memcpy(cmp_fwd_a, gc_fwd_arr, fwd_bytes);
+    const uint64_t fp_a = *gc_gen_heap.fp_ref;
+    const phase_state ph_a = *gc_gen_heap.phase_ref;
+    const uint64_t bump_a = *gc_gen_heap.minor.bump_ref;
+
+    /* The input again. */
+    memcpy(heap, cmp_heap0, heap_bytes);
+    memcpy(nursery, cmp_nursery0, nursery_sz);
+    if (nroots) memcpy(roots, cmp_roots0, nroots * sizeof(uint64_t));
+    *gc_gen_heap.fp_ref = fp0;
+    *gc_gen_heap.phase_ref = ph0;
+    *gc_gen_heap.minor.bump_ref = bump0;
+    memset(gc_fwd_arr, 0, fwd_bytes);
+
+    /* Ours. */
+    bool ok = GC_Impl_FFMinorGen_minor_collect(gc_gen_heap, roots, nroots, gc_fwd_arr,
+                                               gc_queue, slots, nslots);
+
+    if (ok != ok_a) compare_fail("ok flag", (uint64_t)ok);
+    if (!ok) { stat_compares++; return ok; }   /* fatal next; the heaps may differ */
+    if (memcmp(heap, cmp_heap_a, heap_bytes) != 0)
+        compare_fail("major heap, byte offset", first_diff(heap, cmp_heap_a, heap_bytes));
+    if (*gc_gen_heap.fp_ref != fp_a) compare_fail("free-list head", *gc_gen_heap.fp_ref);
+    if (gc_gen_heap.phase_ref->ps_kind != ph_a.ps_kind ||
+        gc_gen_heap.phase_ref->ps_cursor != ph_a.ps_cursor ||
+        gc_gen_heap.phase_ref->ps_swept_tail != ph_a.ps_swept_tail ||
+        gc_gen_heap.phase_ref->ps_last_fragment != ph_a.ps_last_fragment)
+        compare_fail("phase record", gc_gen_heap.phase_ref->ps_kind);
+    if (*gc_gen_heap.minor.bump_ref != bump_a) compare_fail("bump", *gc_gen_heap.minor.bump_ref);
+    {
+        size_t i;
+        for (i = 0; i < nursery_sz; i++)
+            if (nursery[i] != 0) compare_fail("nursery not cleared, offset", (uint64_t)i);
+    }
+    if (nroots && memcmp(roots, cmp_roots_a, nroots * sizeof(uint64_t)) != 0)
+        compare_fail("roots, byte offset",
+                     first_diff((const uint8_t *)roots, (const uint8_t *)cmp_roots_a,
+                                nroots * sizeof(uint64_t)));
+    if (memcmp(gc_fwd_arr, cmp_fwd_a, fwd_bytes) != 0)
+        compare_fail("forwarding array, byte offset",
+                     first_diff((const uint8_t *)gc_fwd_arr, (const uint8_t *)cmp_fwd_a,
+                                fwd_bytes));
+    stat_compares++;
+    return ok;
+}
+
+/* The verified minor collection, at the collector's phase: akhil's
+ * minor_collect or ours (VERGC_MINOR), with the same arguments and the same
+ * contract (ours asks first-fit's invariant too: VERGC_CHECK_HEAP).  The
+ * forwarding array must be zero. */
+static bool run_minor_collect(uint64_t *roots, size_t nroots,
+                              uint64_t *slots, size_t nslots) {
+    uint64_t t0 = time_minor ? now_ns() : 0;
+    bool ok;
+    switch (minor_mode) {
+    case MINOR_FF:
+        ok = GC_Impl_FFMinorGen_minor_collect(gc_gen_heap, roots, nroots, gc_fwd_arr,
+                                              gc_queue, slots, nslots);
+        break;
+    case MINOR_COMPARE:
+        ok = compare_minor_collect(roots, nroots, slots, nslots);
+        break;
+    default:
+        ok = minor_collect(gc_gen_heap, roots, nroots, gc_fwd_arr, gc_queue,
+                           slots, nslots);
+    }
+    if (time_minor) pause_add(&pause_mcall, now_ns() - t0);
+    return ok;
+}
+
+/* ===================================================================
+ * Pages mode (VERGC_ALLOC=pages; stw and incremental; design doc §18.23, §18.24)
+ * ===================================================================
+ *
+ * Every operation on the pages collector's state is one of the verified
+ * wrappers of GC.Impl.Pages.TopMark / GC.Impl.Pages.TopRt, each from
+ * crep3 to crep3 (design doc §18.15, §18.22): init_rt at start-up, alloc_rt
+ * for a major allocation, write3 (and grow_rt) for the barrier, minor_rt
+ * for a minor collection (in every phase), full_rt for a stw cycle;
+ * incremental, start3 to start a cycle (pages_start_cycle), slice3 for a
+ * mark slice and sweep_rt for a sweep slice (pages_major_slice), at
+ * 4.14's pacing (paced_slice) as in first-fit mode.  Each is passed the
+ * state by value; the bridge keeps it in vergc_pc and refreshes its nursery
+ * record from gc_gen_heap.minor before each call (native code narrows the
+ * nursery to the used window during a collection).
+ *
+ * What the bridge owes in this mode (trusted, as with first-fit):
+ *   - the start state: init_rt requires a zero heap (the heap is calloc'd;
+ *     see pages_init), so that the heap is zero is trusted, as first-fit's
+ *     start state is;
+ *   - the arrays of the state have the lengths init_rt asks (pages_raw: one
+ *     page record per page, the word array w_len = 272 words, computed from
+ *     GC.Impl.Pages.State's offsets below), the nursery and the mark cells
+ *     are as in first-fit mode;
+ *   - the program's events are the ones the wrappers are given: a block it
+ *     allocates (alloc_rt, every field Val_unit) is initialised by raw stores
+ *     of values that are not young (stock's rule) or by caml_initialize (then
+ *     write3); every other store into a major field is caml_modify (write3),
+ *     whose block and field index the bridge finds from the field's address
+ *     (pages_block_of: page arithmetic and the page records, below;
+ *     VERGC_CHECK_HEAP=1 checks each against the block's header); young
+ *     allocation is minor_alloc and the inline fast path, as first-fit;
+ *   - the roots: the young roots handed to minor_rt are the program's roots
+ *     that are nursery blocks (as offsets, in the order caml_do_roots
+ *     gives them), written back from what minor_rt returns; the major roots
+ *     handed to full_rt are the roots that are blocks of the major heap
+ *     after the minor collection (Own.mr_ok); slots outside both heaps that
+ *     caml_modify remembered in caml_ref_table (static data) are roots too;
+ *   - a failed minor_rt or full_rt (the model's OutOfRoom) is fatal, as a
+ *     failed promotion is in first-fit mode.
+ * The page invariant itself, the remembered set's soundness and the
+ * representation of the heap are the wrappers' postconditions. */
+
+/* GC.Impl.Pages.State.w_len: o_ns + n_cls, with n_cls = 31, n_lists =
+ * n_small + 1 = 17, small_max = 128: o_at 31, o_lg 62, o_mt 79, o_cf 81,
+ * o_cl 210, o_ns 241. */
+#define VERGC_PAGES_W_LEN   272
+#define VERGC_PAGE_BYTES    32768ULL   /* page_wsize 4096 words */
+#define VERGC_PAGES_TBL0    1024       /* the remembered table's first capacity */
+
+/* GC.Spec.Pages.Params.cls_list: the words of a slot of each class. */
+static const uint64_t vergc_page_cls[31] = {
+    2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 17, 19, 22, 25, 28, 32, 33, 37, 42,
+    47, 53, 59, 65, 73, 81, 89, 99, 108, 118, 128 };
+
+static size_t    pages_np;          /* n_pages */
+static uint32_t *pages_run_head;    /* a cache of each run continuation's head page */
+
+static void pages_init(void) {
+    if (heap_size_u64 - zero_addr < 16 + VERGC_PAGE_BYTES)
+        caml_fatal_error("verified gen GC: VERGC_ALLOC=pages needs a heap of at least one page");
+    pages_np = (size_t)((heap_size_u64 - zero_addr - 16) / VERGC_PAGE_BYTES);
+    vergc_pc.heap = gc_gen_heap.major;
+    vergc_pc.t.tpm = (GC_Impl_Pages_State_prec *)calloc(pages_np, sizeof(GC_Impl_Pages_State_prec));
+    vergc_pc.t.tw = (uint64_t *)calloc(VERGC_PAGES_W_LEN, sizeof(uint64_t));
+    vergc_pc.pr = (uint8_t *)calloc(1, sizeof(uint8_t));
+    vergc_pc.cr = (uint64_t *)calloc(1, sizeof(uint64_t));
+    vergc_pc.mh = gc_gen_heap.minor;
+    vergc_pc.tcap = VERGC_PAGES_TBL0;
+    vergc_pc.tb = (uint64_t *)calloc(VERGC_PAGES_TBL0, sizeof(uint64_t));
+    vergc_pc.tn = (size_t *)calloc(1, sizeof(size_t));
+    /* akhil's mark cells, as ensure_heap set them up: stack empty, flag
+     * down, no position (TopMark.mstate at Idle, scan_none). */
+    vergc_pc.stk = gc_gen_heap.mark_stack;
+    vergc_pc.ovr = gc_gen_heap.mark_overflow;
+    vergc_pc.mcur = gc_gen_heap.mark_cur;
+    vergc_pc.mfld = gc_gen_heap.mark_field;
+    vergc_pc.mrc = gc_gen_heap.mark_rescan;
+    vergc_pc.mwr = gc_gen_heap.mark_words;
+    pages_run_head = (uint32_t *)calloc(pages_np, sizeof(uint32_t));
+    if (!vergc_pc.t.tpm || !vergc_pc.t.tw || !vergc_pc.pr || !vergc_pc.cr ||
+        !vergc_pc.tb || !vergc_pc.tn || !pages_run_head)
+        caml_fatal_error("verified gen GC: cannot allocate the pages state");
+    /* Start-up: TopRt.init_rt (proved; design doc §18.22, option 2), init3
+     * without zeroing the heap.  Its precondition, a zero heap, is the
+     * trusted part, as init_rt's is for first-fit (ff_bridge.c): the major
+     * heap is calloc'd (ensure_heap) and nothing writes it before this call
+     * in pages mode.  (Zeroing it, as init3 does, would write the spec heap
+     * [0, heap_size), which under the NULL-base trick is the whole address
+     * space below the heap.) */
+    if (!GC_Impl_Pages_TopRt_init_rt(vergc_pc))
+        caml_fatal_error("verified gen GC: VERGC_ALLOC=pages: init_rt found no page");
+    barrier_stats_init();
+}
+
+/* The state as the wrappers are given it: the nursery record of the moment. */
+static inline GC_Impl_Pages_TopMark_pcs pages_pcs(void) {
+    vergc_pc.mh = gc_gen_heap.minor;
+    return vergc_pc;
+}
+
+/* The same state by address, for write3r (the barrier): no 160-byte copy
+ * per write (design doc §18.28). */
+static inline GC_Impl_Pages_TopMark_pcs *pages_pcp(void) {
+    vergc_pc.mh = gc_gen_heap.minor;
+    return &vergc_pc;
+}
+
+/* The first-field address of the block holding the major field at `a`
+ * (TRUSTED glue: write3 asks it).  A pool page (code 1) holds slots of its
+ * class's size from the page start, each a header and then the fields.  A
+ * run (code 2 on its head page, 3 on each continuation, arg the head's
+ * length in pages) holds blocks back to back from the head page's start
+ * (new_run_h: the block, then the leftover as a free chunk, from which
+ * later large blocks are carved), so the block is found by walking the
+ * headers from there.  A continuation's head is found by walking the page
+ * records back, and cached: a cached head h is still right when h is a run
+ * head whose length covers the page (the page invariant then makes every
+ * page between them its continuation). */
+static inline uint64_t pages_block_of(uint64_t a) {
+    size_t p = (size_t)((a - zero_addr) / VERGC_PAGE_BYTES);
+    const GC_Impl_Pages_State_prec *tpm = vergc_pc.t.tpm;
+    uint64_t base = zero_addr + (uint64_t)p * VERGC_PAGE_BYTES;
+    if (__builtin_expect(tpm[p].pcode == 1, 1)) {
+        uint64_t sb = vergc_page_cls[tpm[p].parg] * 8;
+        return base + ((a - base) / sb) * sb + 8;
+    }
+    if (tpm[p].pcode == 3) {
+        size_t h = pages_run_head[p];
+        if (!(h < p && tpm[h].pcode == 2 && h + tpm[h].parg > p)) {
+            h = p;
+            while (h > 0 && tpm[h].pcode == 3) h--;
+            pages_run_head[p] = (uint32_t)h;
+        }
+        p = h;
+    }
+    {
+        uint64_t b = zero_addr + (uint64_t)p * VERGC_PAGE_BYTES;
+        uint64_t end = b + tpm[p].parg * VERGC_PAGE_BYTES;
+        while (b < end) {
+            uint64_t wz = *(const uint64_t *)(uintptr_t)b >> 10;
+            uint64_t next = b + (wz + 1) * 8;
+            if (a < next) return b + 8;
+            b = next;
+        }
+    }
+    caml_fatal_error("verified gen GC: pages mode: no block holds the major field %#lx",
+                     (unsigned long)a);
+}
+
+/* VERGC_CHECK_HEAP=1 in pages mode: the block pages_block_of found holds
+ * the field (its header is not free, and the field is below its end). */
+static void pages_check_field(uint64_t a, uint64_t obj) {
+    size_t p = (size_t)((a - zero_addr) / VERGC_PAGE_BYTES);
+    uint8_t code = vergc_pc.t.tpm[p].pcode;
+    uint64_t hd = *(const uint64_t *)(uintptr_t)(obj - 8);
+    uint64_t wz = hd >> 10;
+    if ((code != 1 && code != 2 && code != 3) || ((hd >> 8) & 3) == 2 ||
+        a < obj || a >= obj + wz * 8 || (a - obj) % 8 != 0)
+        caml_fatal_error("verified gen GC: pages heap check: field %#lx: page %lu code %u, "
+                         "block %#lx header %#lx", (unsigned long)a, (unsigned long)p,
+                         (unsigned)code, (unsigned long)obj, (unsigned long)hd);
+    heap_check_walks++;
+}
+
+/* The remembered table is full: a table twice its size (grow_rt copies it;
+ * the old one is the bridge's again). */
+static void pages_grow_table(void) {
+    size_t ncap = vergc_pc.tcap * 2;
+    uint64_t *nt = (uint64_t *)malloc(ncap * sizeof(uint64_t));
+    uint64_t *old = vergc_pc.tb;
+    if (!nt) caml_fatal_error("verified gen GC: cannot grow the pages remembered table");
+    vergc_pc = GC_Impl_Pages_TopRt_grow_rt(pages_pcs(), nt, ncap);
+    free(old);
+}
+
+static uint64_t stat_pages_writes = 0, stat_pages_grows = 0;
+
+/* VERGC_BARRIER_STATS=1 (measurement only): the pages barrier's calls and
+ * time, split into the block lookup (pages_block_of) and write3 (with any
+ * table growth), printed at exit.  The clock's own cost per reading pair,
+ * measured at start-up, is printed too, so it can be subtracted. */
+static int      barrier_stats = 0;
+static uint64_t bar_lookup_ns = 0, bar_write_ns = 0, bar_clock_ns = 0;
+
+static void print_barrier_stats(void) {
+    fprintf(stderr, "vergc-barrier: writes=%lu grows=%lu lookup_ns=%lu write3_ns=%lu "
+            "clock_pair_ns=%lu\n", (unsigned long)stat_pages_writes,
+            (unsigned long)stat_pages_grows, (unsigned long)bar_lookup_ns,
+            (unsigned long)bar_write_ns, (unsigned long)bar_clock_ns);
+}
+
+/* Pages mode's room for a promotion (policy; trusted like all policy: the
+ * wrappers' theorems hold for every order of events).  A promotion that
+ * finds no room is the model's OutOfRoom, fatal at run time, so before a
+ * minor collection the bridge makes sure the page heap can hold it.
+ * Words are not space in a page heap: a slot rounds a block up to its
+ * class (at most 1.11 times: 9 words in a 10-word slot), a page's tail past
+ * its last slot is unused (at most 3%), each class has a page in use that
+ * is only partly filled, and a free slot serves its own class only (a heap
+ * can be full of free 6-word slots while 3-word blocks find no page).  And
+ * a collection that frees space starts with a minor collection, which
+ * needs room itself.  So the room asked for is that of two nurseries:
+ * this minor collection's and that of the collection that may have to run
+ * before the next one (need2: twice 1.15 times the nursery, plus a page
+ * per class once: the second collection fills the pages the first one
+ * started):
+ *   - cheap test: the pages in use (pages_space, every page not free, no
+ *     credit for free slots), measured after each full collection (stw) or
+ *     cycle end (incremental), plus 1.15 times the words promoted or
+ *     allocated directly since, plus need2: if that fits, there is room;
+ *   - otherwise, exact: the pages free now (a scan of the page records)
+ *     must hold need2 (free pages serve every class; free slots are not
+ *     counted).
+ * Low: stw runs a full collection first (not right after one); incremental
+ * finishes the cycle in progress and, still low, runs a whole collection
+ * (do_minor_gc), which also frees what the finished cycle could not: what
+ * was promoted while it marked (black, floating garbage until the next
+ * cycle).  When the check last passed, the free pages held need2, and one
+ * minor collection used at most half of it, so the collection's own minor
+ * collection finds room. */
+static uint64_t pages_space = 0;    /* words; 0 at start (every page free) */
+
+static void pages_measure_space(void) {
+    uint64_t used = 0;
+    size_t i;
+    for (i = 0; i < pages_np; i++)
+        if (vergc_pc.t.tpm[i].pcode != 0) used += VERGC_PAGE_BYTES / 8;
+    pages_space = used;
+}
+
+static int pages_room_low(uint64_t bump) {
+    /* Words promoted or allocated directly since the space was measured:
+     * stw, since the last full collection; incremental, since the last
+     * cycle ended, this cycle's garbage counted as in use. */
+    uint64_t since = major_incremental ? since_end : stw_since;
+    const uint64_t page_w = VERGC_PAGE_BYTES / 8;
+    uint64_t nw = bump / 8;
+    /* two nurseries at 1.15 times, the partly filled page per class once
+     * (the second collection fills the pages the first one started) */
+    uint64_t need2 = 2 * (nw + nw / 8 + nw / 32) + 31 * page_w;
+    uint64_t est = pages_space + since + since / 8 + since / 32 + need2;
+    if (est <= heap_words()) return 0;
+    uint64_t free_w = 0;
+    size_t i;
+    for (i = 0; i < pages_np && free_w < need2; i++)
+        if (vergc_pc.t.tpm[i].pcode == 0) free_w += page_w;
+    return free_w < need2;
+}
+
+
+static void barrier_stats_init(void) {
+    const char *e = getenv("VERGC_BARRIER_STATS");
+    if (!(e && *e && strcmp(e, "0") != 0)) return;
+    barrier_stats = 1;
+    uint64_t t0 = now_ns(), t1 = t0;
+    int i;
+    for (i = 0; i < 100000; i++) t1 = now_ns();
+    bar_clock_ns = (t1 - t0) / 100000;   /* one reading; a pair costs about this */
+    atexit(print_barrier_stats);
+}
+
+/* caml_modify / caml_initialize of a major field: write3r (the old value
+ * darkened while marking, the value stored, the slot remembered in the
+ * state's table when the block is scannable, the value young and the old
+ * one not).  write3 does nothing and returns false only when it must
+ * remember the slot and the table is full: then the table grows and it runs
+ * again.  The runtime's caml_ref_table is not used: returns 0. */
+static int pages_write(value *fp, value val) {
+    uint64_t a = (uint64_t)(uintptr_t)fp;
+    if (__builtin_expect(barrier_stats, 0)) {
+        uint64_t t0 = now_ns();
+        uint64_t obj = pages_block_of(a);
+        uint64_t t1 = now_ns();
+        while (!GC_Impl_Pages_TopMark_write3r(pages_pcp(), obj, (a - obj) / 8, (uint64_t)val)) {
+            stat_pages_grows++;
+            pages_grow_table();
+        }
+        uint64_t t2 = now_ns();
+        stat_pages_writes++;
+        bar_lookup_ns += t1 - t0;
+        bar_write_ns += t2 - t1;
+        return 0;
+    }
+    uint64_t obj = pages_block_of(a);
+    if (__builtin_expect(heap_check, 0)) pages_check_field(a, obj);
+    while (!GC_Impl_Pages_TopMark_write3r(pages_pcp(), obj, (a - obj) / 8, (uint64_t)val)) {
+        stat_pages_grows++;
+        pages_grow_table();
+    }
+    return 0;
+}
+
+/* A major allocation: alloc_rt, every field Val_unit; 0 when no room. */
+static inline uint64_t pages_alloc(mlsize_t wosize, uint8_t tag) {
+    return GC_Impl_Pages_TopRt_alloc_rt(pages_pcs(), (uint64_t)wosize, (uint64_t)tag,
+                                        (uint64_t)Val_unit);
+}
+
+/* --- The pages minor collection --- */
+
+/* The forwarding array zeroed before a minor collection or a cycle start,
+ * as the verified calls require; except with the pages collection
+ * (VERGC_MINOR=pages), whose wrappers zero it themselves: minor_rt, start3
+ * and full_rt all begin with TopMinor.zero_fwd (minor_run3), so the bridge's
+ * memset would be a second zeroing of the same 8 bytes per nursery word
+ * (design doc §18.25).  akhil's and compare's runs need it zeroed. */
+static inline void zero_fwd_for_call(void) {
+    if (alloc_pages && minor_mode == MINOR_PAGES) return;
+    memset(gc_fwd_arr, 0, (size_t)queue_size_sz * sizeof(uint64_t));
+}
+
+/* The young roots of one collection (offsets, in caml_do_roots' order) and
+ * their slots; the major roots of a full collection. */
+static uint64_t *py_vals;
+static value   **py_locs;
+static size_t    py_cap;
+static uint64_t *pm_vals;
+static size_t    pm_cap;
+
+static void py_reserve(size_t n) {
+    if (n <= py_cap) return;
+    size_t cap = py_cap == 0 ? INIT_ROOTS : py_cap;
+    while (cap < n) cap *= 2;
+    py_vals = (uint64_t *)realloc(py_vals, cap * sizeof(uint64_t));
+    py_locs = (value **)realloc(py_locs, cap * sizeof(value *));
+    if (!py_vals || !py_locs) caml_fatal_error("verified gen GC: cannot grow the young roots");
+    py_cap = cap;
+}
+
+/* VERGC_MINOR=akhil in pages mode (TEST ONLY, UNVERIFIED): akhil's
+ * minor_collect on the pages heap, its promotions sent to alloc_rt by the
+ * hooked `allocate`, on all the roots and the state's table; the table is
+ * then emptied by hand. */
+uint64_t vergc_akhil_pages_allocate(uint64_t wosize, uint64_t tag) {
+    return pages_alloc((mlsize_t)wosize, (uint8_t)tag);
+}
+
+static bool akhil_pages_minor(void) {
+    gen_heap_t h = gc_gen_heap;
+    /* akhil's minor_collect promotes from its roots only, and forwards a
+     * remembered slot only if its target was promoted: as in first-fit mode
+     * (collect_minor_roots_and_refs), each remembered slot's young value is
+     * a root too.  They are appended after the program's roots (root_locs
+     * NULL: nothing to write back) and dropped after the run. */
+    const size_t n0 = (size_t)root_count;
+    size_t q;
+    for (q = 0; q < *vergc_pc.tn; q++) {
+        uint64_t v = *(uint64_t *)(uintptr_t)vergc_pc.tb[q];
+        if (is_minor_absolute((value)v)) {
+            root_reserve();
+            root_values[root_count] = v - (uint64_t)(uintptr_t)minor_base;
+            root_locs[root_count] = NULL;
+            root_count++;
+        }
+    }
+    vergc_akhil_pages_active = 1;
+    bool ok = minor_collect(h, root_values, (size_t)root_count, gc_fwd_arr, gc_queue,
+                            vergc_pc.tb, *vergc_pc.tn);
+    vergc_akhil_pages_active = 0;
+    root_count = n0;
+    *vergc_pc.tn = 0;
+    return ok;
+}
+
+/* VERGC_MINOR=compare in pages mode (TEST ONLY): akhil's (above), then the
+ * input restored and ours; aborts unless the major heap, the page state,
+ * the bump, the young roots and the table length agree.  Ours is kept. */
+static uint8_t  *pcmp_tpm0, *pcmp_tpm_a, *pcmp_tw0, *pcmp_tw_a, *pcmp_tb0;
+static size_t    pcmp_tb_cap;
+
+static bool compare_pages_minor(size_t k0) {
+    const size_t heap_bytes = (size_t)(heap_size_u64 - zero_addr);
+    uint8_t *heap = (uint8_t *)(uintptr_t)zero_addr;
+    uint8_t *nursery = gc_gen_heap.minor.data;
+    const size_t nursery_sz = (size_t)minor_heap_size_u64;
+    const size_t tpm_bytes = pages_np * sizeof(GC_Impl_Pages_State_prec);
+    const size_t tw_bytes = VERGC_PAGES_W_LEN * sizeof(uint64_t);
+    const size_t n = (size_t)root_count;
+    size_t i;
+    if (heap_bytes > cmp_heap_cap) {
+        cmp_heap0 = cmp_alloc(cmp_heap0, heap_bytes);
+        cmp_heap_a = cmp_alloc(cmp_heap_a, heap_bytes);
+        cmp_heap_cap = heap_bytes;
+    }
+    if (nursery_sz > cmp_nursery_cap) {
+        cmp_nursery0 = cmp_alloc(cmp_nursery0, nursery_sz);
+        cmp_nursery_cap = nursery_sz;
+    }
+    if (n > cmp_roots_cap) {
+        cmp_roots0 = cmp_alloc(cmp_roots0, n * sizeof(uint64_t));
+        cmp_roots_a = cmp_alloc(cmp_roots_a, n * sizeof(uint64_t));
+        cmp_roots_cap = n;
+    }
+    if (pcmp_tpm0 == NULL) {
+        pcmp_tpm0 = cmp_alloc(NULL, tpm_bytes); pcmp_tpm_a = cmp_alloc(NULL, tpm_bytes);
+        pcmp_tw0 = cmp_alloc(NULL, tw_bytes);   pcmp_tw_a = cmp_alloc(NULL, tw_bytes);
+    }
+    if (vergc_pc.tcap > pcmp_tb_cap) {
+        pcmp_tb0 = cmp_alloc(pcmp_tb0, vergc_pc.tcap * sizeof(uint64_t));
+        pcmp_tb_cap = vergc_pc.tcap;
+    }
+
+    /* The input. */
+    memcpy(cmp_heap0, heap, heap_bytes);
+    memcpy(cmp_nursery0, nursery, nursery_sz);
+    if (n) memcpy(cmp_roots0, root_values, n * sizeof(uint64_t));
+    memcpy(pcmp_tpm0, vergc_pc.t.tpm, tpm_bytes);
+    memcpy(pcmp_tw0, vergc_pc.t.tw, tw_bytes);
+    memcpy(pcmp_tb0, vergc_pc.tb, vergc_pc.tcap * sizeof(uint64_t));
+    const uint8_t pr0 = *vergc_pc.pr;
+    const uint64_t cr0 = *vergc_pc.cr;
+    const size_t tn0 = *vergc_pc.tn;
+    const uint64_t bump0 = *gc_gen_heap.minor.bump_ref;
+
+    /* akhil's (the reference). */
+    bool ok_a = akhil_pages_minor();
+    memcpy(cmp_heap_a, heap, heap_bytes);
+    if (n) memcpy(cmp_roots_a, root_values, n * sizeof(uint64_t));
+    memcpy(pcmp_tpm_a, vergc_pc.t.tpm, tpm_bytes);
+    memcpy(pcmp_tw_a, vergc_pc.t.tw, tw_bytes);
+    const uint8_t pr_a = *vergc_pc.pr;
+    const uint64_t cr_a = *vergc_pc.cr;
+    const uint64_t bump_a = *gc_gen_heap.minor.bump_ref;
+
+    /* The input again. */
+    memcpy(heap, cmp_heap0, heap_bytes);
+    memcpy(nursery, cmp_nursery0, nursery_sz);
+    if (n) memcpy(root_values, cmp_roots0, n * sizeof(uint64_t));
+    memcpy(vergc_pc.t.tpm, pcmp_tpm0, tpm_bytes);
+    memcpy(vergc_pc.t.tw, pcmp_tw0, tw_bytes);
+    memcpy(vergc_pc.tb, pcmp_tb0, vergc_pc.tcap * sizeof(uint64_t));
+    *vergc_pc.pr = pr0;
+    *vergc_pc.cr = cr0;
+    *vergc_pc.tn = tn0;
+    *gc_gen_heap.minor.bump_ref = bump0;
+    memset(gc_fwd_arr, 0, (size_t)queue_size_sz * sizeof(uint64_t));
+
+    /* Ours. */
+    bool ok = GC_Impl_Pages_TopRt_minor_rt(pages_pcs(), gc_fwd_arr, gc_queue, py_vals, k0);
+
+    if (ok != ok_a) compare_fail("ok flag", (uint64_t)ok);
+    if (!ok) { stat_compares++; return ok; }
+    if (memcmp(heap, cmp_heap_a, heap_bytes) != 0)
+        compare_fail("major heap, byte offset", first_diff(heap, cmp_heap_a, heap_bytes));
+    if (memcmp(vergc_pc.t.tpm, pcmp_tpm_a, tpm_bytes) != 0)
+        compare_fail("page records, byte offset",
+                     first_diff((const uint8_t *)vergc_pc.t.tpm, pcmp_tpm_a, tpm_bytes));
+    if (memcmp(vergc_pc.t.tw, pcmp_tw_a, tw_bytes) != 0)
+        compare_fail("page words, byte offset",
+                     first_diff((const uint8_t *)vergc_pc.t.tw, pcmp_tw_a, tw_bytes));
+    if (*vergc_pc.pr != pr_a || *vergc_pc.cr != cr_a) compare_fail("phase or cursor", *vergc_pc.pr);
+    if (*gc_gen_heap.minor.bump_ref != bump_a) compare_fail("bump", *gc_gen_heap.minor.bump_ref);
+    if (*vergc_pc.tn != 0) compare_fail("table not emptied, length", *vergc_pc.tn);
+    {
+        size_t j = 0;
+        for (i = 0; i < n; i++) {
+            if (cmp_roots0[i] >= minor_heap_size_u64) continue;   /* not young */
+            if (py_vals[j] != cmp_roots_a[i]) compare_fail("young root", (uint64_t)j);
+            j++;
+        }
+    }
+    stat_compares++;
+    return ok;
+}
+
+/* The pages minor collection, roots gathered (root_values / root_locs) and
+ * the forwarding array zeroed: the young roots handed to minor_rt (or the
+ * test-only reference), then written back to their slots.  False is the
+ * model's OutOfRoom (the state is then stopped). */
+static bool pages_minor(void) {
+    size_t i, k0 = 0;
+    py_reserve((size_t)root_count + 1);
+    for (i = 0; i < root_count; i++) {
+        if (root_values[i] < minor_heap_size_u64) {
+            py_vals[k0] = root_values[i];
+            py_locs[k0] = root_locs[i];
+            k0++;
+        }
+    }
+    uint64_t t0 = time_minor ? now_ns() : 0;
+    bool ok;
+    switch (minor_mode) {
+    case MINOR_AKHIL:
+        ok = akhil_pages_minor();
+        if (ok) write_back_rewritten_roots(root_values);
+        if (time_minor) pause_add(&pause_mcall, now_ns() - t0);
+        return ok;
+    case MINOR_COMPARE:
+        ok = compare_pages_minor(k0);
+        break;
+    default:
+        ok = GC_Impl_Pages_TopRt_minor_rt(pages_pcs(), gc_fwd_arr, gc_queue, py_vals, k0);
+    }
+    if (time_minor) pause_add(&pause_mcall, now_ns() - t0);
+    if (ok)
+        for (i = 0; i < k0; i++)
+            if (py_locs[i] != NULL) *py_locs[i] = (value)(uintptr_t)py_vals[i];
+    return ok;
+}
+
+/* The major roots of a full collection, after its minor collection wrote
+ * the young ones back: every root that is a block of the major heap. */
+static size_t pages_major_roots(void) {
+    size_t i, km = 0;
+    if (pm_cap < (size_t)root_count + 1) {
+        pm_cap = (size_t)root_count + 1;
+        pm_vals = (uint64_t *)realloc(pm_vals, pm_cap * sizeof(uint64_t));
+        if (!pm_vals) caml_fatal_error("verified gen GC: cannot grow the major roots");
+    }
+    for (i = 0; i < root_count; i++) {
+        uint64_t v = root_locs[i] != NULL ? (uint64_t)*root_locs[i] : root_values[i];
+        if (v >= zero_addr + 8 && v < heap_size_u64 && v % 8 == 0) pm_vals[km++] = v;
+    }
+    return km;
+}
+
+/* --- Pages mode, incremental (design doc §18.24) --- */
+
+/* The start of a cycle, right after a minor collection (do_minor_gc_core:
+ * minor_rt, the young roots written back), Idle and the nursery empty:
+ * start3 on the major roots (pages_major_roots, as full_rt is given them)
+ * and no young root.  start3 runs a minor collection of its own (of the
+ * empty nursery: it cannot fail) before the start, so it runs inside the
+ * nursery bracket.  Native code: young_ptr is reset first, so that the
+ * window sees the empty nursery (the caller resets it again). */
+static void pages_start_cycle(void) {
+    size_t km = pages_major_roots();
+    uint64_t no_young = 0;
+#ifdef NATIVE_CODE
+    vergc_native_reset_young_ptr();
+#endif
+    nursery_begin();
+    zero_fwd_for_call();
+    bool ok = GC_Impl_Pages_TopMark_start3(pages_pcs(), gc_fwd_arr, gc_queue, &no_young, 0,
+                                           pm_vals, km);
+    nursery_end();
+    if (!ok) fatal_promotion_failed();
+}
+
+/* One major slice of the page collector, not idle (budget UINT64_MAX: a
+ * finish).  Marking: slice3 with the budget in words of marking work (an
+ * unbounded budget ends marking: TopMark.slice3's GI.unbounded); when it
+ * ends marking it hands over, and the sweep starts.  Sweeping: sweep_rt
+ * with the budget in pages (a step sweeps a page or a run; budget / 4096
+ * + 1 steps, more than n_pages for a finish, which then ends the sweep).
+ * Returns whether the collector is idle afterwards; the statistics are
+ * run_major_slice's. */
+static int pages_major_slice(uint64_t budget) {
+    int was_marking = vergc_marking();
+    int budgeted = budget != UINT64_MAX;
+    int ov0 = *gc_gen_heap.mark_overflow;
+    if (ov0 && !ov_seen) stat_overflows++;
+    uint64_t r0 = *gc_gen_heap.mark_rescan;
+    uint64_t c0 = *vergc_pc.cr;
+    uint64_t t0 = stats_enabled ? now_ns() : 0;
+    int fin = 0;
+    PROF_START(major_gc);
+    if (was_marking) {
+        (void)GC_Impl_Pages_TopMark_slice3(pages_pcs(), budget);
+    } else {
+        uint64_t steps = budgeted ? budget / (VERGC_PAGE_BYTES / 8) + 1 : (uint64_t)pages_np + 1;
+        if (steps > (uint64_t)pages_np + 1) steps = (uint64_t)pages_np + 1;
+        fin = GC_Impl_Pages_TopRt_sweep_rt(pages_pcs(), steps);
+    }
+    PROF_END(major_gc);
+    if (stats_enabled) pause_add(was_marking ? &pause_mark : &pause_sweep, now_ns() - t0);
+    ov_seen = *gc_gen_heap.mark_overflow;
+    if (was_marking) {
+        if (budgeted) stat_mark_slices++;
+        cycle_mark_slices++;
+        if (ov0 && !*gc_gen_heap.mark_overflow) stat_rescans++;
+        else if (r0 == 0 && *gc_gen_heap.mark_rescan != 0) stat_rescans++;
+        if (!vergc_marking()) {
+            model_heap_fit(occupancy_now());
+            cycle_marked = *mark_words_ref;
+            stat_words_marked += cycle_marked;
+            if (cycle_mark_slices > 1) stat_marks_spanned++;
+        }
+    } else {
+        if (budgeted) stat_sweep_slices++;
+        /* the cursor is a page index; at the end, the whole heap */
+        uint64_t c1 = fin ? (uint64_t)pages_np : *vergc_pc.cr;
+        if (c1 > c0) stat_words_swept += (c1 - c0) * (VERGC_PAGE_BYTES / 8);
+    }
+    if (fin) cycle_ended();
+    return fin;
 }
 
 /* Core minor GC implementation, at the collector's phase.  Leaves the
@@ -1317,18 +2513,22 @@ static uint64_t do_minor_gc_core(void) {
 
     PROF_INC(minor_gc_count);
     PROF_START(minor_gc_total);
+    uint64_t ms_t = stats_enabled ? now_ns() : 0;   /* VERGC_MAJOR_STATS: laps */
 
     nursery_begin();
+    MS_LAP(MS_BEGIN);
 
     /* 1. Collect roots */
     PROF_START(root_scan);
     collect_minor_roots_and_refs();
     PROF_END(root_scan);
+    MS_LAP(MS_ROOTS);
 
-    /* 4. Zero forwarding array */
+    /* 4. Zero forwarding array (VERGC_FF=1: minor_rt does) */
     PROF_START(fwd_arr_zero);
-    memset(gc_fwd_arr, 0, (size_t)queue_size_sz * sizeof(uint64_t));
+    if (!vergc_ff) zero_fwd_for_call();
     PROF_END(fwd_arr_zero);
+    MS_LAP(MS_ZERO);
 
     /* 5. Minor collection via verified minor_collect, at the collector's
      * phase (mid-sweep: the cursor and the pending set are kept; while
@@ -1349,18 +2549,23 @@ static uint64_t do_minor_gc_core(void) {
      * encounters an infix address, it promotes the parent closure and
      * derives the infix forwarding inline. */
     bool promote_ok;
+    uint64_t ff_promoted = 0;   /* VERGC_FF=1: counted by the bridge */
     PROF_START(cheney);
-    {
+    if (alloc_pages) {
+        promote_ok = pages_minor();   /* writes the young roots back */
+    } else {
         struct caml_ref_table *tbl = Caml_state->_ref_table;
         size_t n_slots = (size_t)(tbl->ptr - tbl->base);
         _Static_assert(sizeof(value *) == sizeof(uint64_t),
             "ref_table optimization requires LP64 (sizeof(value*)==8)");
-        promote_ok = minor_collect(gc_gen_heap, root_values,
-                                   (size_t)root_count, gc_fwd_arr,
-                                   gc_queue,
-                                   (uint64_t *)tbl->base, n_slots);
+        promote_ok = vergc_ff
+            ? vergc_ff_minor(root_values, root_locs, (size_t)root_count, gc_fwd_arr, gc_queue,
+                             &ff_promoted)
+            : run_minor_collect(root_values, (size_t)root_count,
+                                (uint64_t *)tbl->base, n_slots);
     }
     PROF_END(cheney);
+    MS_LAP(MS_COLLECT);
 
     /* OOM check (verified flag from cheney_promote_phase) */
     if (!promote_ok) {
@@ -1369,8 +2574,10 @@ static uint64_t do_minor_gc_core(void) {
 
     /* No sweep has run since promotion, so the major copies' headers are
      * intact. */
-    uint64_t promoted = promoted_words(NULL);
+    uint64_t promoted = vergc_ff ? ff_promoted : promoted_words(NULL);
     count_promoted_words(promoted);
+    stat_mcall_promoted += promoted;
+    MS_LAP(MS_COUNT);
 
     /* 6. Write back rewritten roots to OCaml stack/globals.
      *
@@ -1379,13 +2586,19 @@ static uint64_t do_minor_gc_core(void) {
      * weren't).  Write the new major addresses back to the actual OCaml
      * root slots so the mutator sees promoted objects. */
     PROF_START(writeback);
-    write_back_rewritten_roots(root_values);
+    /* VERGC_FF=1 and pages mode: done */
+    if (!vergc_ff && !alloc_pages) write_back_rewritten_roots(root_values);
     PROF_END(writeback);
+    MS_LAP(MS_WRITEBACK);
 
     /* 7. Clear ref_table */
     Caml_state->_ref_table->ptr = Caml_state->_ref_table->base;
 
     nursery_end();
+    MS_LAP(MS_END);
+    if (stats_enabled) { ms_n++; ms_promoted += promoted; }
+    heap_walk_minors++;
+    if (heap_walk_every && heap_walk_minors % heap_walk_every == 0) heap_census("minor");
 
     PROF_END(minor_gc_total);
     return promoted;
@@ -1400,8 +2613,17 @@ static uint64_t do_minor_gc_core(void) {
 static void start_major_cycle(void) {
     uint64_t t0 = stats_enabled ? now_ns() : 0;
     PROF_START(major_gc);
-    start_cycle(gc_gen_heap, root_values, (size_t)root_count);
+    int mctx0 = vergc_mctx;
+    vergc_mctx = 0;
+    if (alloc_pages)
+        pages_start_cycle();
+    else if (!vergc_ff)
+        start_cycle(gc_gen_heap, root_values, (size_t)root_count);
+    else if (!vergc_ff_start(root_locs, (size_t)root_count, gc_fwd_arr, gc_queue))
+        fatal_promotion_failed();   /* VERGC_FF=1: start_rt's OutOfRoom */
+    vergc_mctx = mctx0;
     PROF_END(major_gc);
+    if (vergc_xstats) cycle_rec_start(vergc_ff ? (uint64_t)vergc_ff_last_roots : (uint64_t)root_count);
     if (stats_enabled) pause_add(&pause_start, now_ns() - t0);
     stat_cycles++;
     cycle_mark_slices = 0;
@@ -1431,9 +2653,9 @@ static void begin_cycle_now(void) {
         Caml_state->_stat_minor_collections++;
         Caml_state->_stat_minor_words += (double)(bump / sizeof(value));
     }
-    uint64_t t0 = stats_enabled ? now_ns() : 0;
+    uint64_t t0 = time_minor ? now_ns() : 0;
     uint64_t promoted = do_minor_gc_core();
-    if (stats_enabled) pause_add(&pause_minor, now_ns() - t0);
+    if (time_minor) pause_add(&pause_minor, now_ns() - t0);
     account_alloc(promoted);
     gc_clock += (double)bump / (double)minor_heap_size_u64;
     start_major_cycle();
@@ -1447,15 +2669,32 @@ static void do_minor_gc(void) {
     ensure_heap();
     if (*gc_gen_heap.minor.bump_ref == 0) return;  /* nothing to collect */
 
-    /* stw: a full GC before the minor collection when the words promoted or
-     * allocated directly since the last one, plus the nursery (an upper
-     * bound on what this one promotes), would exceed half the heap, so that
-     * the heap never fills with garbage a promotion then fails on. */
+    /* stw: a full GC before the minor collection unless the words in use --
+     * at most what the last collection marked plus what has been promoted or
+     * allocated directly since -- leave room for two promotions: this one
+     * (at most the nursery used, `bump`) and the next (at most a whole
+     * nursery).  A promotion that fails is fatal, and if the next check
+     * calls for a full GC, its own minor collection promotes before it frees
+     * anything, so the room for it has to be left now. */
     if (!major_incremental && !in_full_gc) {
         uint64_t bump = *gc_gen_heap.minor.bump_ref;
-        if (stw_due || stw_since * 8 + bump > (heap_size_u64 - zero_addr) / 2) {
+        if (stw_due || (stw_live + stw_since) * 8 + bump + nursery_bytes
+                         > heap_size_u64 - zero_addr
+            || (alloc_pages && stw_since != 0 && pages_room_low(bump))) {
             do_full_gc(stw_due ? &stat_full_paced : &stat_full_room);
             if (*gc_gen_heap.minor.bump_ref == 0) return;
+        }
+    }
+    /* Incremental, pages mode: the room check in pages (pages_room_low);
+     * ensure_room_for_promotion's free-list walk is first-fit's. */
+    if (major_incremental && alloc_pages && !in_full_gc) {
+        uint64_t bump = *gc_gen_heap.minor.bump_ref;
+        if (pages_room_low(bump)) {
+            if (!vergc_idle()) finish_cycle_now(&stat_finish_promote);
+            if (pages_room_low(bump)) {
+                do_full_gc(&stat_full_room);
+                if (*gc_gen_heap.minor.bump_ref == 0) return;
+            }
         }
     }
 
@@ -1464,9 +2703,9 @@ static void do_minor_gc(void) {
     Caml_state->_stat_minor_words += (double)(bump_before / sizeof(value));
 
     if (!major_incremental) {
-        uint64_t t0 = stats_enabled ? now_ns() : 0;
+        uint64_t t0 = time_minor ? now_ns() : 0;
         uint64_t promoted = do_minor_gc_core();
-        if (stats_enabled) pause_add(&pause_minor, now_ns() - t0);
+        if (time_minor) pause_add(&pause_minor, now_ns() - t0);
         /* 4.14's slice after the minor collection, summed (stw_slice).  If
          * its cycle would have ended, the collection runs at the start of
          * the next minor collection or direct major allocation, not here:
@@ -1483,10 +2722,12 @@ static void do_minor_gc(void) {
      * 4.14's slice after a minor collection starts one whenever it finds the
      * collector idle -- and otherwise a slice runs, marking or sweeping. */
     if (vergc_marking()) stat_minor_mid_mark++;
+    else if (vergc_sweeping()) stat_minor_mid_sweep++;
+    else stat_minor_idle++;
     ensure_room_for_promotion(bump_before);
-    uint64_t t0 = stats_enabled ? now_ns() : 0;
+    uint64_t t0 = time_minor ? now_ns() : 0;
     uint64_t promoted = do_minor_gc_core();
-    if (stats_enabled) pause_add(&pause_minor, now_ns() - t0);
+    if (time_minor) pause_add(&pause_minor, now_ns() - t0);
     account_alloc(promoted);
     gc_clock += (double)bump_before / (double)minor_heap_size_u64;
     if (in_full_gc) return;
@@ -1603,6 +2844,8 @@ static int vergc_modify_counted(value *fp, value val) {
 
 int vergc_modify(value *fp, value val) {
     if (vergc_in_major(fp)) {
+        if (vergc_ff) return vergc_ff_write(fp, val);
+        if (alloc_pages) return pages_write(fp, val);
         if (__builtin_expect(stats_enabled, 0)) return vergc_modify_counted(fp, val);
         return modify_field(&gc_gen_heap, (uint64_t)(uintptr_t)fp, (uint64_t)val);
     }
@@ -1617,8 +2860,11 @@ int vergc_modify(value *fp, value val) {
  * garbage).  In the verified major heap this is the extracted
  * `initialize_field`. */
 int vergc_initialize(value *fp, value val) {
-    if (vergc_in_major(fp))
+    if (vergc_in_major(fp)) {
+        if (vergc_ff) return vergc_ff_write(fp, val);
+        if (alloc_pages) return pages_write(fp, val);
         return initialize_field(&gc_gen_heap, (uint64_t)(uintptr_t)fp, (uint64_t)val);
+    }
     *fp = val;
     return Is_block(val) && Is_young(val);
 }
@@ -1660,10 +2906,10 @@ static void do_full_gc_stw(void) {
     PROF_END(root_scan);
 
     PROF_START(fwd_arr_zero);
-    memset(gc_fwd_arr, 0, (size_t)queue_size_sz * sizeof(uint64_t));
+    if (!vergc_ff) zero_fwd_for_call();
     PROF_END(fwd_arr_zero);
 
-    /* full_gc's minor collection rewrites this roots array in place, then
+    /* The minor collection rewrites this roots array in place, then
      * start_cycle darkens those post-minor roots onto the collector's
      * persistent mark stack (raising its overflow flag if they do not fit). */
 
@@ -1674,37 +2920,98 @@ static void do_full_gc_stw(void) {
     if (root_count > 0)
         memcpy(roots_for_gc, root_values, root_count * sizeof(uint64_t));
 
-    /* full_gc sweeps right after promoting, and a promoted copy reachable only
-     * through a dead remembered slot can be swept and coalesced, so its major
-     * header cannot be read afterwards.  It also zeroizes the minor heap, so
-     * keep a copy of the minor headers for promoted_words. */
-    if (minor_snapshot == NULL) {
-        /* The whole nursery: a native window is at most that. */
-        minor_snapshot = (uint64_t *)malloc((size_t)nursery_bytes);
-        if (!minor_snapshot)
-            caml_fatal_error("verified gen GC: cannot allocate minor snapshot");
-    }
-    memcpy(minor_snapshot, minor_base, (size_t)minor_heap_size_u64);
-
     uint64_t promoted_full;
-    {
+    uint64_t ff_promoted = 0;
+    if (alloc_pages) {
+        /* Pages mode: the minor collection (minor_rt, the young roots
+         * written back), then full_rt on the empty nursery and the major
+         * roots: its own minor collection, start, one unbounded mark slice,
+         * the sweep to its end. */
+        if (!pages_minor()) {
+            free(roots_for_gc);
+            in_full_gc = 0;
+            fatal_promotion_failed();
+        }
+        promoted_full = promoted_words(NULL);
+        count_promoted_words(promoted_full);
+        stat_mcall_promoted += promoted_full;
+        size_t km = pages_major_roots();
+        uint64_t no_young = 0;
+        zero_fwd_for_call();
+        if (!GC_Impl_Pages_TopRt_full_rt(pages_pcs(), gc_fwd_arr, gc_queue, &no_young, 0,
+                                         pm_vals, km)) {
+            free(roots_for_gc);
+            in_full_gc = 0;
+            fatal_promotion_failed();
+        }
+        pages_measure_space();
+    } else if (vergc_ff || minor_mode == MINOR_AKHIL) {
+        /* VERGC_FF=1 (full_rt), or akhil's minor collection (VERGC_MINOR
+         * unset or akhil): one extracted full_gc, as on ff-runtime.
+         * full_gc sweeps right after promoting, and a promoted copy reachable
+         * only through a dead remembered slot can be swept and coalesced, so
+         * its major header cannot be read afterwards.  It also zeroizes the
+         * minor heap, so keep a copy of the minor headers for promoted_words. */
+        if (minor_snapshot == NULL) {
+            /* The whole nursery: a native window is at most that. */
+            minor_snapshot = (uint64_t *)malloc((size_t)nursery_bytes);
+            if (!minor_snapshot)
+                caml_fatal_error("verified gen GC: cannot allocate minor snapshot");
+        }
+        if (!vergc_ff)   /* VERGC_FF=1: the bridge counts before full_rt sweeps */
+            memcpy(minor_snapshot, minor_base, (size_t)minor_heap_size_u64);
+
         struct caml_ref_table *tbl = Caml_state->_ref_table;
         size_t n_slots = (size_t)(tbl->ptr - tbl->base);
         _Static_assert(sizeof(value *) == sizeof(uint64_t),
             "ref_table optimization requires LP64 (sizeof(value*)==8)");
-        bool ok = full_gc(gc_gen_heap, roots_for_gc, (size_t)root_count,
+        if (vergc_xstats) cycle_rec_start(0);
+        vergc_mctx = 3;
+        bool ok = vergc_ff
+            ? vergc_ff_full(root_values, root_locs, (size_t)root_count, gc_fwd_arr, gc_queue,
+                            &ff_promoted)
+            : full_gc(gc_gen_heap, roots_for_gc, (size_t)root_count,
                           gc_fwd_arr, gc_queue, (uint64_t *)tbl->base, n_slots);
+        vergc_mctx = 0;
+        cyc.roots = vergc_ff ? (uint64_t)vergc_ff_last_roots : (uint64_t)root_count;
         if (!ok) {
             free(roots_for_gc);
             in_full_gc = 0;
             fatal_promotion_failed();
         }
-        promoted_full = promoted_words(minor_snapshot);
+        promoted_full = vergc_ff ? ff_promoted : promoted_words(minor_snapshot);
         count_promoted_words(promoted_full);
+        stat_mcall_promoted += promoted_full;
+    } else {
+        /* VERGC_MINOR=ff or compare: full_gc, step by step (its extracted
+         * body: minor_collect; if it succeeded, start_cycle on the rewritten
+         * roots, then major_slice with an unbounded budget until idle), with
+         * the minor collection VERGC_MINOR chooses.  The words promoted are
+         * read between the minor collection and the sweep, while the copies'
+         * headers are intact (as do_minor_gc_core reads them): the sweep may
+         * free and coalesce a copy reachable only through a dead remembered
+         * slot. */
+        struct caml_ref_table *tbl = Caml_state->_ref_table;
+        size_t n_slots = (size_t)(tbl->ptr - tbl->base);
+        _Static_assert(sizeof(value *) == sizeof(uint64_t),
+            "ref_table optimization requires LP64 (sizeof(value*)==8)");
+        bool ok = run_minor_collect(roots_for_gc, (size_t)root_count,
+                                    (uint64_t *)tbl->base, n_slots);
+        if (!ok) {
+            free(roots_for_gc);
+            in_full_gc = 0;
+            fatal_promotion_failed();
+        }
+        promoted_full = promoted_words(NULL);
+        count_promoted_words(promoted_full);
+        stat_mcall_promoted += promoted_full;
+        start_cycle(gc_gen_heap, roots_for_gc, (size_t)root_count);
+        while (!major_slice(gc_gen_heap, UINT64_MAX)) { }
     }
 
     PROF_START(writeback);
-    write_back_forwarded_roots();
+    /* VERGC_FF=1 and pages mode: done */
+    if (!vergc_ff && !alloc_pages) write_back_forwarded_roots();
     PROF_END(writeback);
 
     nursery_end();
@@ -1738,7 +3045,13 @@ static void do_full_gc_stw(void) {
         vergc_native_reset_young_ptr();
     #endif
 
-    if (stats_enabled) pause_add(&pause_full, now_ns() - t0);
+    if (stats_enabled) {
+        uint64_t dt = now_ns() - t0;
+        pause_add(&pause_full, dt);
+        cyc.full_ns = dt;
+        cycle_rec_print("stw-full", stw_live);
+        if (heap_walk_every) heap_census("end");
+    }
     in_full_gc = 0;
 }
 
@@ -1759,8 +3072,10 @@ static void do_full_gc(uint64_t *reason) {
     count_cycle_end = 0;
     finish_cycle_now(&stat_finish_full);
     count_cycle_end = 1;
+    cyc_full_inc = 1;
     begin_cycle_now();
     finish_cycle_now(NULL);
+    cyc_full_inc = 0;
     if (stats_enabled) pause_add(&pause_full, now_ns() - t0);
 }
 
@@ -1786,7 +3101,8 @@ void *verified_allocate_minor(mlsize_t wosize, uint8_t tag) {
     }
 
     PROF_START(minor_alloc);
-    uint64_t result = minor_alloc(gc_gen_heap.minor, (uint64_t)wosize, (uint64_t)tag);
+    uint64_t result = vergc_ff ? vergc_ff_yalloc((uint64_t)wosize, (uint64_t)tag)
+                               : minor_alloc(gc_gen_heap.minor, (uint64_t)wosize, (uint64_t)tag);
     PROF_END(minor_alloc);
 
     if (result == 0) {
@@ -1823,8 +3139,10 @@ static void major_heap_exhausted_hint(void) {
 /* The verified allocator, at the collector's phase: the free-list head and
  * the phase record (its cached swept_tail) are updated in place. */
 static uint64_t allocate_timed(mlsize_t wosize, uint8_t tag) {
+    if (alloc_pages) return pages_alloc(wosize, tag);
     PROF_START(major_alloc);
-    uint64_t r = allocate(gc_gen_heap.major, gc_gen_heap.fp_ref, gc_gen_heap.phase_ref,
+    uint64_t r = vergc_ff ? vergc_ff_alloc((uint64_t)wosize, (uint64_t)tag)
+               : allocate(gc_gen_heap.major, gc_gen_heap.fp_ref, gc_gen_heap.phase_ref,
                           (uint64_t)wosize, (uint64_t)tag);
     PROF_END(major_alloc);
     return r;
@@ -1914,8 +3232,10 @@ void *verified_allocate(mlsize_t wosize, uint8_t tag) {
 
     if (major_incremental) return verified_allocate_incremental(wosize, tag);
 
-    /* stw: a proactive full GC on the same 50% threshold as do_minor_gc().
-     * Direct major allocations count toward stw_since (below), so a heap
+    /* stw: a proactive full GC unless the words in use (as do_minor_gc()
+     * bounds them) and the block leave room for the next promotion (a whole
+     * nursery), as do_minor_gc() requires.  Direct major
+     * allocations count toward stw_since (below), so a heap
      * filled by large blocks that are then dropped still triggers a full
      * collection before the next minor collection has to promote into it
      * (issue #34).  Otherwise, once a minor heap's worth of words has been
@@ -1928,7 +3248,8 @@ void *verified_allocate(mlsize_t wosize, uint8_t tag) {
     if (!in_full_gc) {
         if (stw_due) {
             do_full_gc(&stat_full_paced);
-        } else if ((stw_since + words) * 8 > (heap_size_u64 - zero_addr) / 2) {
+        } else if ((stw_live + stw_since + words) * 8 + nursery_bytes
+                   > heap_size_u64 - zero_addr) {
             do_full_gc(&stat_full_room);
         } else if (stw_pending + words >= minor_heap_size_u64 / 8) {
             sliced = 1;

@@ -201,16 +201,24 @@ ROOT_MODULES = \
   mark-and-sweep/impl/GC.Impl.FFForward.fst \
   mark-and-sweep/impl/GC.Impl.FFMinor.fst \
   mark-and-sweep/impl/GC.Impl.FFGen.fst \
+  mark-and-sweep/impl/GC.Impl.FFMinorGen.fst \
+  generational/impl/GC.Gen.Impl.Extract.fst \
   mark-and-sweep/spec/GC.Spec.Top.PromoteRepOk.fst \
   mark-and-sweep/spec/GC.Spec.Top.CodePagesDup.fst \
   mark-and-sweep/spec/GC.Spec.Top.CodePagesOwn.fst \
   mark-and-sweep/spec/GC.Spec.Top.CodePagesMark.fst \
   mark-and-sweep/spec/GC.Spec.Top.CodePagesWrite.fst \
   mark-and-sweep/impl/GC.Impl.Pages.TopMark.fst \
+  mark-and-sweep/impl/GC.Impl.Pages.TopRt.fst \
+  mark-and-sweep/impl/GC.Impl.Pages.TopRtExample.fst \
   mark-and-sweep/spec/GC.Spec.Top.CodeEnd.fst \
   mark-and-sweep/impl/GC.Impl.CodeEnd.fst \
   mark-and-sweep/spec/GC.Spec.Top.CodeExample.fst \
   mark-and-sweep/impl/GC.Impl.CodeExample.fst \
+  mark-and-sweep/impl/GC.Impl.FFRt.fst \
+  mark-and-sweep/spec/GC.Spec.Top.FFRtExample.fst \
+  mark-and-sweep/impl/GC.Impl.FFRtExample.fst \
+  generational/impl/GC.Gen.Impl.Extract.fst \
   mark-and-sweep/spec/GC.Spec.Top.CodePagesExample.fst \
   mark-and-sweep/impl/GC.Impl.CodePagesExample.fst \
   mark-and-sweep/spec/GC.Spec.Pages.Promote.FollowWitness.fst \
