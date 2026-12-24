@@ -4431,6 +4431,67 @@ bool GC_Impl_FFGen_writeg(GC_Impl_FFGen_gcs c, uint64_t obj, uint64_t i, uint64_
   return GC_Impl_FFGen_writegr(&cp, obj, i, w);
 }
 
+KRML_NOINLINE
+
+bool GC_Impl_FFGen_writegs_slow(GC_Impl_FFGen_gcs *cp, uint64_t a, uint64_t w)
+{
+  GC_Impl_FFGen_gcs c = cp[0U];
+  bool rc;
+  if (GC_Impl_Pages_TopMinor_young_tr(w))
+  {
+    uint64_t old = read_word(c.gh.major, a);
+    rc = !GC_Impl_Pages_TopMinor_young_tr(old);
+  }
+  else
+    rc = false;
+  size_t nv = c.tn[0U];
+  if (rc && !(nv < c.tcap))
+    return false;
+  else
+  {
+    phase_state pv = c.gh.phase_ref[0U];
+    bool marking = pv.ps_kind >= 2ULL;
+    uint64_t old = read_word(c.gh.major, a);
+    GC_Impl_FFGen_darken_if(c.gh.major, c.gh.mark_stack, c.gh.mark_overflow, marking, old);
+    write_word(c.gh.major, a, w);
+    if (rc)
+    {
+      c.tb[nv] = a;
+      c.tn[0U] = nv + (size_t)1U;
+      return true;
+    }
+    else
+      return true;
+  }
+}
+
+bool GC_Impl_FFGen_writegs(GC_Impl_FFGen_gcs *cp, uint64_t a, uint64_t w)
+{
+  GC_Impl_FFGen_gcs c = cp[0U];
+  phase_state pv = c.gh.phase_ref[0U];
+  bool marking = pv.ps_kind >= 2ULL;
+  if (marking)
+    return GC_Impl_FFGen_writegs_slow(cp, a, w);
+  else
+  {
+    bool rc;
+    if (GC_Impl_Pages_TopMinor_young_tr(w))
+    {
+      uint64_t old = read_word(c.gh.major, a);
+      rc = !GC_Impl_Pages_TopMinor_young_tr(old);
+    }
+    else
+      rc = false;
+    if (rc)
+      return GC_Impl_FFGen_writegs_slow(cp, a, w);
+    else
+    {
+      write_word(c.gh.major, a, w);
+      return true;
+    }
+  }
+}
+
 bool
 GC_Impl_FFGen_minorg(GC_Impl_FFGen_gcs c, uint64_t *fa, uint64_t *q, uint64_t *yr, size_t k0)
 {

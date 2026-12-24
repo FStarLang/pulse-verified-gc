@@ -341,6 +341,12 @@ bool GC_Impl_FFGen_writegr(GC_Impl_FFGen_gcs *cp, uint64_t obj, uint64_t i, uint
 
 bool GC_Impl_FFGen_writeg(GC_Impl_FFGen_gcs c, uint64_t obj, uint64_t i, uint64_t w);
 
+KRML_NOINLINE
+
+bool GC_Impl_FFGen_writegs_slow(GC_Impl_FFGen_gcs *cp, uint64_t a, uint64_t w);
+
+bool GC_Impl_FFGen_writegs(GC_Impl_FFGen_gcs *cp, uint64_t a, uint64_t w);
+
 bool
 GC_Impl_FFGen_minorg(GC_Impl_FFGen_gcs c, uint64_t *fa, uint64_t *q, uint64_t *yr, size_t k0);
 
