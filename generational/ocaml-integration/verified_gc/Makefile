@@ -9,7 +9,14 @@ CC      ?= gcc
 MAKEFILE_DIR := $(dir $(realpath $(firstword $(MAKEFILE_LIST))))
 SNAPSHOT := $(MAKEFILE_DIR)../../snapshot
 
-CFLAGS  ?= -O2 -flto -Wall -Wextra -Wno-unused-parameter -Wno-unused-variable
+# With plain -flto, GCC warns at every link that splits the program into more
+# than one part ("using serial compilation of N LTRANS jobs"), and ocamltest
+# fails a test whose ocamlopt prints anything.  -flto=auto links the parts in
+# parallel, without the warning; older clangs reject it and get -flto.
+LTO := $(shell $(CC) -flto=auto -S -o /dev/null -x c /dev/null 2>/dev/null \
+         && echo -flto=auto || echo -flto)
+
+CFLAGS  ?= -O2 $(LTO) -Wall -Wextra -Wno-unused-parameter -Wno-unused-variable
 CFLAGS  += -include $(SNAPSHOT)/compat.h
 CFLAGS  += -I$(SNAPSHOT) -I$(SNAPSHOT)/internal \
            -I$(SNAPSHOT)/krmllib -I$(SNAPSHOT)/krmllib/krml -I$(SNAPSHOT)/krmllib/krml/internal
