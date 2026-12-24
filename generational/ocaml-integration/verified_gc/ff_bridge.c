@@ -22,8 +22,8 @@
  *       full collection      minor_rt, then full_rt on the major roots
  *     incremental: start_rt, sliceg, sweep_rt, phase_rt (D5).
  *     Weak references, ephemerons and
- *     finalisers are refused at creation (vergc_no_weak,
- *     vergc_no_finalisers): FFGen's model has none.
+ *     finalisers are refused at creation, as in every mode
+ *     (VERGC_UNSUPPORTED, runtime_gen.patch): FFGen's model has none.
  *   anything else — 0, with one warning.
  *
  * alloc_gen.c keeps everything else: the heaps' allocation, the nursery
@@ -110,28 +110,6 @@ static void ff_read_mode_once(void) {
 void vergc_ff_read_mode(int incremental) {
     (void)incremental;   /* both modes run with VERGC_FF=1 (D4 stw, D5 incremental) */
     ff_read_mode_once();
-}
-
-/* Weak references, ephemerons and finalisers (runtime/weak.c,
- * runtime/finalise.c call these at creation): refused with VERGC_FF=1 and
- * with VERGC_ALLOC=pages, whose models have none (the pages message is
- * pages-promotion-runtime's); nothing changes otherwise. */
-void vergc_no_weak(void) {
-    ff_read_mode_once();
-    if (vergc_ff)
-        caml_fatal_error("verified gen GC: weak references and ephemerons are "
-                         "not supported with VERGC_FF=1");
-    if (vergc_pages_requested())
-        caml_fatal_error("verified gen GC: weak references and ephemerons are "
-                         "not supported");
-}
-
-void vergc_no_finalisers(void) {
-    ff_read_mode_once();
-    if (vergc_ff)
-        caml_fatal_error("verified gen GC: finalisers are not supported with VERGC_FF=1");
-    if (vergc_pages_requested())
-        caml_fatal_error("verified gen GC: finalisers are not supported");
 }
 
 /* --- The state the wrappers are given --- */

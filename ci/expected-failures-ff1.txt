@@ -3,7 +3,7 @@
 #
 # VERGC_FF=1 runs the program as a run of FFGen's top model, which has no
 # finalisers, weak references or ephemerons: the runtime refuses them when they
-# are created (vergc_no_finalisers, vergc_no_weak in verified_gc/ff_bridge.c),
+# are created, in every mode (VERGC_UNSUPPORTED, patches/runtime_gen.patch),
 # with a fatal error.  A test that creates one stops there.
 #
 # One entry a line, three fields separated by " | ":
@@ -11,7 +11,6 @@
 # ci/check_ff1_integration.py fails the job on any failure not listed here,
 # and on any entry that no longer fails (remove it then).
 #
-# no_scan: its part 4 ("a forged pointer does not keep its target alive")
-# registers a Gc.finalise on the forged pointer's target; parts 1-3 run first.
-# Its stock run (the differential check) still runs.
-test | no_scan | Fatal error: verified gen GC: finalisers are not supported with VERGC_FF=1
+# No entry at present: no_scan registers its finalisers only under stock OCaml
+# (NO_SCAN_RUNTIME, tests/Makefile), and unsupported_features expects the
+# refusal (check_unsupported.sh).

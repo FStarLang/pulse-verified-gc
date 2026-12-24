@@ -137,54 +137,45 @@ let abs_content_rep r h im ids b id i =
 #pop-options
 
 /// ---------------------------------------------------------------------------
-/// The ideal trace
+/// The program's trace
 /// ---------------------------------------------------------------------------
 
 #push-options "--fuel 2 --ifuel 1"
-let rec ideal_obs_from_snoc (m: I.ideal_memory) (ps: list I.program_event) (e: I.program_event)
-  : Lemma (ensures ideal_obs_from m (ps @ [e]) ==
-                   ideal_obs_from m ps @ ideal_observe (I.ideal_run_from m ps) e)
-          (decreases ps)
-  = match ps with
-    | [] -> List.Tot.Properties.append_l_nil (ideal_observe m e)
-    | e0 :: rest ->
-        ideal_obs_from_snoc (I.ideal_step m e0) rest e;
-        List.Tot.Properties.append_assoc (ideal_observe m e0)
-          (ideal_obs_from (I.ideal_step m e0) rest)
-          (ideal_observe (I.ideal_run_from (I.ideal_step m e0) rest) e)
+let rec results_snoc ps e =
+  match ps with
+  | [] -> List.Tot.Properties.append_l_nil (recorded e)
+  | e0 :: rest ->
+      results_snoc rest e;
+      List.Tot.Properties.append_assoc (recorded e0) (results rest) (recorded e)
 #pop-options
-
-let ideal_obs_snoc ps e = ideal_obs_from_snoc I.empty_ideal ps e
 
 /// ---------------------------------------------------------------------------
 /// Observational equivalence
 /// ---------------------------------------------------------------------------
 
-/// One read: the real observation is the ideal one.
 #push-options "--z3rlimit 10 --fuel 0 --ifuel 1"
-let read_agrees (r: real_state) (h: cycle_history) (im: I.ideal_memory) (ids: block_id_map)
-                (e: event) (pe: I.program_event)
-  : Lemma (requires sim_inv r h im ids /\ I.wf_event im pe /\ translates r.memory ids e pe)
-          (ensures real_observe r.memory ids e == ideal_observe im pe)
-  = match e, pe with
-    | Read b i, I.Read obj _ ->
-        reads_agree_state r h im ids obj i;
-        eliminate exists (b': block_addr). ids b' == Some obj /\ is_allocated r.memory b' /\
-                    i < block_size r.memory b' /\
-                    content_rep ids (I.field_at (Seq.index im.I.objects obj) i) (block_field r.memory b' i)
-        with begin
-          assert (b' == b);
-          abs_content_rep r h im ids b obj i
-        end
-    | _, _ -> ()
+let read_returns_recorded r h im ids e pe =
+  match e, pe with
+  | Read b i w, I.Read obj _ c ->
+      reads_agree_state r h im ids obj i c;
+      eliminate exists (b': block_addr). ids b' == Some obj /\ is_allocated r.memory b' /\
+                  i < block_size r.memory b' /\
+                  content_rep ids c (block_field r.memory b' i)
+      with begin
+        assert (b' == b);
+        abs_content_rep r h im ids b obj i
+      end
+  | _, _ -> ()
 #pop-options
 
 #push-options "--z3rlimit 10 --fuel 1 --ifuel 1"
 let rec observational_equivalence #es #r rn ps =
   match rn with
   | Done _ -> ()
-  | Step #_ #es' #r1 rn' e _ _ ->
+  | Step #_ #es' #r1 rn' e r2 _ ->
       let ids = ids_of_run rn' in
+      assert (step r1 e r2);
+      assert (read_returns r1 e);
       if is_program_event e then
         eliminate exists (ps': list I.program_event) (pe: I.program_event).
           ps == ps' @ [pe] /\ executes rn' ps' /\ translates r1.memory ids e pe
@@ -192,8 +183,8 @@ let rec observational_equivalence #es #r rn ps =
           I.ideal_run_snoc ps' pe;
           observational_equivalence rn' ps';
           simulation rn' ps';
-          read_agrees r1 (history_of_run rn') (I.ideal_run ps') ids e pe;
-          ideal_obs_snoc ps' pe
+          read_returns_recorded r1 (history_of_run rn') (I.ideal_run ps') ids e pe;
+          results_snoc ps' pe
         end
       else begin
         observational_equivalence rn' ps;

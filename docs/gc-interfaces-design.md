@@ -6307,6 +6307,14 @@ body, after the change.
 
 ### 18.29 Weak references, ephemerons and finalisers: refused at creation (2026-12-10)
 
+**Replaced at the merge of main (2026-12-24).**  main has its own refusal
+(PR #45, commit e56328ed): `VERGC_UNSUPPORTED` in `caml_ephemeron_create`
+and `generic_final_register`, in every mode, after the argument checks (an
+invalid argument still raises `Invalid_argument`).  `sheera/runtime-select`
+uses it; the macros and messages described below, and the
+`vergc_no_weak`/`vergc_no_finalisers` functions of §18.31, are gone.  The
+rest of this section is the record of 2026-12-10.
+
 Cherry-picked from `sheera/verified-promotion-runtime` (commit 14bbb655),
 where this is §18.22.  In this section "this branch" means that branch.
 Pages had the same gap: `pages_minor` writes every young root back with
@@ -7098,7 +7106,8 @@ What changed:
     (`generic_final_register`) call them first.
   - Pinc's macros call `caml_fatal_error` at once.  Here they call
     `vergc_no_weak` and `vergc_no_finalisers` in `ff_bridge.c`, which stop
-    only when `VERGC_FF=1`, so that mode 0 behaves as before.
+    only when `VERGC_FF=1`, so that mode 0 behaves as before.  (Both
+    removed on 2026-12-24 for main's refusal, in every mode: §18.29.)
   - Nothing else in the patch changed.
 
 `VERGC_FF=1` with `VERGC_MAJOR=incremental` was a fatal error until D5
