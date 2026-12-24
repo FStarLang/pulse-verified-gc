@@ -1,8 +1,9 @@
 # Fix 2 (write cost) and Fix 3 (pages memory): designs
 
 Branch `sheera/runtime-select`, tip 8ac037ce plus uncommitted comment fixes.
-Design only: nothing here is implemented.  Line numbers are those of the
-working tree on 2026-12-23.  "Measured" means measured on 21-22 Dec
+Fix 2 for first-fit is implemented (see "FF bridge results"); the rest is
+design only.  Line numbers in the older sections are those of the working
+tree on 2026-12-23.  "Measured" means measured on 21-22 Dec
 (scratchpad `bench`, `bench2`, `bench3`), or on 24 Dec where the text says
 so; "guess" marks an estimate.
 
@@ -113,6 +114,55 @@ one piece of `writegr`; the last two are the plans.
 - Incremental mode, and any write of a pointer (remembering, darkening).
 - What the 1.1 ns left in the 2A+ mock-up is.
 - The block map's own cost (`bm_record_hdr`): the mock-ups still kept it.
+
+### FF bridge results (2026-12-24)
+
+`ff_bridge.c` now calls the verified, extracted `FFGen.writegs` with the slot
+address (first-fit only).  The block lookup and the block map run only under
+`VERGC_CHECK_HEAP=1`.
+
+Raw timings: `~/Documents/bench-results/2026-12-24-fix2-ff-bridge/`
+(`quicksort.txt`, `wmicro.txt`, and the script, `run.py`).
+
+**Conditions.**
+- Native, stw, heap 8,000,000 words; 5 runs per variant, interleaved, one
+  timed run at a time, medians of wall time, `caffeinate -i`, AC power.
+  Load at each start: 2.89-3.45 (quicksort), 2.76-3.07 (`wmicro`).
+- "Before" is 920db430's C sources, rebuilt; "after" is the same with the
+  bridge change.  "No flags" is the "before" binary without `VERGC_FF`.
+- ns/write is the whole run time over the number of writes.  For quicksort
+  that is step 0's count, 159,087,169, not recounted here.
+- An untimed copy of quicksort printing a digest of the array gave the same
+  sorted result for the three variants.
+
+**quicksort 5000000.**
+
+| variant | median s | range | ns/write | over no flags, ns/write | ratio |
+|---|---|---|---|---|---|
+| no flags | 2.752 | 2.704-3.212 | 17.30 | 0 | 1.000x |
+| FF=1 before | 3.560 | 3.549-3.837 | 22.38 | 5.08 | 1.293x |
+| FF=1 after | 2.977 | 2.911-3.382 | 18.71 | 1.41 | **1.082x** |
+
+**`wmicro`** (100M writes, 5,000,000-element array).
+
+| variant | median s | range | ns/write | over no flags, ns/write | ratio |
+|---|---|---|---|---|---|
+| no flags | 1.093 | 1.056-1.470 | 10.93 | 0 | 1.000x |
+| FF=1 before | 1.678 | 1.636-1.829 | 16.78 | 5.84 | 1.534x |
+| FF=1 after | 1.232 | 1.170-1.512 | 12.32 | 1.39 | **1.127x** |
+
+Both are still outside the 5% rule.  The 2A+ mock-up measured 1.065x on
+quicksort, in a separate session (step 0b).
+
+**Not measured.**
+- Incremental mode.
+- Writes of pointers (the remembering and darkening paths).
+- Any program other than these two.
+- Pages, which still uses `write3r` and the block lookup.
+- What the remaining 1.4 ns/write is.
+- The full OCaml testsuite has not been run on this change; the integration
+  tests pass with `VERGC_FF=1`, stw and incremental, with and without
+  `VERGC_CHECK_HEAP=1`.
 
 ### 1. Where the cost is
 

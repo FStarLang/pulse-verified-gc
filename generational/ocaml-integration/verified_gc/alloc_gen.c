@@ -1458,7 +1458,7 @@ static void collect_minor_roots_and_refs(void) {
                 root_reserve();
                 root_values[root_count] = off;
                 /* VERGC_FF=1 or pages mode: only slots outside both heaps
-                 * are in this table (major slots are writeg's or write3's):
+                 * are in this table (major slots are writegs's or write3r's):
                  * a root, written back. */
                 root_locs[root_count] = (vergc_ff || alloc_pages) ? *r : NULL;
                 root_count++;
