@@ -213,6 +213,10 @@ Both are still outside the 5% rule, quicksort narrowly.  The first-fit
 table above is from another session, so the two are not compared directly.
 
 **Tests.**
+- `VERGC_ALLOC=pages`, full OCaml testsuite: 2912 passed / 77 expected
+  failures / 0 new / 41 skipped, in both stw and incremental (2026-12-25, one
+  Mac; without `VERGC_CHECK_HEAP=1`).  Reports: `testsuite-summary-stw.md`
+  and `testsuite-summary-incremental.md`, with the raw timings.
 - The integration tests (`test` and `test-native`) pass with
   `VERGC_ALLOC=pages`, stw and incremental, with and without
   `VERGC_CHECK_HEAP=1`.
@@ -221,7 +225,7 @@ table above is from another session, so the two are not compared directly.
   freed block each stop with a fatal error.
 
 **Not measured or not run.**
-- The full OCaml testsuite with `VERGC_ALLOC=pages` on this change.
+- The full OCaml testsuite with `VERGC_CHECK_HEAP=1`.
 - Timings in incremental mode, of writes of pointers (the remembering and
   darkening paths), and of any program other than these two.
 - What the remaining 1 ns/write is.
