@@ -1,8 +1,8 @@
 # Fix 2 (write cost) and Fix 3 (pages memory): designs
 
 Branch `sheera/runtime-select`, tip 8ac037ce plus uncommitted comment fixes.
-Fix 2 for first-fit is implemented (see "FF bridge results"); the rest is
-design only.  Line numbers in the older sections are those of the working
+Fix 2 is implemented for first-fit (see "FF bridge results") and for pages
+(see "Pages bridge results"); Fix 3 is design only.  Line numbers in the older sections are those of the working
 tree on 2026-12-23.  "Measured" means measured on 21-22 Dec
 (scratchpad `bench`, `bench2`, `bench3`), or on 24 Dec where the text says
 so; "guess" marks an estimate.
@@ -158,11 +158,73 @@ quicksort, in a separate session (step 0b).
 - Incremental mode.
 - Writes of pointers (the remembering and darkening paths).
 - Any program other than these two.
-- Pages, which still uses `write3r` and the block lookup.
+- Pages (next section).
 - What the remaining 1.4 ns/write is.
-- The full OCaml testsuite has not been run on this change; the integration
-  tests pass with `VERGC_FF=1`, stw and incremental, with and without
+
+**Tests.**
+- `VERGC_FF=1`, full OCaml testsuite: 2912 passed / 77 expected failures /
+  0 new / 41 skipped, in both stw and incremental (2026-12-24, one Mac;
+  without `VERGC_CHECK_HEAP=1`).
+- The integration tests pass with `VERGC_FF=1`, stw and incremental, with and
+  without `VERGC_CHECK_HEAP=1`.
+
+### Pages bridge results (2026-12-25)
+
+`alloc_gen.c` (`VERGC_ALLOC=pages`) now calls the verified, extracted
+`TopMark.write3s` with the slot address.  The block lookup
+(`pages_block_of`) and its run-head cache are used only under
+`VERGC_CHECK_HEAP=1`, which now also rejects a write to a no-scan block.
+That the block is scannable is now trusted for pages too
+(`OCAML_INTEGRATION.md`, "Trusted by design").
+
+Raw timings: `~/Documents/bench-results/2026-12-25-fix2-pages-bridge/`
+(`quicksort.txt`, `wmicro.txt`, `summary.txt`, the binaries, and the script,
+`run.py`).
+
+**Conditions.**
+- As for first-fit: native, stw, heap 8,000,000 words; 5 runs per variant,
+  interleaved, one timed run at a time, medians of wall time,
+  `caffeinate -i`, AC power.  Load at each start: 2.38-2.76 (quicksort),
+  2.20-2.35 (`wmicro`).
+- "Before" is main (78695689); "after" is the same with this change.  "No
+  flags" is the "before" binary without `VERGC_ALLOC`.
+- ns/write is the whole run time over the number of writes (159,087,169 for
+  quicksort, step 0's count, not recounted here; 100M for `wmicro`).
+- An untimed copy of quicksort printing a digest of the array gave the same
+  sorted result for the three variants.
+
+**quicksort 5000000.**
+
+| variant | median s | range | ns/write | over no flags, ns/write | ratio |
+|---|---|---|---|---|---|
+| no flags | 2.625 | 2.587-2.873 | 16.50 | 0 | 1.000x |
+| pages before | 3.552 | 3.510-3.645 | 22.33 | 5.82 | 1.353x |
+| pages after | 2.772 | 2.741-3.036 | 17.42 | 0.92 | **1.056x** |
+
+**`wmicro`** (100M writes, 5,000,000-element array).
+
+| variant | median s | range | ns/write | over no flags, ns/write | ratio |
+|---|---|---|---|---|---|
+| no flags | 1.012 | 0.996-1.350 | 10.12 | 0 | 1.000x |
+| pages before | 1.655 | 1.634-1.673 | 16.55 | 6.43 | 1.636x |
+| pages after | 1.124 | 1.103-1.408 | 11.24 | 1.13 | **1.112x** |
+
+Both are still outside the 5% rule, quicksort narrowly.  The first-fit
+table above is from another session, so the two are not compared directly.
+
+**Tests.**
+- The integration tests (`test` and `test-native`) pass with
+  `VERGC_ALLOC=pages`, stw and incremental, with and without
   `VERGC_CHECK_HEAP=1`.
+- With `VERGC_CHECK_HEAP=1`, deliberate writes to a no-scan block, a
+  promoted no-scan block, one word past a block, a misaligned address and a
+  freed block each stop with a fatal error.
+
+**Not measured or not run.**
+- The full OCaml testsuite with `VERGC_ALLOC=pages` on this change.
+- Timings in incremental mode, of writes of pointers (the remembering and
+  darkening paths), and of any program other than these two.
+- What the remaining 1 ns/write is.
 
 ### 1. Where the cost is
 
@@ -331,7 +393,7 @@ assurance, and the write path would not need its table.
   the list in `OCAML_INTEGRATION.md` ("Trusted by design", the row on major
   writes).
   - FF=1 already trusts this (`ff_bridge.c:41-46`).
-  - **Pages does not today**: `write3r` reads the tag.  For pages it is a
+  - **Pages did not before this fix**: `write3r` reads the tag.  For pages it is a
     new trusted condition.
 - **Under `VERGC_CHECK_HEAP=1`** the lookup and its checks still run at every
   write.

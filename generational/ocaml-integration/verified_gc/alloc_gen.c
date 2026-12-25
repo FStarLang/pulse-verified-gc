@@ -1924,12 +1924,12 @@ static bool run_minor_collect(uint64_t *roots, size_t nroots,
  * Every operation on the pages collector's state is one of the verified
  * wrappers of GC.Impl.Pages.TopMark / GC.Impl.Pages.TopRt, each from
  * crep3 to crep3 (design doc §18.15, §18.22): init_rt at start-up, alloc_rt
- * for a major allocation, write3 (and grow_rt) for the barrier, minor_rt
+ * for a major allocation, write3s (and grow_rt) for the barrier, minor_rt
  * for a minor collection (in every phase), full_rt for a stw cycle;
  * incremental, start3 to start a cycle (pages_start_cycle), slice3 for a
  * mark slice and sweep_rt for a sweep slice (pages_major_slice), at
  * 4.14's pacing (paced_slice) as in first-fit mode.  Each is passed the
- * state by value; the bridge keeps it in vergc_pc and refreshes its nursery
+ * state by value, but write3s by address; the bridge keeps it in vergc_pc and refreshes its nursery
  * record from gc_gen_heap.minor before each call (native code narrows the
  * nursery to the used window during a collection).
  *
@@ -1944,11 +1944,17 @@ static bool run_minor_collect(uint64_t *roots, size_t nroots,
  *   - the program's events are the ones the wrappers are given: a block it
  *     allocates (alloc_rt, every field Val_unit) is initialised by raw stores
  *     of values that are not young (stock's rule) or by caml_initialize (then
- *     write3); every other store into a major field is caml_modify (write3),
- *     whose block and field index the bridge finds from the field's address
- *     (pages_block_of: page arithmetic and the page records, below;
- *     VERGC_CHECK_HEAP=1 checks each against the block's header); young
- *     allocation is minor_alloc and the inline fast path, as first-fit;
+ *     write3s); every other store into a major field is caml_modify
+ *     (write3s); young allocation is minor_alloc and the inline fast path, as
+ *     first-fit;
+ *   - the field's block is scannable: write3s is given the field's address
+ *     only, and requires (its block and index are ghost) that a block of the
+ *     heap hold the field and be scannable.  The runtime never calls
+ *     caml_modify, caml_initialize on a field of a block whose tag is
+ *     No_scan_tag or more.  Nothing looks at the block unless
+ *     VERGC_CHECK_HEAP=1: then every write finds it (pages_block_of: page
+ *     arithmetic and the page records, below), and one that is no-scan, free
+ *     or infix, or does not hold the field, is fatal (pages_check_field);
  *   - the roots: the young roots handed to minor_rt are the program's roots
  *     that are nursery blocks (as offsets, in the order caml_do_roots
  *     gives them), written back from what minor_rt returns; the major roots
@@ -1973,7 +1979,8 @@ static const uint64_t vergc_page_cls[31] = {
     47, 53, 59, 65, 73, 81, 89, 99, 108, 118, 128 };
 
 static size_t    pages_np;          /* n_pages */
-static uint32_t *pages_run_head;    /* a cache of each run continuation's head page */
+static uint32_t *pages_run_head;    /* VERGC_CHECK_HEAP=1 only: a cache of each run
+                                     * continuation's head page (pages_block_of) */
 
 static void pages_init(void) {
     if (heap_size_u64 - zero_addr < 16 + VERGC_PAGE_BYTES)
@@ -1996,9 +2003,9 @@ static void pages_init(void) {
     vergc_pc.mfld = gc_gen_heap.mark_field;
     vergc_pc.mrc = gc_gen_heap.mark_rescan;
     vergc_pc.mwr = gc_gen_heap.mark_words;
-    pages_run_head = (uint32_t *)calloc(pages_np, sizeof(uint32_t));
+    if (heap_check) pages_run_head = (uint32_t *)calloc(pages_np, sizeof(uint32_t));
     if (!vergc_pc.t.tpm || !vergc_pc.t.tw || !vergc_pc.pr || !vergc_pc.cr ||
-        !vergc_pc.tb || !vergc_pc.tn || !pages_run_head)
+        !vergc_pc.tb || !vergc_pc.tn || (heap_check && !pages_run_head))
         caml_fatal_error("verified gen GC: cannot allocate the pages state");
     /* Start-up: TopRt.init_rt (proved; design doc §18.22, option 2), init3
      * without zeroing the heap.  Its precondition, a zero heap, is the
@@ -2018,7 +2025,7 @@ static inline GC_Impl_Pages_TopMark_pcs pages_pcs(void) {
     return vergc_pc;
 }
 
-/* The same state by address, for write3r (the barrier): no 160-byte copy
+/* The same state by address, for write3s (the barrier): no 160-byte copy
  * per write (design doc §18.28). */
 static inline GC_Impl_Pages_TopMark_pcs *pages_pcp(void) {
     vergc_pc.mh = gc_gen_heap.minor;
@@ -2026,9 +2033,10 @@ static inline GC_Impl_Pages_TopMark_pcs *pages_pcp(void) {
 }
 
 /* The first-field address of the block holding the major field at `a`
- * (TRUSTED glue: write3 asks it).  A pool page (code 1) holds slots of its
- * class's size from the page start, each a header and then the fields.  A
- * run (code 2 on its head page, 3 on each continuation, arg the head's
+ * (VERGC_CHECK_HEAP=1 only, for pages_check_field: write3s is given the
+ * field's address and does not need the block).  A pool page (code 1) holds
+ * slots of its class's size from the page start, each a header and then the
+ * fields.  A run (code 2 on its head page, 3 on each continuation, arg the head's
  * length in pages) holds blocks back to back from the head page's start
  * (new_run_h: the block, then the leftover as a free chunk, from which
  * later large blocks are carved), so the block is found by walking the
@@ -2067,19 +2075,32 @@ static inline uint64_t pages_block_of(uint64_t a) {
                      (unsigned long)a);
 }
 
-/* VERGC_CHECK_HEAP=1 in pages mode: the block pages_block_of found holds
- * the field (its header is not free, and the field is below its end). */
+/* VERGC_CHECK_HEAP=1 in pages mode: what write3s requires of the block
+ * holding the field and C otherwise trusts.  The field is in a page in use,
+ * and the block pages_block_of found is scannable (not no-scan, not free,
+ * not Infix_tag) and holds it. */
 static void pages_check_field(uint64_t a, uint64_t obj) {
     size_t p = (size_t)((a - zero_addr) / VERGC_PAGE_BYTES);
     uint8_t code = vergc_pc.t.tpm[p].pcode;
     uint64_t hd = *(const uint64_t *)(uintptr_t)(obj - 8);
     uint64_t wz = hd >> 10;
+    if (Tag_hd(hd) >= No_scan_tag)
+        caml_fatal_error("verified gen GC: pages heap check: write to field %#lx of a "
+                         "no-scan block %#lx (header %#lx)", (unsigned long)a,
+                         (unsigned long)obj, (unsigned long)hd);
     if ((code != 1 && code != 2 && code != 3) || ((hd >> 8) & 3) == 2 ||
+        Tag_hd(hd) == Infix_tag ||
         a < obj || a >= obj + wz * 8 || (a - obj) % 8 != 0)
         caml_fatal_error("verified gen GC: pages heap check: field %#lx: page %lu code %u, "
                          "block %#lx header %#lx", (unsigned long)a, (unsigned long)p,
                          (unsigned)code, (unsigned long)obj, (unsigned long)hd);
     heap_check_walks++;
+}
+
+/* VERGC_CHECK_HEAP=1, before a major write: the block holding the field,
+ * looked up and checked. */
+static __attribute__((noinline)) void pages_check_write(uint64_t a) {
+    pages_check_field(a, pages_block_of(a));
 }
 
 /* The remembered table is full: a table twice its size (grow_rt copies it;
@@ -2096,9 +2117,11 @@ static void pages_grow_table(void) {
 static uint64_t stat_pages_writes = 0, stat_pages_grows = 0;
 
 /* VERGC_BARRIER_STATS=1 (measurement only): the pages barrier's calls and
- * time, split into the block lookup (pages_block_of) and write3 (with any
- * table growth), printed at exit.  The clock's own cost per reading pair,
- * measured at start-up, is printed too, so it can be subtracted. */
+ * time, split into the block lookup and its check (pages_check_write, only
+ * with VERGC_CHECK_HEAP=1; about the clock's cost otherwise) and write3s
+ * (with any table growth), printed at exit.  The clock's own cost per
+ * reading pair, measured at start-up, is printed too, so it can be
+ * subtracted. */
 static int      barrier_stats = 0;
 static uint64_t bar_lookup_ns = 0, bar_write_ns = 0, bar_clock_ns = 0;
 
@@ -2179,19 +2202,21 @@ static void barrier_stats_init(void) {
     atexit(print_barrier_stats);
 }
 
-/* caml_modify / caml_initialize of a major field: write3r (the old value
- * darkened while marking, the value stored, the slot remembered in the
- * state's table when the block is scannable, the value young and the old
- * one not).  write3 does nothing and returns false only when it must
- * remember the slot and the table is full: then the table grows and it runs
- * again.  The runtime's caml_ref_table is not used: returns 0. */
+/* caml_modify / caml_initialize of a major field: write3s, given the
+ * state's address and the field's (the old value darkened while marking, the
+ * value stored, the slot remembered in the state's table when the value is
+ * young and the old one not).  That the block holding the field is scannable
+ * is trusted, as in first-fit mode (ff_bridge.c, the head of the file).
+ * write3s does nothing and returns false only when the slot must be
+ * remembered and the table is full: then the table grows and it runs again.
+ * The runtime's caml_ref_table is not used: returns 0. */
 static int pages_write(value *fp, value val) {
     uint64_t a = (uint64_t)(uintptr_t)fp;
     if (__builtin_expect(barrier_stats, 0)) {
         uint64_t t0 = now_ns();
-        uint64_t obj = pages_block_of(a);
+        if (heap_check) pages_check_write(a);
         uint64_t t1 = now_ns();
-        while (!GC_Impl_Pages_TopMark_write3r(pages_pcp(), obj, (a - obj) / 8, (uint64_t)val)) {
+        while (!GC_Impl_Pages_TopMark_write3s(pages_pcp(), a, (uint64_t)val)) {
             stat_pages_grows++;
             pages_grow_table();
         }
@@ -2201,9 +2226,8 @@ static int pages_write(value *fp, value val) {
         bar_write_ns += t2 - t1;
         return 0;
     }
-    uint64_t obj = pages_block_of(a);
-    if (__builtin_expect(heap_check, 0)) pages_check_field(a, obj);
-    while (!GC_Impl_Pages_TopMark_write3r(pages_pcp(), obj, (a - obj) / 8, (uint64_t)val)) {
+    if (__builtin_expect(heap_check, 0)) pages_check_write(a);
+    while (!GC_Impl_Pages_TopMark_write3s(pages_pcp(), a, (uint64_t)val)) {
         stat_pages_grows++;
         pages_grow_table();
     }
