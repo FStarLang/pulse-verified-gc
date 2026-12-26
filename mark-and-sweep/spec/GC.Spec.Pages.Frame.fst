@@ -177,12 +177,17 @@ let run_swept_frame (g g': heap) (pm pm': page_map) (i: nat{i < n_pages})
       FStar.Classical.forall_intro (FStar.Classical.move_requires (run_block_frame g g' i n))
     | _ -> ()
 
+/// A reserve page's shape also depends on the page before it: whether page `i`
+/// is the reserve's first page, which holds the header.
 let page_shape_frame (g g': heap) (pm pm': page_map) (i: nat{i < n_pages})
   : Lemma (requires kept_range g g' (page_base i) (page_base (span_end pm i)) /\
-                    entry pm' i == entry pm i /\ page_shape g pm i)
+                    entry pm' i == entry pm i /\ reserve_cont pm' i == reserve_cont pm i /\
+                    page_shape g pm i)
           (ensures page_shape g' pm' i)
   = match (entry pm i).kind with
-    | Free -> kept_hdr g g' (page_base i) (page_base (i + 1)) (page_base i)
+    | Free ->
+      page_base_mono i (i + 1);
+      kept_hdr g g' (page_base i) (page_base (i + 1)) (page_base i)
     | Pool c -> pool_shape_frame g g' i c
     | LargeHead n -> steps_to_frame g g' (page_base i) (page_base (i + n))
     | LargeCont -> ()
@@ -190,7 +195,8 @@ let page_shape_frame (g g': heap) (pm pm': page_map) (i: nat{i < n_pages})
 /// **A page whose entry and span are left alone keeps its clauses.**
 let page_local_frame (g g': heap) (pm pm': page_map) (i: nat{i < n_pages})
   : Lemma (requires kept_range g g' (page_base i) (page_base (span_end pm i)) /\
-                    entry pm' i == entry pm i /\ page_local g pm i)
+                    entry pm' i == entry pm i /\ reserve_cont pm' i == reserve_cont pm i /\
+                    page_local g pm i)
           (ensures page_local g' pm' i)
   = page_shape_frame g g' pm pm' i;
     run_swept_frame g g' pm pm' i;

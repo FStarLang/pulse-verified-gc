@@ -3,7 +3,9 @@
 /// ---------------------------------------------------------------------------
 ///
 /// What each kind of page holds, stated on the headers at fixed positions:
-///   - a free page is one blue block covering it;
+///   - a free page outside the reserve is one blue block covering it;
+///   - one blue block covers the whole reserve, from its first page to the end
+///     of the pages; its later pages have no header of their own;
 ///   - in a pool page of class `c`, each slot is free (one blue block of
 ///     `cls c` words) or used (a non-blue block of at most `cls c` words at
 ///     the slot start, then one blue filler for the rest of the slot), and
@@ -60,6 +62,11 @@ let blue_block (g: heap) (a: nat) (w: pos) : prop =
 let free_page_shape (g: heap) (i: nat) : prop =
   blue_block g (page_base i) page_wsize
 
+/// The reserve, when page `i` is its first page: one blue block over pages
+/// `i` to the last.
+let reserve_shape (g: heap) (i: nat{i < n_pages}) : prop =
+  blue_block g (page_base i) ((n_pages - i) * page_wsize)
+
 /// A free slot: one blue block filling the slot.
 let slot_free (g: heap) (i: nat) (c: nat{c < n_cls}) (k: nat) : prop =
   blue_block g (slot_base i c k) (cls c)
@@ -85,7 +92,9 @@ let run_shape (g: heap) (i: nat) (n: pos) : prop =
 
 let page_shape (g: heap) (pm: page_map) (i: nat{i < n_pages}) : prop =
   match (entry pm i).kind with
-  | Free -> free_page_shape g i
+  | Free ->
+    if reserved pm i then (if reserve_cont pm i then True else reserve_shape g i)
+    else free_page_shape g i
   | Pool c -> pool_shape g i c
   | LargeHead n -> run_shape g i n
   | LargeCont -> True
@@ -119,6 +128,14 @@ let free_page_steps (g: heap) (i: nat{i < n_pages})
   = page_base_mono i (i + 1);
     FStar.Math.Lemmas.distributivity_add_left i 1 page_bytes;
     block_steps g (page_base i) page_wsize
+
+let reserve_steps (g: heap) (i: nat{i < n_pages})
+  : Lemma (requires reserve_shape g i)
+          (ensures steps_to g (page_base i) (page_base n_pages))
+  = page_base_mono i n_pages;
+    FStar.Math.Lemmas.distributivity_sub_left n_pages i page_bytes;
+    FStar.Math.Lemmas.paren_mul_right (n_pages - i) page_wsize 8;
+    block_steps g (page_base i) ((n_pages - i) * page_wsize)
 
 #push-options "--z3rlimit 20"
 let slot_steps (g: heap) (i: nat{i < n_pages}) (c: nat{c < n_cls}) (k: nat{k < n_slots c})
@@ -166,7 +183,7 @@ let page_steps (g: heap) (pm: page_map) (i: nat{i < n_pages})
   : Lemma (requires map_ok pm /\ walk_page pm i /\ page_shape g pm i)
           (ensures steps_to g (page_base i) (page_base (i + span pm i)))
   = match (entry pm i).kind with
-    | Free -> free_page_steps g i
+    | Free -> if reserved pm i then reserve_steps g i else free_page_steps g i
     | Pool c -> pool_steps g i c
     | LargeHead n -> ()
     | LargeCont -> ()

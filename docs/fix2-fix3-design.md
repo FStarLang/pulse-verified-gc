@@ -676,3 +676,57 @@ change; then Fix 3.
 
 Rules as before: one heavy job at a time, `caffeinate -i`, AC power, load
 below 3.5 at each start, recorded.
+
+### 6. Plan for 3A: set up a page when it is first needed (2026-12-25)
+
+**Status:** steps 1 and 2 done 2026-12-26. 16 modules of ours still have open proofs (step 3; they were 19 after step 1). The four Top modules pass unedited, but against those 16 with their proofs skipped. Line numbers are at de463ae4.
+
+**Changed on 2026-12-26:** one reserve block instead of blocks of at most 255 pages. The frontier is a mark in the page map, not a new state cell.
+
+#### Where the extra memory comes from
+- `GC.Impl.Pages.Init.fst:83-96`: start-up writes one free-page header in every 32 KiB page. Each write makes one 4 KiB OS page resident, so 1/8 of the heap.
+- `GC.Impl.Pages.State.fst:873` (`reset_state`): one 48-byte record per page. 0.4 MiB for a 256 MiB heap. 3A keeps this.
+- The heap itself is `calloc`'d (`alloc_gen.c:746`), so an untouched page costs nothing.
+
+#### What changes at run time
+1. A `Free` page can be in the reserve. The mark is its `nfree` field: 1 in the reserve, 0 otherwise. Today `nfree` is 0 on every free page, and nothing reads it there.
+2. The reserve is a suffix of the pages. The frontier is its first page.
+3. One blue block covers the whole reserve. Its header is `bhdr` (up to 2^54 words). `heap_size < 2^57` bytes, so it always fits.
+4. Start-up writes that one header and the tail's. Every page starts in the reserve.
+5. When the allocator picks the first reserve page, it first carves it: write that page's free header, write a header for the rest at the next page if there is one, and clear the page's mark.
+6. A large run carves every reserve page it needs. The search returns the lowest run, so it starts at or below the frontier.
+7. After carving, today's `acquire` and `new_run` run unchanged.
+8. The sweep's `span` of the first reserve page is the whole reserve, so the sweep loops jump to the end there. That is one small change in `Sweep` and `SweepInc`.
+
+#### Design rules that keep GC.Spec.Top.* untouched
+- Reserve pages keep kind `Free` and `swept = true` (`PagesFits.fst:60`, `PWPages.fst:61`, `free_ok`).
+- `Init.init_heap`, `init_state`, `init_all_blue` and `init_alloc_pre` keep their names and types. `pstate` and `page_info` gain no field.
+- The first reserve page is a walk page, and its `span` is the reserve. The later ones are not walk pages. So `shape_ok`, `page_local`, `page_steps` and `walk_pages_reached` keep their text, and pool and run pages need no new hypothesis (`PagesFree.fst:79-114`).
+- `small_alloc_as` changes the kind of one page only (`PWPages.fst:80`). `no_fit` keeps its text.
+
+#### Files (all ours)
+- Spec, `GC.Spec.Pages.*`: `Map`, `Shape`, `Init`, `Frame`, `Pool`, `NewRun`, `Alloc`; a new `Carve`; then re-proof, with edits where needed, in the sweep, `MidSweep*`, `AllocPhase`, `GcCorrect` and witness modules.
+- Impl, `GC.Impl.Pages.*`: `State`, `Init`, `Pool`, `Large`, `Sweep`, `SweepInc`; then `TopRt` and the witnesses.
+- C: only the regenerated snapshot. `VERGC_PAGES_W_LEN` stays 272, since there is no new cell. `pages_room_low` counts by kind, so it needs no change.
+
+#### Order of work, with a stop after each step
+1. **Spec shape and init.** New reserve shape, `init_heap`, and `init_pages_ok` with a witness. Then re-check `Top.PagesFree`, `PagesFits`, `PagesInst` and `PWPages` unedited. **If one fails and only an edit to it would help, stop and ask.**
+2. **Carve.** Prove it keeps the invariant in all three phases, with a witness in each: one page, a run across the frontier, and the last page of the reserve. Done in two layers, because the allocator will call `Carve` and the marking and sweeping invariants are defined above the allocator:
+   - `Carve` (below `Pool`): `carve` for one page, `carve_to` for several; `carve_ok`, `carve_to_ok` for `pages_ok`; `carved` for what is left alone.
+   - `CarvePhases` (above `MidSweepAlloc`): `carve_phase`, `carve_to_phase` for `inv_sw` in every phase.
+   - `CarveWitness`: `one_page`, `run_across`, `last_page`, each in every phase, on a heap of at least 4 pages.
+   - `Frame.page_shape_frame`, `page_local_frame`, `Step.map_ok_same_kinds` and `others_local` gained a hypothesis about the reserve.
+3. **Allocator and dependents.** Then every Top module, unedited.
+4. **Pulse code**, extraction, and a review of the snapshot diff.
+5. **Build and tests:** integration runs in stw and incremental with `VERGC_CHECK_HEAP` 0 and 1, livegraph's minimum heap, and the full testsuite in both modes.
+6. **Benchmark** against this baseline: same programs, old and new pages binaries interleaved.
+
+#### Proof rules
+- No admits or assumes. rlimit at most 40, each proof under 75% of its limit.
+- Seeds 0, 1 and 2, no retries, with `--force` and a non-zero goal count.
+- No theorem's text is weakened. `pages_ok` itself does change: a free page may lie inside the reserve block.
+
+#### Risks
+- `pages_ok` and the page shape are used in about 30 of our spec modules. This is the main cost.
+- Top proofs may fail even with unchanged text. Step 1 tests this early.
+- Allocation gets one extra branch, plus two header writes per page the first time it is used.

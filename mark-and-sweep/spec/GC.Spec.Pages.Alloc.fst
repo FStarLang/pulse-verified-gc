@@ -380,28 +380,21 @@ let init_hdr (g: heap) (x: obj_addr)
     objects_steps_to g' zero_addr x;
     hd_address_spec x;
     steps_to_refl g' (U64.v zero_addr);
-    Init.init_steps g 0 (U64.v (hd_address x));
+    Init.init_steps g (U64.v (hd_address x));
     tag_of_object_spec x g';
-    let h = U64.v (hd_address x) in
+    pages_end_bound ();
     FStar.Math.Lemmas.pow2_lt_compat 54 20;
     FStar.Math.Lemmas.pow2_lt_compat 64 20;
-    eliminate exists (j': nat). 0 <= j' /\ j' <= n_pages /\ h == page_base j'
-    with begin
-      if j' < n_pages then begin
-        Init.init_page g j';
-        assert (hd_address x == Init.page_addr j');
-        cls_bounds 0;
-        makeHeader_getTag (U64.uint_to_t (page_wsize - 1)) Blue 0UL
-      end else begin
-        pages_end_bound ();
-        page_base_aligned n_pages;
-        assert (heap_size % 8 == 0);
-        FStar.Math.Lemmas.lemma_mod_sub_distr heap_size pages_end 8;
-        Init.tail_bound ();
-        Init.init_tail g;
-        assert (hd_address x == Init.tail_addr ());
-        makeHeader_getTag (U64.uint_to_t (Init.tail_w - 1)) Blue 0UL
-      end
+    if n_pages > 0 && U64.v (hd_address x) = page_base 0 then begin
+      Init.init_reserve g;
+      assert (hd_address x == Init.page_addr 0);
+      Init.reserve_w_bound ();
+      GC.Spec.Pages.Blocks.bhdr_spec Init.reserve_w
+    end else begin
+      Init.tail_bound ();
+      Init.init_tail g;
+      assert (hd_address x == Init.tail_addr ());
+      makeHeader_getTag (U64.uint_to_t (Init.tail_w - 1)) Blue 0UL
     end
 
 /// **Non-vacuity of the precondition**: the empty heap of pages meets it.
