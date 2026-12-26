@@ -5561,6 +5561,67 @@ GC_Impl_Pages_TopMark_write3(GC_Impl_Pages_TopMark_pcs c, uint64_t obj, uint64_t
   return GC_Impl_Pages_TopMark_write3r(&cp, obj, i, w);
 }
 
+KRML_NOINLINE
+
+bool GC_Impl_Pages_TopMark_write3s_slow(GC_Impl_Pages_TopMark_pcs *cp, uint64_t a, uint64_t w)
+{
+  GC_Impl_Pages_TopMark_pcs c = cp[0U];
+  bool rc;
+  if (GC_Impl_Pages_TopMinor_young_tr(w))
+  {
+    uint64_t old = read_word(c.heap, a);
+    rc = !GC_Impl_Pages_TopMinor_young_tr(old);
+  }
+  else
+    rc = false;
+  size_t nv = c.tn[0U];
+  if (rc && !(nv < c.tcap))
+    return false;
+  else
+  {
+    uint8_t pcode = c.pr[0U];
+    bool marking = pcode == 1U;
+    uint64_t old = read_word(c.heap, a);
+    GC_Impl_Pages_TopMark_darken_if(c.heap, c.stk, c.ovr, marking, old);
+    write_word(c.heap, a, w);
+    if (rc)
+    {
+      c.tb[nv] = a;
+      c.tn[0U] = nv + (size_t)1U;
+      return true;
+    }
+    else
+      return true;
+  }
+}
+
+bool GC_Impl_Pages_TopMark_write3s(GC_Impl_Pages_TopMark_pcs *cp, uint64_t a, uint64_t w)
+{
+  GC_Impl_Pages_TopMark_pcs c = cp[0U];
+  uint8_t pcode = c.pr[0U];
+  bool marking = pcode == 1U;
+  if (marking)
+    return GC_Impl_Pages_TopMark_write3s_slow(cp, a, w);
+  else
+  {
+    bool rc;
+    if (GC_Impl_Pages_TopMinor_young_tr(w))
+    {
+      uint64_t old = read_word(c.heap, a);
+      rc = !GC_Impl_Pages_TopMinor_young_tr(old);
+    }
+    else
+      rc = false;
+    if (rc)
+      return GC_Impl_Pages_TopMark_write3s_slow(cp, a, w);
+    else
+    {
+      write_word(c.heap, a, w);
+      return true;
+    }
+  }
+}
+
 bool
 GC_Impl_Pages_TopMark_minor3(
   GC_Impl_Pages_TopMark_pcs c,

@@ -723,6 +723,12 @@ GC_Impl_Pages_TopMark_write3r(
 bool
 GC_Impl_Pages_TopMark_write3(GC_Impl_Pages_TopMark_pcs c, uint64_t obj, uint64_t i, uint64_t w);
 
+KRML_NOINLINE
+
+bool GC_Impl_Pages_TopMark_write3s_slow(GC_Impl_Pages_TopMark_pcs *cp, uint64_t a, uint64_t w);
+
+bool GC_Impl_Pages_TopMark_write3s(GC_Impl_Pages_TopMark_pcs *cp, uint64_t a, uint64_t w);
+
 bool
 GC_Impl_Pages_TopMark_minor3(
   GC_Impl_Pages_TopMark_pcs c,

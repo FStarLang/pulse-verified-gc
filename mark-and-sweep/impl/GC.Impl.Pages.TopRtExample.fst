@@ -11,8 +11,8 @@
 ///   - A = [1; 1], B = [1] and C = [B] allocated with a constant Fill
 ///     (`alloc_rt`); K, a closure with an infix header, by `alloc3`;
 ///   - the table moved from 16 to 32 words (`grow_rt`);
-///   - A.0 := B and B.0 := an infix pointer into K (`write3`, the barrier),
-///     roots [A];
+///   - A.0 := B by `write3`, the barrier given the block; B.0 := an infix
+///     pointer into K by `write3s`, the barrier given the slot; roots [A];
 /// then a whole cycle at once (`full_rt`: the start, one unbounded slice,
 /// the sweep to its end by `sweep_rt`), which does not fail (the nursery is
 /// empty).  Then a cycle step by step, with, in each phase, the program's
@@ -24,6 +24,14 @@
 /// which the model does not promise here, so from the first of them on the
 /// run goes on only while each collection succeeds; when all do, the
 /// result is true and the code's state represents an idle run.
+///
+/// `write3s` runs on three reachable states (model side:
+/// `GC.Spec.WriteSlotPagesExample`): above, idle, the fast path; in
+/// `slot_marking`, while marking, a white block to darken; in
+/// `slot_remembered`, a young block stored, the slot appended to the table.
+/// `slot_marking` is reached whenever `init_rt` returns true, and
+/// `slot_remembered` when `yalloc3` had room too; neither contract promises
+/// it.  The end theorems hold of both runs (`CodeEnd.pages_mark_end`).
 ///
 /// The witness run needs at least 12 pages and a nursery of at least 4
 /// words (`PWPre.pw_room`); both sizes are the platform's, so the example
@@ -77,6 +85,10 @@ module PAl = GC.Spec.Top.PagesAlloc
 module Ph = GC.Spec.Phase
 module MS = GC.Gen.MarkState
 module MSI = GC.Gen.Impl.MarkSlice
+module CE = GC.Spec.Top.CodeEnd
+module CEI = GC.Impl.CodeEnd
+module WS = GC.Spec.WriteSlotPagesExample
+module WTE = GC.Spec.WriteTableExample
 
 #set-options "--fuel 0 --ifuel 1 --z3rlimit 20"
 
@@ -390,6 +402,235 @@ fn fresh_rt (_: unit)
 }
 
 /// ---------------------------------------------------------------------------
+/// The first seven events, on a fresh state
+/// ---------------------------------------------------------------------------
+
+/// The address of field `i` of the block `o`, whose first field is at `obj`.
+fn slot_addr (g: erased SB.heap) (o: erased nat) (obj: U64.t) (i: U64.t{U64.v i < 2})
+  requires pure (WS.slot_at g o (U64.v i) /\ U64.v obj == Abs.pos o + 8)
+  returns a: hp_addr
+  ensures pure (U64.v a == Abs.pos (o + 1 + U64.v i))
+{
+  U64.add obj (U64.mul 8UL i)
+}
+
+/// **The sixth event by `TopMark.write3s`**: idle, the word not young, so the
+/// write takes the fast path; the infix pointer into K stored in B.0.
+fn slot_step5 (cp: R.ref PK.pcs) (ob: U64.t) (w: U64.t) (#c: erased PK.pcs)
+  requires R.pts_to cp c ** PK.crep3 c Incremental (PE.pre 5) **
+           pure (pw_room /\ SZ.v (reveal c).PK.tcap > 0 /\ U64.v ob == Abs.pos (xB ()) + 8 /\ w == W.concv (vK2 ()))
+  ensures R.pts_to cp c ** PK.crep3 c Incremental (PE.pre 6)
+{
+  WS.fast5 ();
+  PE.evs ();
+  PE.pre_step 5;
+  let a = slot_addr (CP.hof (CP.xc (PE.pre 5))) (hide (xB ())) ob 0UL;
+  let ok = PK.write3s cp a w #1.0R #c #Incremental #(PE.pre 5) (hide (xB ())) (hide 0) (hide (vK2 ()));
+  rewrite (if ok then PK.crep3 c Incremental (L.append (PE.pre 5) [EWrite (M.Major (xB ())) 0 (vK2 ())])
+           else PK.crep3 c Incremental (PE.pre 5))
+       as (PK.crep3 c Incremental (PE.pre 6))
+}
+
+/// The state after the seven events, its table of 32 words, and A's word.
+let seven_post (st: bool) (c: PK.pcs) (oa: U64.t) : slprop =
+  if st then PK.crep3 c Incremental (PE.pre 7) **
+             pure (SZ.v c.PK.tcap == 32 /\ oa == W.concv (vA ()) /\ U64.v oa == Abs.pos (xA ()) + 8)
+  else emp
+
+/// **The first seven events**, from a fresh state; false when `init_rt`
+/// refused to start.
+#push-options "--z3rlimit 40"
+fn seven (_: unit)
+  requires pure (pw_room)
+  returns r: (bool & (PK.pcs & U64.t))
+  ensures seven_post (fst r) (fst (snd r)) (snd (snd r))
+{
+  PE.evs ();
+  let r = fresh_rt ();
+  let st = fst r;
+  let c = snd r;
+  if st {
+    rewrite (if fst r then PK.crep3 (snd r) Incremental [] ** pure (SZ.v (snd r).PK.tcap == 16) else emp)
+         as (PK.crep3 c Incremental [] ** pure (SZ.v c.PK.tcap == 16));
+    CPE.pre0 ();
+    rewrite (PK.crep3 c Incremental []) as (PK.crep3 c Incremental (PE.pre 0));
+    PE.at_x ();
+    rep_eqs ();
+    one_not_young ();
+    // 0: A = [1; 1], a constant Fill
+    let oa = alloc_rt_step c 0 2UL 0UL (W.concv i1) (hide i1);
+    // 1: B = [1]
+    let ob = alloc_rt_step c 1 1UL 0UL (W.concv i1) (hide i1);
+    // 2: C = [B]
+    major_not_young (xB ()) ob;
+    let _oc = alloc_rt_step c 2 1UL 0UL ob (hide (vB ()));
+    // 3: K, a closure with an infix header at K.1 (`alloc3`)
+    let vk = V.alloc (W.concv i1) 3sz;
+    V.to_array_pts_to vk;
+    let ak = V.vec_to_array vk;
+    rewrite (A.pts_to (V.vec_to_array vk) (Seq.create (SZ.v 3sz) (W.concv i1)))
+         as (A.pts_to ak (Seq.create 3 (W.concv i1)));
+    ak.(1sz) <- W.concv iw;
+    CPE.words_k i1 iw;
+    let ok = CPE.alloc_step c 3 3UL 247UL ak (hide [i1; iw; i1]);
+    rewrite (A.pts_to ak (Seq.upd (Seq.create 3 (W.concv i1)) 1 (W.concv iw)))
+         as (A.pts_to (V.vec_to_array vk) (Seq.upd (Seq.create 3 (W.concv i1)) 1 (W.concv iw)));
+    V.to_vec_pts_to vk;
+    V.free vk;
+    // the table moved to 32 words (`grow_rt`); the old one is dropped
+    let vt = new_arr #U64.t 0UL 32sz;
+    let c2 = RT.grow_rt c (V.vec_to_array vt) 32sz;
+    drop_ (exists* tv. A.pts_to c.PK.tb tv);
+    // 4: A.0 := B
+    PE.ptr_word (xA ()) oa;
+    PE.ptr_word (xB ()) ob;
+    let oa' : obj_addr = oa;
+    CPE.write_step c2 4 oa' 0UL ob (hide (xA ())) (hide (vB ()));
+    // 5: B.0 := the infix pointer into K, by the barrier given the slot
+    PE.k2_word ok;
+    let mut cp = c2;
+    slot_step5 cp ob (U64.add ok 16UL);
+    // 6: roots [A]
+    CPE.roots_step c2;
+    fold (seven_post true c2 oa);
+    (true, (c2, oa))
+  } else {
+    rewrite (if fst r then PK.crep3 (snd r) Incremental [] ** pure (SZ.v (snd r).PK.tcap == 16) else emp)
+         as emp;
+    fold (seven_post false c 0UL);
+    (false, (c, 0UL))
+  }
+}
+#pop-options
+
+/// ---------------------------------------------------------------------------
+/// The barrier given the slot: marking, and a slot remembered
+/// ---------------------------------------------------------------------------
+
+/// The runs with the write.
+let es_mark () : GTot (list event) = L.append (WS.mk7 ()) [EWrite (M.Major (xA ())) 0 i1]
+let es_rem () : GTot (list event) = L.append (WTE.ps8 ()) [EWrite (M.Major (xA ())) 0 WTE.y0]
+
+/// What `slot_marking` leaves.
+let mark_post (c: PK.pcs) (ok: bool) : slprop =
+  if ok then PK.crep3 c Incremental (es_mark ()) **
+             pure (CE.end_ok CP.pc Incremental W.msize W.ywords (es_mark ()) /\ PE.nontrivial (CP.xc (PE.pre 7)))
+  else emp
+
+/// **A.0 := 1 while marking, by `TopMark.write3s`**: the seven events, then a
+/// cycle's start with the root A (the nursery is empty, so its collection
+/// does not fail), then the write, out of line: A.0 held B, white, which the
+/// barrier darkens (`WriteSlotPagesExample.mark7`).  False only when
+/// `init_rt` refused to start.
+#push-options "--z3rlimit 40"
+fn slot_marking (_: unit)
+  requires pure (pw_room)
+  returns r: (PK.pcs & bool)
+  ensures mark_post (fst r) (snd r)
+{
+  let r = seven ();
+  let st = fst r;
+  let c = fst (snd r);
+  let oa = snd (snd r);
+  rewrite (seven_post (fst r) (fst (snd r)) (snd (snd r))) as (seven_post st c oa);
+  if st {
+    unfold (seven_post true c oa);
+    PE.nontrivial7 ();
+    PE.start7 ();
+    PE.mr_ok7 oa;
+    let vfa = new_arr #U64.t 0UL TM.fsz;
+    let vq = new_arr #U64.t 0UL TM.fsz;
+    let vyr = new_arr #U64.t 0UL 0sz;
+    let vmr = new_arr #U64.t oa 1sz;
+    assert (pure (Seq.equal (Seq.create 0 0UL) Seq.empty));
+    let sd = PK.start3 c (V.vec_to_array vfa) (V.vec_to_array vq) (V.vec_to_array vyr) 0sz
+               (V.vec_to_array vmr) 1sz;
+    free_arr vfa;
+    free_arr vq;
+    free_arr vyr;
+    free_arr vmr;
+    rewrite (if sd then PK.crep3 c Incremental (L.append (L.append (PE.pre 7) [EMinor]) [EStart])
+             else PK.stopped3 c Incremental (L.append (PE.pre 7) [EMinor]))
+         as (PK.crep3 c Incremental (WS.mk7 ()));
+    RT.good_of c;
+    WS.mark7 ();
+    let a = slot_addr (CP.hof (CP.xc (WS.mk7 ()))) (hide (xA ())) oa 0UL;
+    let mut cp = c;
+    let ok = PK.write3s cp a (W.concv i1) #1.0R #c #Incremental #(WS.mk7 ()) (hide (xA ())) (hide 0) (hide i1);
+    rewrite (if ok then PK.crep3 c Incremental (L.append (WS.mk7 ()) [EWrite (M.Major (xA ())) 0 i1])
+             else PK.crep3 c Incremental (WS.mk7 ()))
+         as (PK.crep3 c Incremental (es_mark ()));
+    CEI.pages_mark_end c;
+    fold (mark_post c true);
+    (c, true)
+  } else {
+    unfold (seven_post false c oa);
+    fold (mark_post c false);
+    (c, false)
+  }
+}
+#pop-options
+
+/// What `slot_remembered` leaves: the run after the write, its slot in the
+/// remembered set, the end theorems.
+let rem_post (c: PK.pcs) (ok: bool) : slprop =
+  if ok then PK.crep3 c Incremental (es_rem ()) **
+             pure ((CP.xc (es_rem ())).w.crem == [(xA (), 0)] /\
+                   CE.end_ok CP.pc Incremental W.msize W.ywords (es_rem ()) /\ PE.nontrivial (CP.xc (PE.pre 7)))
+  else emp
+
+/// **A.0 := y by `TopMark.write3s`**, y a young block: the seven events, y
+/// holding 1 allocated (`yalloc3`, whose contract lets it fail), then the
+/// write, out of line, which appends the slot to the table.  False when
+/// `init_rt` refused to start or `yalloc3` found no room.
+#push-options "--z3rlimit 40"
+fn slot_remembered (_: unit)
+  requires pure (pw_room)
+  returns r: (PK.pcs & bool)
+  ensures rem_post (fst r) (snd r)
+{
+  let r = seven ();
+  let st = fst r;
+  let c = fst (snd r);
+  let oa = snd (snd r);
+  rewrite (seven_post (fst r) (fst (snd r)) (snd (snd r))) as (seven_post st c oa);
+  if st {
+    unfold (seven_post true c oa);
+    PE.nontrivial7 ();
+    RT.good_of c;
+    WTE.pey_ok (PE.pre 7);
+    let vf = new_arr (W.concv WTE.i1) 1sz;
+    CPE.words1 WTE.i1 (W.concv WTE.i1);
+    let o = PK.yalloc3 c 1UL 0UL (V.vec_to_array vf) (hide [WTE.i1]);
+    free_arr vf;
+    if (o = 0UL) {
+      drop_ (PK.crep3 c Incremental (PE.pre 7));
+      fold (rem_post c false);
+      (c, false)
+    } else {
+      rewrite (PK.crep3 c Incremental (L.append (PE.pre 7) [EYoungAlloc 1 0 [WTE.i1]]))
+           as (PK.crep3 c Incremental (WTE.ps8 ()));
+      WS.rem8 ();
+      WS.rem9 ();
+      let a = slot_addr (CP.hof (CP.xc (WTE.ps8 ()))) (hide (xA ())) oa 0UL;
+      let mut cp = c;
+      let ok = PK.write3s cp a (W.concv WTE.y0) #1.0R #c #Incremental #(WTE.ps8 ()) (hide (xA ())) (hide 0) (hide WTE.y0);
+      rewrite (if ok then PK.crep3 c Incremental (L.append (WTE.ps8 ()) [EWrite (M.Major (xA ())) 0 WTE.y0])
+               else PK.crep3 c Incremental (WTE.ps8 ()))
+           as (PK.crep3 c Incremental (es_rem ()));
+      CEI.pages_mark_end c;
+      fold (rem_post c true);
+      (c, true)
+    }
+  } else {
+    unfold (seven_post false c oa);
+    fold (rem_post c false);
+    (c, false)
+  }
+}
+#pop-options
+
+/// ---------------------------------------------------------------------------
 /// The example
 /// ---------------------------------------------------------------------------
 
@@ -504,53 +745,13 @@ fn toprt_example (_: unit)
   ensures ex_post ok
 {
   if (U64.lte 12UL (n_pages_u64 ()) && 4 <= W.ywords) {
-    PE.evs ();
-    let r = fresh_rt ();
+    let r = seven ();
     let st = fst r;
-    let c = snd r;
+    let c2 = fst (snd r);
+    let oa = snd (snd r);
+    rewrite (seven_post (fst r) (fst (snd r)) (snd (snd r))) as (seven_post st c2 oa);
     if st {
-      rewrite (if fst r then PK.crep3 (snd r) Incremental [] ** pure (SZ.v (snd r).PK.tcap == 16) else emp)
-           as (PK.crep3 c Incremental [] ** pure (SZ.v c.PK.tcap == 16));
-      CPE.pre0 ();
-      rewrite (PK.crep3 c Incremental []) as (PK.crep3 c Incremental (PE.pre 0));
-      PE.at_x ();
-      rep_eqs ();
-      one_not_young ();
-      // 0: A = [1; 1], a constant Fill
-      let oa = alloc_rt_step c 0 2UL 0UL (W.concv i1) (hide i1);
-      // 1: B = [1]
-      let ob = alloc_rt_step c 1 1UL 0UL (W.concv i1) (hide i1);
-      // 2: C = [B]
-      major_not_young (xB ()) ob;
-      let _oc = alloc_rt_step c 2 1UL 0UL ob (hide (vB ()));
-      // 3: K, a closure with an infix header at K.1 (`alloc3`)
-      let vk = V.alloc (W.concv i1) 3sz;
-      V.to_array_pts_to vk;
-      let ak = V.vec_to_array vk;
-      rewrite (A.pts_to (V.vec_to_array vk) (Seq.create (SZ.v 3sz) (W.concv i1)))
-           as (A.pts_to ak (Seq.create 3 (W.concv i1)));
-      ak.(1sz) <- W.concv iw;
-      CPE.words_k i1 iw;
-      let ok = CPE.alloc_step c 3 3UL 247UL ak (hide [i1; iw; i1]);
-      rewrite (A.pts_to ak (Seq.upd (Seq.create 3 (W.concv i1)) 1 (W.concv iw)))
-           as (A.pts_to (V.vec_to_array vk) (Seq.upd (Seq.create 3 (W.concv i1)) 1 (W.concv iw)));
-      V.to_vec_pts_to vk;
-      V.free vk;
-      // the table moved to 32 words (`grow_rt`); the old one is dropped
-      let vt = new_arr #U64.t 0UL 32sz;
-      let c2 = RT.grow_rt c (V.vec_to_array vt) 32sz;
-      drop_ (exists* tv. A.pts_to c.PK.tb tv);
-      // 4: A.0 := B
-      PE.ptr_word (xA ()) oa;
-      PE.ptr_word (xB ()) ob;
-      let oa' : obj_addr = oa;
-      CPE.write_step c2 4 oa' 0UL ob (hide (xA ())) (hide (vB ()));
-      // 5: B.0 := the infix pointer into K
-      PE.k2_word ok;
-      let ob' : obj_addr = ob;
-      CPE.write_step c2 5 ob' 0UL (U64.add ok 16UL) (hide (xB ())) (hide (vK2 ()));
-      // 6: roots [A]
-      CPE.roots_step c2;
+      unfold (seven_post true c2 oa);
       PE.start7 ();
       PE.mr_ok7 oa;
       // a whole cycle at once (`full_rt`), on the roots [A]; the nursery is
@@ -573,8 +774,7 @@ fn toprt_example (_: unit)
       // then a cycle step by step, with a minor collection in each phase
       stepwise c2
     } else {
-      rewrite (if fst r then PK.crep3 (snd r) Incremental [] ** pure (SZ.v (snd r).PK.tcap == 16) else emp)
-           as emp;
+      unfold (seven_post false c2 oa);
       fold (ex_post false);
       false
     }
