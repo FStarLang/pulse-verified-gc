@@ -66,6 +66,7 @@ let names_18 () : Lemma (requires pw_room /\ cok) (ensures enamed (wv (x18 ())) 
     en_l1 (wd (x18 ()) (d18 ())) iw;
     enamed_wd (x18 ()) (d18 ()) e18
 
+#restart-solver
 let names_19 () : Lemma (requires pw_room /\ cok) (ensures enamed (wv (x19 ())) (e19 ()))
   = c19 (); nice_y (); distinct ();
     let x = x19 () in

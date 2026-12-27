@@ -2,7 +2,7 @@
 
 Branch `sheera/runtime-select`, tip 8ac037ce plus uncommitted comment fixes.
 Fix 2 is implemented for first-fit (see "FF bridge results") and for pages
-(see "Pages bridge results"); Fix 3 is design only.  Line numbers in the older sections are those of the working
+(see "Pages bridge results"); Fix 3 steps 1 to 3 (the spec) are done, the Pulse code is not (Fix 3, section 6).  Line numbers in the older sections are those of the working
 tree on 2026-12-23.  "Measured" means measured on 21-22 Dec
 (scratchpad `bench`, `bench2`, `bench3`), or on 24 Dec where the text says
 so; "guess" marks an estimate.
@@ -679,7 +679,7 @@ below 3.5 at each start, recorded.
 
 ### 6. Plan for 3A: set up a page when it is first needed (2026-12-25)
 
-**Status:** steps 1 and 2 done 2026-12-26. 16 modules of ours still have open proofs (step 3; they were 19 after step 1). The four Top modules pass unedited, but against those 16 with their proofs skipped. Line numbers are at de463ae4.
+**Status:** steps 1, 2 and 3 done (step 3 on 2026-12-27). The spec is proved; step 4 (Pulse) is not started. Two Top modules got one `#restart-solver` line each; no other Top text changed. Results, and one failure that predates Fix 3, are under "Step 3 results" below. Line numbers are at de463ae4.
 
 **Changed on 2026-12-26:** one reserve block instead of blocks of at most 255 pages. The frontier is a mark in the page map, not a new state cell.
 
@@ -716,16 +716,69 @@ below 3.5 at each start, recorded.
    - `CarvePhases` (above `MidSweepAlloc`): `carve_phase`, `carve_to_phase` for `inv_sw` in every phase.
    - `CarveWitness`: `one_page`, `run_across`, `last_page`, each in every phase, on a heap of at least 4 pages.
    - `Frame.page_shape_frame`, `page_local_frame`, `Step.map_ok_same_kinds` and `others_local` gained a hypothesis about the reserve.
-3. **Allocator and dependents.** Then every Top module, unedited.
+3. **Allocator and dependents.** Then every Top module. Done; Top needed two `#restart-solver` lines (see "Step 3 results").
    - `Ready` (below `Pool`): `ready g pm i k` writes one header, for the reserve that is left at page `i + k`, when the pages taken include the reserve's first pages and some are left. Otherwise it writes nothing.
    - The allocator does not call `carve_to`. `acquire` and the new run overwrite the headers and map entries of the pages they take, so carving those first would be wasted writes. The proofs still go through the carved heap (`Ready.cut`): the taken pages end up the same from either heap (`Pool.acquire_cut`, `NewRun.new_run_cut`).
-   - The result of `acquire` and of a new run is the same state as before the change, plus that one header. This is why Top's text needed no edit.
+   - The result of `acquire` and of a new run is the same state as before the change, plus that one header. This is why no statement or proof text in Top needed an edit.
    - `CarvePhases` is not used by the allocator. Marking and sweeping are covered by the existing recolour and graft arguments (`Recolour.ready_paint`, `Graft.ready_graft`).
    - `ReadyWitness`: `small_from_reserve`, `run_from_both` (one ordinary free page and one from the reserve), `run_takes_all`, each through the allocator's own call in every phase, on a heap of at least 4 pages.
    - `CarveWitness` and `ReadyWitness` are now in the root `Makefile`'s `ROOT_MODULES`. Nothing imports them, so `make verify` did not check `CarveWitness` before.
 4. **Pulse code**, extraction, and a review of the snapshot diff.
 5. **Build and tests:** integration runs in stw and incremental with `VERGC_CHECK_HEAP` 0 and 1, livegraph's minimum heap, and the full testsuite in both modes.
 6. **Benchmark** against this baseline: same programs, old and new pages binaries interleaved.
+
+#### Step 3 results (2026-12-27)
+**Runs.** Seeds 0, 1 and 2, no retries, results forced, 2 jobs.
+
+| Run | Seed 0 | Seed 1 | Seed 2 |
+|---|---|---|---|
+| Checkpoint 320f01a5, 205 modules | 205 pass, 50,409 goals | 205 pass, 50,409 goals | 204 pass, 50,240 goals |
+| With the two lines: the two Top modules and their importers, 57 modules | 57 pass, 14,391 goals | 57 pass, 14,391 goals | 56 pass, 14,372 goals |
+
+- The seed 2 failure in the first run was `Top.PagesMinor.live_in_use`. It passes with its line.
+- The seed 2 failure in the second run is `GC.Impl.FFForward.forward_if_minor`. It predates Fix 3 (below).
+- No module had zero goals.
+
+**The two `#restart-solver` lines.** One is before `live_in_use` in `GC.Spec.Top.PagesMinor`, one before `names_19` in `GC.Spec.Top.PWNamesS`. The solver carries state from the earlier proofs of a module into the next one. After Fix 3 that made `live_in_use` fail at seed 2 and took `names_19` just over 75% at seed 0. The line starts the proof with a fresh solver. It changes no statement and no proof step. Limit used, of 40:
+
+| Proof | Sources | Seed 0 | Seed 1 | Seed 2 |
+|---|---|---|---|---|
+| `live_in_use` | before Fix 3 (de463ae4) | not measured | not measured | 2.974 |
+| | checkpoint | 3.451 | 7.105 | failed |
+| | with the line | 2.888 | 7.617 | 6.563 |
+| `names_19` | before Fix 3 (de463ae4) | 18.930 | 22.367 | 18.957 |
+| | checkpoint | 30.051 (75.1%) | 22.154 | 21.740 |
+| | with the line | 19.092 | 19.136 | 19.180 |
+
+Hiding the reserve clause or the reserve's block size in `Pages.Map` was tried first. It did not fix `live_in_use`, and was undone.
+
+**Proofs over 75% that predate Fix 3.** Before is de463ae4, after is step 3. The numbers are the same in both. Not edited.
+
+| Proof | Limit | Seed | Before | After |
+|---|---|---|---|---|
+| `Promote.Loop.forward_one_keeps` | 30 | 0 | 26.632 (89%) | 26.632 (89%) |
+| | | 1 | 22.744 (76%) | 22.744 (76%) |
+| `Top.CodeFFDup.tbl_covers_d` | 20 | 1 | 17.769 (89%) | 17.769 (89%) |
+| `Top.CodeFFDup.yrem_one` | 40 | 2 | 31.357 (78%) | 31.357 (78%) |
+| `Top.T1Phys.rints_upto` | 20 | 2 | 17.914 (90%) | 17.914 (90%) |
+| `Promote.Collect.infix_word` | 40 | 2 | 31.708 (79%) | 31.708 (79%) |
+
+**One failure that predates Fix 3, left for a separate fix.** `GC.Impl.FFForward.forward_if_minor` (limit 30) fails at seed 2, at the call to `not_minor_if_wosize_bounds_fail` (line 367). It fails at the same goal on de463ae4, on the checkpoint, and with the two lines. At seeds 0 and 1 it uses 26%, both on de463ae4 and with the two lines. The file has not changed since de463ae4.
+
+**Not checked until step 4.** 13 Pulse modules import the two Top modules, directly or not, and also need the Pulse page allocator, which step 4 changes:
+- `GC.Impl.Pages.Top`
+- `GC.Impl.Pages.TopMinor`
+- `GC.Impl.Pages.TopMark`
+- `GC.Impl.Pages.TopRt`
+- `GC.Impl.Pages.TopRtExample`
+- `GC.Impl.FFTop`
+- `GC.Impl.FFGen`
+- `GC.Impl.FFRt`
+- `GC.Impl.FFRtExample`
+- `GC.Gen.Impl.Extract`
+- `GC.Impl.CodeEnd`
+- `GC.Impl.CodeExample`
+- `GC.Impl.CodePagesExample`
 
 #### Proof rules
 - No admits or assumes. rlimit at most 40, each proof under 75% of its limit.
@@ -734,5 +787,5 @@ below 3.5 at each start, recorded.
 
 #### Risks
 - `pages_ok` and the page shape are used in about 30 of our spec modules. This is the main cost.
-- Top proofs may fail even with unchanged text. Step 1 tests this early.
+- Top proofs may fail even with unchanged text. Step 1 tests this early. This happened in step 3, to `live_in_use` at seed 2.
 - Allocation gets one extra branch, plus at most one header write each time it takes pages from the reserve.
