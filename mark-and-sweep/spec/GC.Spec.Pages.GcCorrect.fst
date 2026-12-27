@@ -285,8 +285,17 @@ let classify_page (g: heap) (st: pstate) (y: obj_addr) (j: nat{j < n_pages})
     assert (page_shape g st.pm j);
     match (entry st.pm j).kind with
     | Free ->
-      reached ();
-      MP.free_page_only g j b
+      (* the page's own block, or the reserve's, at its first page *)
+      GC.Spec.Pages.Carve.page_unit st.pm j;
+      eliminate exists (u: nat{u < n_pages}). GC.Spec.Pages.Carve.unit_holds st.pm u j
+      with begin
+        GC.Spec.Pages.Carve.unit_bytes st.pm u j;
+        assert (run_ok st.pm u);
+        assert (page_shape g st.pm u);
+        walk_pages_reached g st.pm u;
+        R.steps_to_det g (U64.v zero_addr) (page_base u) b;
+        MP.free_unit_only g st.pm u b
+      end
     | Pool c ->
       reached ();
       ST.slot0 j c;

@@ -231,7 +231,7 @@ let sweep_all_ready (g: heap)
         end
     in
     FStar.Classical.forall_intro blue;
-    let kinds (j: nat{j < n_pages}) : Lemma (entry init_state.pm j == free_entry)
+    let kinds (j: nat{j < n_pages}) : Lemma (entry init_state.pm j == reserve_entry)
       = ()
     in
     FStar.Classical.forall_intro kinds

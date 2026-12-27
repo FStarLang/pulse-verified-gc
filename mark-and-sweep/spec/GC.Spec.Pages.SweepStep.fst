@@ -39,6 +39,7 @@ module Seq = FStar.Seq
 module L = FStar.List.Tot
 module FLs = GC.Spec.FreeLists
 module R = GC.Spec.Pages.Replace
+module RL = GC.Spec.Pages.RunList
 module SU = GC.Spec.Pages.SweepUnits
 module NR = GC.Spec.Pages.NewRun
 module SP = GC.Spec.Pages.SweepPage
@@ -201,10 +202,14 @@ let relink_ok (g: heap) (st: pstate) (q: nat{q < n_pages}) (v: U64.t) (cs: list 
     in
     FStar.Classical.forall_intro loc
 
+/// What the sweep makes of a pool page: a pool page, or an ordinary free page
+/// (not one of the reserve).
+let pool_or_free (e: page_info) : prop = Pool? e.kind \/ (e.kind == Free /\ e.nfree == 0)
+
 /// A pool page swept into a pool page or a free page keeps the map well
 /// formed.
 let map_ok_pool (pm: page_map) (i: nat{i < n_pages}) (e: page_info)
-  : Lemma (requires map_ok pm /\ Pool? (entry pm i).kind /\ (Pool? e.kind \/ e.kind == Free) /\
+  : Lemma (requires map_ok pm /\ Pool? (entry pm i).kind /\ pool_or_free e /\
                     e.swept == true)
           (ensures map_ok (Seq.upd pm i e))
   = let pm' = Seq.upd pm i e in
@@ -426,6 +431,24 @@ let lg_min_pos () : Lemma (lg_min >= 2) = cls_bounds (n_cls - 1)
 let run_state (st: pstate) (pm': page_map) (fp': U64.t) : pstate =
   { st with pm = pm'; large = FLs.fls_set st.large 0 fp' }
 
+/// A swept run reaches an address from page `p` on: `p` is not in the
+/// reserve, which runs to the last page.
+let run_walk_page (pm: page_map) (p: nat{p < n_pages}) (h: nat)
+  : Lemma (requires map_ok pm /\ (entry pm p).kind =!= LargeCont /\ page_base p <= h /\ in_swept_run pm h)
+          (ensures walk_page pm p)
+  = eliminate exists (u: nat{u < n_pages}).
+      LargeHead? (entry pm u).kind /\ (entry pm u).swept /\
+      page_base u <= h /\ h < page_base (u + run_len (entry pm u).kind)
+    with begin
+      let n = run_len (entry pm u).kind in
+      assert (run_ok pm u);
+      RL.page_base_lt p (u + n);
+      assert (p < u + n);
+      assert (free_ok pm p);
+      if u < p then assert ((entry pm p).kind == LargeCont)
+      else assert (reserved pm p ==> reserved pm u)
+    end
+
 /// A block the run sweep lists is a listable free block of the new heap.
 let new_cell_core (g': heap) (pm': page_map) (p: nat{p < n_pages}) (e: nat) (y: obj_addr)
   : Lemma (requires shape_ok g' pm' /\ (entry pm' p).kind =!= LargeCont /\
@@ -438,6 +461,7 @@ let new_cell_core (g': heap) (pm': page_map) (p: nat{p < n_pages}) (e: nat) (y: 
                    is_blue y g' /\ large_listable g' pm' y)
   = let s = page_base p in
     let h = U64.v y - 8 in
+    run_walk_page pm' p h;
     walk_pages_reached g' pm' p;
     steps_to_trans g' (U64.v zero_addr) s h;
     R.block_before g' s h e;
@@ -585,7 +609,7 @@ let pool_own (g': heap) (pm1 pm2: page_map) (p: nat{p < n_pages})
                     (entry pm2 p).free_head == (entry pm1 p).free_head /\
                     (entry pm2 p).nfree == (entry pm1 p).nfree /\
                     pool_list_ok g' pm1 p /\ pool_white g' pm1 p /\ page_shape g' pm1 p /\
-                    ~(LargeHead? (entry pm1 p).kind))
+                    ~(LargeHead? (entry pm1 p).kind) /\ not (reserved pm1 p))
           (ensures page_local g' pm2 p)
   = ()
 
@@ -593,12 +617,18 @@ let pool_own (g': heap) (pm1 pm2: page_map) (p: nat{p < n_pages})
 let pool_own_of (g g': heap) (st: pstate) (p: nat{p < n_pages}) (c: nat{c < n_cls}) (e: page_info)
   : Lemma (requires marked_pool_page g st.pm p c /\ sweep_page_ok g st.pm p c g' e)
           (ensures page_local g' (push0 st p e).pm p /\ e.swept == true /\
-                   (Pool? e.kind \/ e.kind == Free) /\
+                   pool_or_free e /\
                    (forall (x: hp_addr). U64.v x < page_base p \/ U64.v x >= page_base (p + 1) ==>
                       read_word g' x == read_word g x))
   = push_entry st p e;
     pool_frame g g' p;
     pool_own g' (Seq.upd st.pm p e) (push0 st p e).pm p
+
+/// Every page but `p`, said two ways.
+let but_one (p: nat) (q: (j: nat{j < n_pages}) -> prop)
+  : Lemma (requires forall (j: nat{j < n_pages}). j < p \/ j >= p + 1 ==> q j)
+          (ensures forall (j: nat{j < n_pages}). j <> p ==> q j)
+  = ()
 
 /// The other pages keep their clauses.
 let others_pool (g g': heap) (pm pm': page_map) (p: nat{p < n_pages})
@@ -606,9 +636,11 @@ let others_pool (g g': heap) (pm pm': page_map) (p: nat{p < n_pages})
                     (forall (i: nat{i < n_pages}). page_local g pm i) /\
                     (forall (x: hp_addr). U64.v x < page_base p \/ U64.v x >= page_base (p + 1) ==>
                        read_word g' x == read_word g x) /\
+                    not (reserved pm' p) /\
                     (forall (j: nat{j < n_pages}). j <> p ==> entry pm' j == entry pm j))
           (ensures forall (j: nat{j < n_pages}). j <> p ==> page_local g' pm' j)
-  = GC.Spec.Pages.Step.others_local g g' pm pm' p (p + 1)
+  = GC.Spec.Pages.Step.others_local g g' pm pm' p (p + 1);
+    but_one p (page_local g' pm')
 
 /// The pages after a pool step.
 let pool_pages_core (g g': heap) (st: pstate) (p: nat{p < n_pages}) (e: page_info)
@@ -617,11 +649,11 @@ let pool_pages_core (g g': heap) (st: pstate) (p: nat{p < n_pages}) (e: page_inf
                     (forall (x: hp_addr). U64.v x < page_base p \/ U64.v x >= page_base (p + 1) ==>
                        read_word g' x == read_word g x) /\
                     page_local g' (push0 st p e).pm p /\ e.swept == true /\
-                    (Pool? e.kind \/ e.kind == Free))
+                    pool_or_free e)
           (ensures (let st' = push0 st p e in
                     shape_ok g' st'.pm /\ (forall (i: nat{i < n_pages}). page_local g' st'.pm i) /\
                     (forall (j: nat{j < n_pages}). j <> p ==> entry st'.pm j == entry st.pm j) /\
-                    (entry st'.pm p).swept == true /\ (entry st'.pm p).kind =!= LargeCont))
+                    (entry st'.pm p).swept == true /\ (entry st'.pm p).kind =!= LargeCont /\ not (reserved st'.pm p)))
   = let st' = push0 st p e in
     push_entry st p e;
     others_pool g g' st.pm st'.pm p;
@@ -638,7 +670,7 @@ let pool_pages (g g': heap) (st: pstate) (p: nat{p < n_pages}) (c: nat{c < n_cls
                     (forall (x: hp_addr). U64.v x < page_base p \/ U64.v x >= page_base (p + 1) ==>
                        read_word g' x == read_word g x) /\
                     (forall (j: nat{j < n_pages}). j <> p ==> entry st'.pm j == entry st.pm j) /\
-                    (entry st'.pm p).swept == true /\ (entry st'.pm p).kind =!= LargeCont))
+                    (entry st'.pm p).swept == true /\ (entry st'.pm p).kind =!= LargeCont /\ not (reserved st'.pm p)))
   = pool_own_of g g' st p c e;
     pool_pages_core g g' st p e
 
@@ -691,7 +723,7 @@ let pool_step (g: heap) (st: pstate) (p: nat{p < n_pages}) (c: nat{c < n_cls}) (
                     (forall (j: nat{j < n_pages}). j <> p ==> same_but_next (entry st.pm j) (entry st'.pm j)) /\
                     (forall (j: nat{j < n_pages}). j <> p /\ ~(entry st'.pm j == entry st.pm j) ==>
                        (exists (d: nat{d < n_cls}). has_free_slot st.pm d j)) /\
-                    (entry st'.pm p).swept == true /\ (entry st'.pm p).kind =!= LargeCont /\
+                    (entry st'.pm p).swept == true /\ (entry st'.pm p).kind =!= LargeCont /\ not (reserved st'.pm p) /\
                     SU.unit_ok g g' p 1))
   = SP.sweep_page_correct ();
     let (g', e) = SP.sweep_page g st.pm p in
@@ -720,8 +752,9 @@ let run_step (g: heap) (st: pstate) (p: nat{p < n_pages}) (n: pos) (cs: list obj
                     (forall (x: hp_addr). U64.v x < page_base p \/ U64.v x >= page_base (p + n) ==>
                        read_word g' x == read_word g x) /\
                     (forall (j: nat{j < n_pages}). j < p \/ j >= p + n ==> entry st'.pm j == entry st.pm j) /\
-                    (forall (j: nat{j < n_pages}). p <= j /\ j < p + n ==> (entry st'.pm j).swept == true) /\
-                    (entry st'.pm p).kind =!= LargeCont /\
+                    (forall (j: nat{j < n_pages}). p <= j /\ j < p + n ==>
+                       (entry st'.pm j).swept == true /\ not (reserved st'.pm j)) /\
+                    (entry st'.pm p).kind =!= LargeCont /\ not (reserved st'.pm p) /\
                     SU.unit_ok g g' p n))
   = SR.sweep_run_correct ();
     let (g', pm', fp') = SR.sweep_run g st.pm p (large_head st) in

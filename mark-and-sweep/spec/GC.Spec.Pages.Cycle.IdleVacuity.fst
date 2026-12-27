@@ -235,27 +235,44 @@ let before_idle (g: heap)
     fit_of_room (gF g) (sF g) (D.jc g)
 #pop-options
 
+/// The state the promotion starts from.
+let cs00 (g: heap{V.roomy}) : GTot (P.gstate pstate) =
+  { P.major = gF g; P.st = sF g; P.fwd = Promote.empty_forwarding; P.queue = Seq.empty }
+
+/// One root: the loop over the roots is one step.
+#push-options "--fuel 2 --ifuel 1"
+let roots_one (g: heap{V.roomy})
+  : Lemma
+          (ensures P.forward_roots PId.idle_tal NW.nur (cs00 g) NW.nroots 0 ==
+                   P.forward_one PId.idle_tal NW.nur (cs00 g) NW.nobj)
+  = NW.nur_facts ();
+    assert (Seq.length NW.nroots == 1);
+    assert (Seq.index NW.nroots 0 == NW.nobj);
+    let cs1 = P.forward_one PId.idle_tal NW.nur (cs00 g) NW.nobj in
+    assert (P.forward_roots PId.idle_tal NW.nur cs1 NW.nroots 1 == cs1)
+#pop-options
+
+/// The step forwards the object to the block the allocator returned.
+#push-options "--fuel 1 --ifuel 1 --z3rlimit 40"
+let one_fwd (g: heap{V.roomy})
+  : Lemma
+          (ensures (P.forward_one PId.idle_tal NW.nur (cs00 g) NW.nobj).P.fwd NW.nobj <> 0UL)
+  = NW.nur_facts ();
+    before_idle g;
+    idle_alloc_some (gF g) (sF g);
+    assert (~(is_infix_in_minor NW.nur NW.nobj));
+    assert (Promote.promoted_tag NW.nur NW.nobj == 0UL)
+#pop-options
+
 /// The roots forwarded: the object, to the block the allocator returned.
-#push-options "--fuel 2 --ifuel 1 --z3rlimit 40"
 let roots_fwd (g: heap)
   : Lemma (requires V.roomy)
           (ensures (let a = PId.idle_tal in
                     let cs0 : P.gstate pstate = { P.major = gF g; P.st = sF g; P.fwd = Promote.empty_forwarding;
                                                  P.queue = Seq.empty } in
                     (P.forward_roots a NW.nur cs0 NW.nroots 0).P.fwd NW.nobj <> 0UL))
-  = NW.nur_facts ();
-    before_idle g;
-    idle_alloc_some (gF g) (sF g);
-    let a = PId.idle_tal in
-    let cs0 : P.gstate pstate = { P.major = gF g; P.st = sF g; P.fwd = Promote.empty_forwarding;
-                                 P.queue = Seq.empty } in
-    assert (Seq.length NW.nroots == 1);
-    assert (Seq.index NW.nroots 0 == NW.nobj);
-    assert (P.forward_roots a NW.nur cs0 NW.nroots 0 ==
-            P.forward_roots a NW.nur (P.forward_one a NW.nur cs0 NW.nobj) NW.nroots 1);
-    assert (~(is_infix_in_minor NW.nur NW.nobj));
-    assert (Promote.promoted_tag NW.nur NW.nobj == 0UL)
-#pop-options
+  = roots_one g;
+    one_fwd g
 
 /// **The collection once idle promotes the nursery object**: it forwards
 /// it to a block of the major heap that was not in use before and is after

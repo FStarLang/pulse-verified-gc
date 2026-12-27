@@ -88,9 +88,10 @@ let sweep_page_ok (g: heap) (pm: page_map) (i: nat{i < n_pages}) (c: nat{c < n_c
      (forall (k: nat). k < n_slots c /\ ~(slot_used g i c k /\ color_at g (slot_base i c k) == Black) ==>
         slot_free g' i c k) /\
      pool_list_ok g' pm' i /\ pool_white g' pm' i) /\
-  (* a page with no survivor goes back as a free page *)
+  (* a page with no survivor goes back as an ordinary free page, not into the
+     reserve *)
   (~(exists (k: nat). k < n_slots c /\ slot_used g i c k /\ color_at g (slot_base i c k) == Black) ==>
-     e.kind == Free /\ free_page_shape g' i)
+     e.kind == Free /\ e.nfree == 0 /\ free_page_shape g' i)
 
 /// `f` sweeps one pool page correctly.
 let sweep_page_meets (f: heap -> page_map -> (i: nat{i < n_pages}) -> GTot (heap & page_info)) : prop =
@@ -129,14 +130,14 @@ let rec lchain (g: heap) (fp: U64.t) (xs: list obj_addr) (tl: U64.t) : Tot prop 
 let run_survivor (g: heap) (h: nat) (n: pos) (a: nat) : prop =
   run_block g h n a /\ color_at g a == Black
 
-/// The pages of the swept run, `h .. h + n - 1`: each is swept, and is a free
-/// page or a page of a run that lies inside them, with its shape and its
-/// swept clause (L2, L6, L7).
+/// The pages of the swept run, `h .. h + n - 1`: each is swept, and is an
+/// ordinary free page (not one of the reserve) or a page of a run that lies
+/// inside them, with its shape and its swept clause (L2, L6, L7).
 let run_pages_ok (g': heap) (pm': page_map) (h: nat) (n: pos) : prop =
   forall (j: nat{j < n_pages}). h <= j /\ j < h + n ==>
     (entry pm' j).swept == true /\
     (match (entry pm' j).kind with
-     | Free -> free_page_shape g' j
+     | Free -> not (reserved pm' j) /\ free_page_shape g' j
      | LargeHead m -> j + m <= h + n /\ run_shape g' j m /\ run_swept_ok g' pm' j
      | LargeCont -> (exists (u: nat{u < n_pages}). h <= u /\ u < j /\ in_run pm' u j)
      | Pool _ -> False)

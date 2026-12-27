@@ -34,6 +34,7 @@ open GC.Spec.Pages.Shape
 open GC.Spec.Pages.Inv
 open GC.Spec.Pages.Blocks
 open GC.Spec.Pages.Replace
+open GC.Spec.Pages.Ready
 
 module U64 = FStar.UInt64
 module Seq = FStar.Seq
@@ -45,6 +46,7 @@ module Pool = GC.Spec.Pages.Pool
 module LG = GC.Spec.Pages.Large
 module NR = GC.Spec.Pages.NewRun
 module Cells = GC.Spec.Pages.Cells
+module CV = GC.Spec.Pages.Carve
 
 #set-options "--fuel 0 --ifuel 1 --z3rlimit 20"
 
@@ -359,14 +361,54 @@ let pop_paint (g: heap) (ys xs: list obj_addr) (col: color) (st: pstate) (c: nat
 /// Taking a free page
 /// ---------------------------------------------------------------------------
 
-/// A free page is one free block the walk reaches.
+/// The reserve is one free block the walk reaches.
+let reserve_avoid (gw: heap) (st: pstate) (xs: list obj_addr) (f: nat{f < n_pages})
+  : Lemma (requires live_in gw xs /\ pages_ok gw st /\ CV.frontier st.pm f)
+          (ensures avoid_range xs (page_base f) (page_base n_pages))
+  = GC.Spec.Pages.Step.pages_ok_elim gw st;
+    CV.frontier_first st.pm f;
+    assert (page_shape gw st.pm f);
+    walk_pages_reached gw st.pm f;
+    CV.rest_w_bound f;
+    blue_avoid gw xs (page_base f)
+
+let in_reserve_avoid (gw: heap) (st: pstate) (xs: list obj_addr) (i: nat{i < n_pages})
+  : Lemma (requires live_in gw xs /\ pages_ok gw st /\ reserved st.pm i)
+          (ensures avoid_range xs (page_base i) (page_base (i + 1)))
+  = ok_map gw st;
+    CV.frontier_exists st.pm;
+    let f = CV.find_frontier st.pm 0 in
+    assert (f <= i);
+    reserve_avoid gw st xs f;
+    FStar.Math.Lemmas.lemma_mult_le_right page_bytes f i;
+    FStar.Math.Lemmas.lemma_mult_le_right page_bytes (i + 1) n_pages
+
+/// A free page lies in a free block the walk reaches: its own, or the
+/// reserve's.
 let free_page_avoid (gw: heap) (st: pstate) (xs: list obj_addr) (i: nat{i < n_pages})
   : Lemma (requires live_in gw xs /\ pages_ok gw st /\ (entry st.pm i).kind == Free)
           (ensures avoid_range xs (page_base i) (page_base (i + 1)))
   = GC.Spec.Pages.Step.pages_ok_elim gw st;
-    assert (page_shape gw st.pm i);
-    walk_pages_reached gw st.pm i;
-    blue_avoid gw xs (page_base i)
+    if reserved st.pm i then in_reserve_avoid gw st xs i
+    else begin
+      assert (page_shape gw st.pm i);
+      walk_pages_reached gw st.pm i;
+      FStar.Math.Lemmas.distributivity_add_left i 1 page_bytes;
+      blue_avoid gw xs (page_base i)
+    end
+
+/// The header `ready` writes is in the reserve, so it is not seen by the
+/// colours.
+let ready_paint (gw g: heap) (st: pstate) (ys xs: list obj_addr) (col: color) (i: nat) (k: pos{i + k <= n_pages})
+  : Lemma (requires live_in gw ys /\ pages_ok gw st /\ sub xs ys)
+          (ensures paint (ready g st.pm i k) xs col == ready (paint g xs col) st.pm i k)
+  = if takes st.pm i k && i + k < n_pages then begin
+      ok_map gw st;
+      assert (free_ok st.pm (i + k - 1));
+      free_page_avoid gw st ys (i + k);
+      page_base_mono (i + k) (i + k + 1);
+      paint_wr g xs col (page_base (i + k)) (CV.rest_hdr (i + k))
+    end
 
 #push-options "--fuel 1"
 let rec write_slots_paint (g: heap) (xs: list obj_addr) (col: color)
@@ -430,10 +472,14 @@ let small_paint (g: heap) (ys xs: list obj_addr) (col: color) (st: pstate) (wz: 
       else begin
         free_page_avoid gw st ys i;
         avoid_sub xs ys (page_base i) (page_base (i + 1));
-        pool_init_paint g xs col i c;
-        pool_init_paint g ys White i c;
+        let gr = ready g st.pm i 1 in
+        ready_paint gw g st ys xs col i 1;
+        ready_paint gw g st ys ys White i 1;
+        pool_init_paint gr xs col i c;
+        pool_init_paint gr ys White i c;
+        Pool.find_free_first st.pm 0;
         Pool.acquire_ok gw st i c;
-        let g1 = PI.pool_init g i c in
+        let g1 = PI.pool_init gr i c in
         let st1 = Pool.acq_state st i c in
         live_in_step gw (whiten g1 ys) ys;
         pop_paint g1 ys xs col st1 c wz
@@ -671,7 +717,8 @@ let large_paint (g: heap) (ys xs: list obj_addr) (col: color) (st: pstate) (wz: 
         free_pages_avoid gw st ys i k;
         avoid_sub xs ys (page_base i) (page_base (i + k));
         NR.pages_for_spec (wz + 1);
-        run_heap_paint g xs col i k wz h
+        ready_paint gw g st ys xs col i k;
+        run_heap_paint (ready g st.pm i k) xs col i k wz h
       end
 
 /// ---------------------------------------------------------------------------

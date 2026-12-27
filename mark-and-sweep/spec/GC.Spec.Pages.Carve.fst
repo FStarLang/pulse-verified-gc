@@ -82,6 +82,35 @@ let frontier_first (pm: page_map) (i: nat{i < n_pages})
           (ensures reserved pm i /\ not (reserve_cont pm i) /\ walk_page pm i)
   = if i > 0 then assert (not (reserved pm (i - 1)))
 
+/// Page `i` starts a unit of the walk that holds page `j`.
+let unit_holds (pm: page_map) (i: nat{i < n_pages}) (j: nat) : prop =
+  walk_page pm i /\ i <= j /\ j < i + span pm i /\ i + span pm i <= n_pages
+
+/// **Every page lies in a unit**: its own, its run's, or the reserve.
+let page_unit (pm: page_map) (j: nat{j < n_pages})
+  : Lemma (requires map_ok pm) (ensures exists (i: nat{i < n_pages}). unit_holds pm i j)
+  = assert (run_ok pm j /\ cont_ok pm j);
+    if walk_page pm j then assert (unit_holds pm j j)
+    else if (entry pm j).kind = LargeCont then
+      eliminate exists (u: nat{u < n_pages}). u < j /\ in_run pm u j
+      with begin
+        assert (run_ok pm u);
+        assert (unit_holds pm u j)
+      end
+    else begin
+      frontier_exists pm;
+      let f = find_frontier pm 0 in
+      frontier_first pm f;
+      assert (unit_holds pm f j)
+    end
+
+/// The byte offsets of the unit's pages.
+let unit_bytes (pm: page_map) (i: nat{i < n_pages}) (j: nat{j < n_pages})
+  : Lemma (requires unit_holds pm i j)
+          (ensures page_base i <= page_base j /\ page_base (j + 1) <= page_base (i + span pm i))
+  = FStar.Math.Lemmas.lemma_mult_le_right page_bytes i j;
+    FStar.Math.Lemmas.lemma_mult_le_right page_bytes (j + 1) (i + span pm i)
+
 /// ---------------------------------------------------------------------------
 /// Carving one page
 /// ---------------------------------------------------------------------------

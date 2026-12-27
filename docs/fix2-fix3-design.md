@@ -693,9 +693,9 @@ below 3.5 at each start, recorded.
 2. The reserve is a suffix of the pages. The frontier is its first page.
 3. One blue block covers the whole reserve. Its header is `bhdr` (up to 2^54 words). `heap_size < 2^57` bytes, so it always fits.
 4. Start-up writes that one header and the tail's. Every page starts in the reserve.
-5. When the allocator picks the first reserve page, it first carves it: write that page's free header, write a header for the rest at the next page if there is one, and clear the page's mark.
-6. A large run carves every reserve page it needs. The search returns the lowest run, so it starts at or below the frontier.
-7. After carving, today's `acquire` and `new_run` run unchanged.
+5. When the allocator takes the first reserve page, it writes one extra header: the smaller reserve's, at the next page, if there is one. (Changed in step 3: the taken page's own free header is not written first, since `acquire` overwrites it.)
+6. A large run takes every reserve page it needs, with one extra header after the run. The search returns the lowest run, so it starts at or below the frontier.
+7. After that header, today's `acquire` and `new_run` run unchanged. They overwrite the taken pages' map entries, which clears the marks.
 8. The sweep's `span` of the first reserve page is the whole reserve, so the sweep loops jump to the end there. That is one small change in `Sweep` and `SweepInc`.
 
 #### Design rules that keep GC.Spec.Top.* untouched
@@ -717,6 +717,12 @@ below 3.5 at each start, recorded.
    - `CarveWitness`: `one_page`, `run_across`, `last_page`, each in every phase, on a heap of at least 4 pages.
    - `Frame.page_shape_frame`, `page_local_frame`, `Step.map_ok_same_kinds` and `others_local` gained a hypothesis about the reserve.
 3. **Allocator and dependents.** Then every Top module, unedited.
+   - `Ready` (below `Pool`): `ready g pm i k` writes one header, for the reserve that is left at page `i + k`, when the pages taken include the reserve's first pages and some are left. Otherwise it writes nothing.
+   - The allocator does not call `carve_to`. `acquire` and the new run overwrite the headers and map entries of the pages they take, so carving those first would be wasted writes. The proofs still go through the carved heap (`Ready.cut`): the taken pages end up the same from either heap (`Pool.acquire_cut`, `NewRun.new_run_cut`).
+   - The result of `acquire` and of a new run is the same state as before the change, plus that one header. This is why Top's text needed no edit.
+   - `CarvePhases` is not used by the allocator. Marking and sweeping are covered by the existing recolour and graft arguments (`Recolour.ready_paint`, `Graft.ready_graft`).
+   - `ReadyWitness`: `small_from_reserve`, `run_from_both` (one ordinary free page and one from the reserve), `run_takes_all`, each through the allocator's own call in every phase, on a heap of at least 4 pages.
+   - `CarveWitness` and `ReadyWitness` are now in the root `Makefile`'s `ROOT_MODULES`. Nothing imports them, so `make verify` did not check `CarveWitness` before.
 4. **Pulse code**, extraction, and a review of the snapshot diff.
 5. **Build and tests:** integration runs in stw and incremental with `VERGC_CHECK_HEAP` 0 and 1, livegraph's minimum heap, and the full testsuite in both modes.
 6. **Benchmark** against this baseline: same programs, old and new pages binaries interleaved.
@@ -729,4 +735,4 @@ below 3.5 at each start, recorded.
 #### Risks
 - `pages_ok` and the page shape are used in about 30 of our spec modules. This is the main cost.
 - Top proofs may fail even with unchanged text. Step 1 tests this early.
-- Allocation gets one extra branch, plus two header writes per page the first time it is used.
+- Allocation gets one extra branch, plus at most one header write each time it takes pages from the reserve.

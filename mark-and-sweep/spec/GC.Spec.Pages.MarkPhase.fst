@@ -73,6 +73,21 @@ let free_page_only (g: heap) (i: nat{i < n_pages}) (h: nat)
       FStar.Math.Lemmas.distributivity_add_left i 1 page_bytes
     end
 
+/// The unit of a free page, or of the reserve, is one block.
+let free_unit_only (g: heap) (pm: page_map) (i: nat{i < n_pages}) (h: nat)
+  : Lemma (requires page_shape g pm i /\ (entry pm i).kind == Free /\ walk_page pm i /\
+                    steps_to g (page_base i) h /\ h < page_base (i + span pm i))
+          (ensures h == page_base i)
+  = if reserved pm i then begin
+      GC.Spec.Pages.Carve.rest_w_bound i;
+      steps_to_le g (page_base i) h;
+      if h > page_base i then begin
+        steps_to_refl g (page_base i);
+        R.block_before g (page_base i) (page_base i) h
+      end
+    end
+    else free_page_only g i h
+
 let slot0 (i: nat) (c: nat{c < n_cls}) : Lemma (slot_base i c 0 == page_base i) = ()
 
 let live_white (g: heap) (st: pstate) (x: obj_addr)
@@ -91,7 +106,7 @@ let live_white (g: heap) (st: pstate) (x: obj_addr)
     with begin
       assert (page_shape g st.pm i);
       match (entry st.pm i).kind with
-      | Free -> free_page_only g i h
+      | Free -> free_unit_only g st.pm i h
       | Pool c ->
         slot0 i c;
         SU.pool_pos_from g i c 0 h;
@@ -214,7 +229,7 @@ let small_swept (g: heap) (st: pstate) (wz: nat{wz + 1 <= small_max})
       else begin
         let st1 = Pool.acq_state st i c in
         upd_swept st.pm i (Pool.acq_entry st i c);
-        pop_swept (PI.pool_init g i c) st1 c wz
+        pop_swept (fst (Pool.acquire g st i c)) st1 c wz
       end
     end
 
