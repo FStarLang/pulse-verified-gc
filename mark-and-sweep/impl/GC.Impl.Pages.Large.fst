@@ -14,7 +14,8 @@
 ///     hint, counting the free pages in a row;
 ///   - `new_run`: `NewRun.new_run_as false`, those pages made a swept run with
 ///     the object first and the rest one free block;
-///   - `large_alloc`: `Alloc.large_alloc_as false`.
+///   - `large_alloc`: `Alloc.large_alloc_as false`; a run that takes pages from
+///     the reserve first leaves the smaller reserve its header (`Pool.ready`).
 ///
 /// The walk follows list 0 for at most `heap_words` cells, as the
 /// specification does, so it stops on a list that is cyclic.
@@ -50,6 +51,7 @@ module T = GC.Spec.Pages.Theorems
 module A = GC.Spec.Pages.Alloc
 module FLs = GC.Spec.FreeLists
 module PL = GC.Impl.Pages.Pool
+module RS = GC.Spec.Pages.Ready
 
 #set-options "--fuel 0 --ifuel 1 --z3rlimit 20"
 
@@ -643,7 +645,7 @@ let large_unfold (g: Base.heap) (st: pstate) (wz: nat{wz < pow2 54})
               let k = T.pages_for (wz + 1) in
               let i = NR.find_run st.pm k 0 in
               if i + k > n_pages then (g, st, 0UL)
-              else NR.new_run_as false g st i k wz))
+              else NR.new_run_as false (RS.ready g st.pm i k) st i k wz))
   = ()
 
 let fit_pre (g: Base.heap) (fp: U64.t) (w: nat) (prev c: U64.t)
@@ -699,6 +701,7 @@ fn large_alloc (heap: heap_t) (t: pstate_t) (wz: U64.t{U64.v wz < pow2 54})
     if (U64.gt k (U64.sub np i)) {
       0UL
     } else {
+      PL.ready heap t i k;
       new_run heap t i k wz
     }
   }

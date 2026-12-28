@@ -302,6 +302,7 @@ fn large_alloc_h (heap: heap_t) (t: pstate_t) (wz: U64.t{U64.v wz < pow2 54}) (v
     if (U64.gt k (U64.sub np i)) {
       0UL
     } else {
+      PL.ready heap t i k;
       new_run_h heap t i k wz vh
     }
   }
