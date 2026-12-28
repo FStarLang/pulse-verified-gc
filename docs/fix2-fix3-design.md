@@ -679,7 +679,7 @@ below 3.5 at each start, recorded.
 
 ### 6. Plan for 3A: set up a page when it is first needed (2026-12-25)
 
-**Status:** steps 1, 2 and 3 done (step 3 on 2026-12-27). The spec is proved; step 4 (Pulse) is not started. Two Top modules got one `#restart-solver` line each; no other Top text changed. Results, and one failure that predates Fix 3, are under "Step 3 results" below. Line numbers are at de463ae4.
+**Status:** steps 1 to 5 done (steps 3 and 4 on 2026-12-27, step 5 on 2026-12-28). The spec and the Pulse code are proved, the snapshot is extracted, and the tests pass; step 6 (benchmark) is not started. Two Top modules got one `#restart-solver` line each; no other Top text changed. Results are under "Step 3 results" (with one failure that predates Fix 3), "Step 4 results" and "Step 5 results" below. Line numbers are at de463ae4.
 
 **Changed on 2026-12-26:** one reserve block instead of blocks of at most 255 pages. The frontier is a mark in the page map, not a new state cell.
 
@@ -723,8 +723,8 @@ below 3.5 at each start, recorded.
    - `CarvePhases` is not used by the allocator. Marking and sweeping are covered by the existing recolour and graft arguments (`Recolour.ready_paint`, `Graft.ready_graft`).
    - `ReadyWitness`: `small_from_reserve`, `run_from_both` (one ordinary free page and one from the reserve), `run_takes_all`, each through the allocator's own call in every phase, on a heap of at least 4 pages.
    - `CarveWitness` and `ReadyWitness` are now in the root `Makefile`'s `ROOT_MODULES`. Nothing imports them, so `make verify` did not check `CarveWitness` before.
-4. **Pulse code**, extraction, and a review of the snapshot diff.
-5. **Build and tests:** integration runs in stw and incremental with `VERGC_CHECK_HEAP` 0 and 1, livegraph's minimum heap, and the full testsuite in both modes.
+4. **Pulse code**, extraction, and a review of the snapshot diff. Done (see "Step 4 results").
+5. **Build and tests:** integration runs in stw and incremental with `VERGC_CHECK_HEAP` 0 and 1, livegraph's minimum heap, and the full testsuite in both modes. Done (see "Step 5 results").
 6. **Benchmark** against this baseline: same programs, old and new pages binaries interleaved.
 
 #### Step 3 results (2026-12-27)
@@ -765,7 +765,7 @@ Hiding the reserve clause or the reserve's block size in `Pages.Map` was tried f
 
 **One failure that predates Fix 3, left for a separate fix.** `GC.Impl.FFForward.forward_if_minor` (limit 30) fails at seed 2, at the call to `not_minor_if_wosize_bounds_fail` (line 367). It fails at the same goal on de463ae4, on the checkpoint, and with the two lines. At seeds 0 and 1 it uses 26%, both on de463ae4 and with the two lines. The file has not changed since de463ae4.
 
-**Not checked until step 4.** 13 Pulse modules import the two Top modules, directly or not, and also need the Pulse page allocator, which step 4 changes:
+**Not checked until step 4** (all 13 checked there). 13 Pulse modules import the two Top modules, directly or not, and also need the Pulse page allocator, which step 4 changes:
 - `GC.Impl.Pages.Top`
 - `GC.Impl.Pages.TopMinor`
 - `GC.Impl.Pages.TopMark`
@@ -779,6 +779,78 @@ Hiding the reserve clause or the reserve's block size in `Pages.Map` was tried f
 - `GC.Impl.CodeEnd`
 - `GC.Impl.CodeExample`
 - `GC.Impl.CodePagesExample`
+
+#### Step 4 results (2026-12-27)
+**Runs.** Seeds 0, 1 and 2, no retries, results forced, 2 jobs. 36 modules: the changed Pulse modules, everything that imports them (the 13 above included), and five helper modules that had no cached result.
+
+| Seed | Modules | Goals | Proofs at 70% or more of their limit |
+|---|---|---|---|
+| 0 | 36 pass | 10,859 | none |
+| 1 | 36 pass | 10,859 | none |
+| 2 | 36 pass | 10,859 | none |
+
+- Two modules have zero goals, `GC.Impl.Pages` and `GC.Gen.Impl.Extract`. They only include or name other modules.
+- `Pages.Vacuity` has 9 failed goals. They are its `expect_failure` tests.
+- No admits or assumes. No edit to `GC.Spec.Top.*` or to Akhil's modules.
+- `Pool.ready` failed at seed 1 in an earlier run: F* unfolded both heaps to show them equal. A ghost step, `Pool.heap_as`, now carries the equality from a lemma. It adds no C code. All three seeds were run again after it.
+
+**Pulse changes**, all in `mark-and-sweep/impl/GC.Impl.Pages.*`:
+- `State`: `reset_state` writes the reserve mark (`nfree = 1`) on every page. `is_reserve` tests it.
+- `Init`: `put_reserve` writes the one reserve header. The loop over the pages is gone.
+- `Pool`: `ready` writes the smaller reserve's header. `acquire` calls it. `Large` and `AllocTagged` call it before a new run.
+- `Sweep`, `SweepInc`: at a reserve page the cursor goes to the end of the pages.
+- `Vacuity`: the start state's witness cites the reserve lemma.
+
+**Generated C.** Only `GC_Gen_Impl.c` changed, by 86 lines.
+
+| Function | Change |
+|---|---|
+| `reset_state` | `pnfree` is 1 instead of 0 |
+| `put_reserve` (new) | writes one blue header over all the pages, if there are any |
+| `init` | the loop is gone; calls `put_reserve` and `reset_state`, then writes the tail header as before |
+| `ready` (new) | when the last page taken is in the reserve and pages are left after it, writes the header of the smaller reserve |
+| `acquire` | calls `ready` for 1 page before `pool_init` |
+| `large_alloc_h` | calls `ready` for `k` pages before `new_run_h` |
+| `sweep_unit` | at a reserve page, returns the number of pages instead of the next page |
+| `in_heap`, `wr` | moved up, same text |
+| `page_hdr_u64` | `init`'s copy is gone; `sweep_page`'s copy, `page_hdr_u640`, takes its name |
+
+**C bridge.** `alloc_gen.c` needs no change. The words the sweep jumps over in the reserve still count in the `words_swept` statistic, as free pages did. Only the statistics print reads that number (`alloc_gen.c:569`); pacing does not. An incremental sweep slice is budgeted in steps, and the whole reserve is now one step.
+
+#### Step 5 results (2026-12-28)
+All with `VERGC_ALLOC=pages`, one heavy job at a time, under `caffeinate -i`, each part started on AC power with the load below 3.5. Old is the library built before Fix 3 (the 2026-12-25 baseline); new is the one built from the step 4 snapshot. Raw results: `~/Documents/bench-results/2026-12-28-fix3-step5`.
+
+**Build.** Passes. Of the 57 object files in `libasmrun.a`, only `GC_Gen_Impl_hooked.n.o` differs from the old library.
+
+**Integration tests.** All 8 runs pass: stw and incremental, with and without `VERGC_CHECK_HEAP=1`, bytecode and native.
+
+**Full OCaml testsuite** (without `VERGC_CHECK_HEAP=1`). 0 new failures in both modes. Both summaries are identical to the 2026-12-25 run.
+
+| Mode | Passed | Expected failures | New failures | Skipped | Time |
+|---|---|---|---|---|---|
+| stw | 2912 | 77 | 0 | 41 | 46 min |
+| incremental | 2912 | 77 | 0 | 41 | 67 min |
+
+**livegraph's minimum heap** (`1000000 4 4`, stw, one run each). Unchanged.
+
+| Heap (words) | Old | New |
+|---|---|---|
+| 12,582,912 | out of memory | out of memory |
+| 13,107,200 | out of memory | out of memory |
+| 13,631,488 | passes | passes |
+
+**Max RSS** (native, stw, 3 runs each, interleaved). Outputs are the same.
+
+| Program | Heap | Old | New |
+|---|---|---|---|
+| nbodies | 256 MiB | 39.1 MiB | 7.1-7.2 MiB |
+| fasta | 1 GiB | 157.9-158.0 MiB | 31.5 MiB |
+
+**Incremental run time: not measured under controlled load.** The incremental testsuite took 67 min, against 52 min on 2026-12-25; stw took 46 min against 45. The load was checked only when each suite started, not while it ran, so these times do not show whether Fix 3 changed the speed. The cause of the extra time is not known; other load on the Mac is a guess. A quick check of old against new in incremental mode, not a benchmark:
+- On five small programs (a one-line program, fasta, livegraph, count_change, quicksort), the numbers of cycles, mark slices and sweep slices and the words marked are the same.
+- livegraph had one new run of 38 s where the others took about 6 s. In five more runs each, old took 5.88-6.04 s and new 5.88-5.97 s, with about 11.5 billion instructions in every run.
+
+Step 6 measures the run times.
 
 #### Proof rules
 - No admits or assumes. rlimit at most 40, each proof under 75% of its limit.
