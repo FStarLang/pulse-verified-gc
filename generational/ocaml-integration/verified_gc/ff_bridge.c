@@ -389,16 +389,15 @@ static void ff_grow_table(void) {
  * allocates it at the first entry with size minor_heap_wsz / 8 and limit
  * = threshold; the entry made when it already holds size entries finds
  * limit == threshold, requests a minor collection and sets limit = end.
- * This runtime replaces caml_empty_minor_heap, so 4.14's clear_table
- * (limit = threshold) never runs: alloc_gen.c resets only ptr after a
- * minor collection, limit stays past the threshold, and every later fill
- * grows the table without a request.  So mode 0 requests once per run, at
- * the first time the table, since the last minor collection, holds more
- * than minor_heap_wsz / 8 slots.  The same here, with FFGen's table (tn
- * counts it from the last minor collection, minor_run resets it): once
- * per run, when tn first exceeds minor_heap_wsz / 8 (_minor_heap_wsz is
- * set once, before vergc_ff_init).  Only when the program will next poll
- * does the collection run; the table keeps growing until then (grow_rt).
+ * After every minor collection alloc_gen.c empties the table as 4.14's
+ * clear_table does (clear_remembered_tables: ptr = base, limit =
+ * threshold), so the next crossing requests again.  The same here, with
+ * FFGen's table (tn counts it from the last minor collection, minor_run
+ * resets it): a request when tn first exceeds minor_heap_wsz / 8 since the
+ * last minor collection (_minor_heap_wsz is set once, before
+ * vergc_ff_init; vergc_ff_minor re-arms the request).  Only when the
+ * program will next poll does the collection run; the table keeps growing
+ * until then (grow_rt).
  * ff_rt_threshold and ff_rt_crossed are declared with ff_c. */
 
 static void ff_rt_cross(void) {
@@ -476,6 +475,7 @@ bool vergc_ff_minor(const uint64_t *roots, value *const *locs, size_t n,
     if (ff_stats) { t1 = ff_now_ns(); fm_tn += *ff_c.tn; }
     bool ok = GC_Impl_FFRt_minor_rt(ff_c, fa, q, py_vals, k0);
     if (!ok) return ok;
+    ff_rt_crossed = 0;   /* the table is empty: the next crossing requests again */
     if (ff_stats) t2 = ff_now_ns();
     for (size_t i = 0; i < k0; i++) *py_locs[i] = (value)(uintptr_t)py_vals[i];
     if (ff_stats) t3 = ff_now_ns();

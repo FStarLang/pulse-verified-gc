@@ -8376,6 +8376,10 @@ load 2.8–3.5):
    - FFGen's table also grows by `grow_rt`'s doubling, not by 4.14's
      size-plus-reserve steps.  Only the table's memory differs; the
      schedule does not.
+   - (Superseded by #72: `alloc_gen.c`'s `clear_remembered_tables` now
+     empties `caml_ref_table` as `clear_table` does, `limit = threshold`
+     included, and `vergc_ff_minor` re-arms `ff_rt_crossed`.  Both modes
+     request after every crossing, as 4.14 does.)
 3. Unchanged: the record copy in `writegr`'s C text; mode 0's zeroing of
    the whole forwarding array.
 
