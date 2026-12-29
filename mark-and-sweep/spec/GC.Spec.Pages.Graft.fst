@@ -378,7 +378,8 @@ let cell_out (g: heap) (st: pstate) (pm: page_map) (y: obj_addr)
     let cs = Cells.walk g (Cells.large_head st) heap_words in
     Cells.cells_mem g (Cells.large_head st) cs y;
     hd_address_spec y;
-    run_block_out g st pm y
+    run_block_out g st pm y;
+    assert (RC.hx y + 8 == U64.v y /\ U64.v y < RC.hx y + whsize g y * 8)
 
 #push-options "--fuel 1"
 let rec last_mem (l: list obj_addr{Cons? l})
