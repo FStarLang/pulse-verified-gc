@@ -679,7 +679,7 @@ below 3.5 at each start, recorded.
 
 ### 6. Plan for 3A: set up a page when it is first needed (2026-12-25)
 
-**Status:** steps 1 to 5 done (steps 3 and 4 on 2026-12-27, step 5 on 2026-12-28). The spec and the Pulse code are proved, the snapshot is extracted, and the tests pass; step 6 (benchmark) is not started. Two Top modules got one `#restart-solver` line each; no other Top text changed. Results are under "Step 3 results" (with one failure that predates Fix 3), "Step 4 results" and "Step 5 results" below. Line numbers are at de463ae4.
+**Status:** all six steps done (steps 3 and 4 on 2026-12-27, step 5 on 2026-12-28, step 6 on 2026-12-29). The spec and the Pulse code are proved, the snapshot is extracted, the tests pass, and the benchmark shows no slowdown above 3% that repeats. Two Top modules got one `#restart-solver` line each; no other Top text changed. Results are under "Step 3 results" (with one failure that predates Fix 3), "Step 4 results", "Step 5 results" and "Step 6 results" below. Line numbers are at de463ae4.
 
 **Changed on 2026-12-26:** one reserve block instead of blocks of at most 255 pages. The frontier is a mark in the page map, not a new state cell.
 
@@ -725,7 +725,7 @@ below 3.5 at each start, recorded.
    - `CarveWitness` and `ReadyWitness` are now in the root `Makefile`'s `ROOT_MODULES`. Nothing imports them, so `make verify` did not check `CarveWitness` before.
 4. **Pulse code**, extraction, and a review of the snapshot diff. Done (see "Step 4 results").
 5. **Build and tests:** integration runs in stw and incremental with `VERGC_CHECK_HEAP` 0 and 1, livegraph's minimum heap, and the full testsuite in both modes. Done (see "Step 5 results").
-6. **Benchmark** against this baseline: same programs, old and new pages binaries interleaved.
+6. **Benchmark** against this baseline: same programs, old and new pages binaries interleaved. Done (see "Step 6 results").
 
 #### Step 3 results (2026-12-27)
 **Runs.** Seeds 0, 1 and 2, no retries, results forced, 2 jobs.
@@ -851,6 +851,53 @@ All with `VERGC_ALLOC=pages`, one heavy job at a time, under `caffeinate -i`, ea
 - livegraph had one new run of 38 s where the others took about 6 s. In five more runs each, old took 5.88-6.04 s and new 5.88-5.97 s, with about 11.5 billion instructions in every run.
 
 Step 6 measures the run times.
+
+#### Step 6 results (2026-12-29)
+Native, `VERGC_ALLOC=pages`, 5 runs per variant, interleaved, medians. Old is the 2026-12-25 baseline binaries (de463ae4); new is the same sources linked with this branch's runtime (snapshot 82a81d19). The OCaml instructions in each pair are the same. One timed run at a time, under `caffeinate -i`, on AC power. Load at each start: 2.23 to 3.43. All 160 runs passed, and old and new outputs are the same. Raw results: `~/Documents/bench-results/2026-12-29-fix3-step6`.
+
+**stw**
+
+| Program | Wall old (s) | Wall new (s) | Ratio | User CPU old (s) | User CPU new (s) | Ratio | Max RSS old (MiB) | Max RSS new (MiB) | Ratio |
+|---|---|---|---|---|---|---|---|---|---|
+| quicksort | 2.77 | 2.87 | 1.037 | 2.73 | 2.74 | 1.005 | 45.3 | 42.5 | 0.938 |
+| wmicro | 1.13 | 1.09 | 0.968 | 1.05 | 1.01 | 0.955 | 45.4 | 42.6 | 0.938 |
+| nbodies | 1.11 | 1.07 | 0.963 | 1.04 | 1.05 | 1.009 | 39.1 | 7.1 | 0.182 |
+| fasta | 0.52 | 0.43 | 0.833 | 0.39 | 0.36 | 0.915 | 158.0 | 31.5 | 0.200 |
+| count_change | 0.75 | 0.75 | 0.998 | 0.68 | 0.68 | 1.001 | 149.6 | 147.9 | 0.989 |
+| livegraph | 6.86 | 7.22 | 1.053 | 6.55 | 6.74 | 1.029 | 140.8 | 140.3 | 0.997 |
+| livemap | 4.64 | 4.60 | 0.991 | 4.48 | 4.48 | 1.001 | 171.5 | 167.5 | 0.976 |
+| binarytrees | 10.44 | 10.33 | 0.989 | 10.18 | 10.06 | 0.989 | 482.5 | 476.4 | 0.987 |
+
+**incremental**
+
+| Program | Wall old (s) | Wall new (s) | Ratio | User CPU old (s) | User CPU new (s) | Ratio | Max RSS old (MiB) | Max RSS new (MiB) | Ratio |
+|---|---|---|---|---|---|---|---|---|---|
+| quicksort | 3.05 | 3.05 | 0.999 | 3.02 | 3.02 | 0.999 | 45.3 | 42.5 | 0.938 |
+| wmicro | 1.26 | 1.26 | 1.003 | 1.23 | 1.24 | 1.004 | 45.4 | 42.6 | 0.937 |
+| nbodies | 1.05 | 1.06 | 1.016 | 1.02 | 1.05 | 1.029 | 39.1 | 7.1 | 0.182 |
+| fasta | 0.53 | 0.43 | 0.817 | 0.40 | 0.36 | 0.894 | 164.3 | 38.8 | 0.236 |
+| count_change | 0.76 | 0.77 | 1.014 | 0.69 | 0.69 | 0.999 | 149.9 | 148.3 | 0.989 |
+| livegraph | 5.44 | 5.39 | 0.990 | 5.32 | 5.29 | 0.994 | 129.7 | 127.7 | 0.984 |
+| livemap | 4.71 | 4.82 | 1.023 | 4.61 | 4.69 | 1.018 | 180.9 | 178.2 | 0.985 |
+| binarytrees | 11.48 | 11.39 | 0.992 | 11.24 | 11.13 | 0.990 | 485.4 | 479.6 | 0.988 |
+
+**Memory.** Lower in every program in both modes. nbodies is 39.1 against 7.1 MiB in both. fasta is 158.0 against 31.5 MiB in stw and 164.3 against 38.8 in incremental. The others drop by 0.3% to 6%.
+
+**Time.** fasta is 17-18% faster in wall time. Two programs were more than 3% slower in wall time in the 5 runs, both in stw:
+
+| Program | Ratio | Load at start, old | Load at start, new | Instructions, new/old |
+|---|---|---|---|---|
+| quicksort | 1.037 | 2.60, 2.59, 2.59, 2.78, 3.20 | 2.55, 2.55, 2.94, 2.94, 3.20 | 1.000 |
+| livegraph | 1.053 | 2.79, 2.86, 2.81, 2.92, 3.43 | 2.82, 2.67, 2.98, 2.83, 3.35 | 0.998 |
+
+The old and new times overlapped (livegraph: 6.46-7.43 s old, 6.45-7.49 s new), so these two were run again, 15 runs per variant with the same rules (load 2.23 to 3.41; `recheck/` in the raw results). Neither slowdown repeated:
+
+| Program | Wall old (s) | Wall new (s) | Ratio | User CPU ratio |
+|---|---|---|---|---|
+| quicksort | 2.69 | 2.68 | 0.997 | 0.995 |
+| livegraph | 6.37 | 6.40 | 1.004 | 1.007 |
+
+In incremental mode no program is more than 3% slower. The largest wall ratios are livemap (1.023) and nbodies (1.016; user CPU 1.029). These were not run again.
 
 #### Proof rules
 - No admits or assumes. rlimit at most 40, each proof under 75% of its limit.
