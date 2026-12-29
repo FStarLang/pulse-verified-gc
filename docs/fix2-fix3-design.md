@@ -2,7 +2,7 @@
 
 Branch `sheera/runtime-select`, tip 8ac037ce plus uncommitted comment fixes.
 Fix 2 is implemented for first-fit (see "FF bridge results") and for pages
-(see "Pages bridge results"); Fix 3 is design only.  Line numbers in the older sections are those of the working
+(see "Pages bridge results"); Fix 3 steps 1 to 3 (the spec) are done, the Pulse code is not (Fix 3, section 6).  Line numbers in the older sections are those of the working
 tree on 2026-12-23.  "Measured" means measured on 21-22 Dec
 (scratchpad `bench`, `bench2`, `bench3`), or on 24 Dec where the text says
 so; "guess" marks an estimate.
@@ -676,3 +676,235 @@ change; then Fix 3.
 
 Rules as before: one heavy job at a time, `caffeinate -i`, AC power, load
 below 3.5 at each start, recorded.
+
+### 6. Plan for 3A: set up a page when it is first needed (2026-12-25)
+
+**Status:** all six steps done (steps 3 and 4 on 2026-12-27, step 5 on 2026-12-28, step 6 on 2026-12-29). The spec and the Pulse code are proved, the snapshot is extracted, the tests pass, and the benchmark shows no slowdown above 3% that repeats. Two Top modules got one `#restart-solver` line each; no other Top text changed. Results are under "Step 3 results" (with one failure that predates Fix 3), "Step 4 results", "Step 5 results" and "Step 6 results" below. Line numbers are at de463ae4.
+
+**Changed on 2026-12-26:** one reserve block instead of blocks of at most 255 pages. The frontier is a mark in the page map, not a new state cell.
+
+#### Where the extra memory comes from
+- `GC.Impl.Pages.Init.fst:83-96`: start-up writes one free-page header in every 32 KiB page. Each write makes one 4 KiB OS page resident, so 1/8 of the heap.
+- `GC.Impl.Pages.State.fst:873` (`reset_state`): one 48-byte record per page. 0.4 MiB for a 256 MiB heap. 3A keeps this.
+- The heap itself is `calloc`'d (`alloc_gen.c:746`), so an untouched page costs nothing.
+
+#### What changes at run time
+1. A `Free` page can be in the reserve. The mark is its `nfree` field: 1 in the reserve, 0 otherwise. Today `nfree` is 0 on every free page, and nothing reads it there.
+2. The reserve is a suffix of the pages. The frontier is its first page.
+3. One blue block covers the whole reserve. Its header is `bhdr` (up to 2^54 words). `heap_size < 2^57` bytes, so it always fits.
+4. Start-up writes that one header and the tail's. Every page starts in the reserve.
+5. When the allocator takes the first reserve page, it writes one extra header: the smaller reserve's, at the next page, if there is one. (Changed in step 3: the taken page's own free header is not written first, since `acquire` overwrites it.)
+6. A large run takes every reserve page it needs, with one extra header after the run. The search returns the lowest run, so it starts at or below the frontier.
+7. After that header, today's `acquire` and `new_run` run unchanged. They overwrite the taken pages' map entries, which clears the marks.
+8. The sweep's `span` of the first reserve page is the whole reserve, so the sweep loops jump to the end there. That is one small change in `Sweep` and `SweepInc`.
+
+#### Design rules that keep GC.Spec.Top.* untouched
+- Reserve pages keep kind `Free` and `swept = true` (`PagesFits.fst:60`, `PWPages.fst:61`, `free_ok`).
+- `Init.init_heap`, `init_state`, `init_all_blue` and `init_alloc_pre` keep their names and types. `pstate` and `page_info` gain no field.
+- The first reserve page is a walk page, and its `span` is the reserve. The later ones are not walk pages. So `shape_ok`, `page_local`, `page_steps` and `walk_pages_reached` keep their text, and pool and run pages need no new hypothesis (`PagesFree.fst:79-114`).
+- `small_alloc_as` changes the kind of one page only (`PWPages.fst:80`). `no_fit` keeps its text.
+
+#### Files (all ours)
+- Spec, `GC.Spec.Pages.*`: `Map`, `Shape`, `Init`, `Frame`, `Pool`, `NewRun`, `Alloc`; a new `Carve`; then re-proof, with edits where needed, in the sweep, `MidSweep*`, `AllocPhase`, `GcCorrect` and witness modules.
+- Impl, `GC.Impl.Pages.*`: `State`, `Init`, `Pool`, `Large`, `Sweep`, `SweepInc`; then `TopRt` and the witnesses.
+- C: only the regenerated snapshot. `VERGC_PAGES_W_LEN` stays 272, since there is no new cell. `pages_room_low` counts by kind, so it needs no change.
+
+#### Order of work, with a stop after each step
+1. **Spec shape and init.** New reserve shape, `init_heap`, and `init_pages_ok` with a witness. Then re-check `Top.PagesFree`, `PagesFits`, `PagesInst` and `PWPages` unedited. **If one fails and only an edit to it would help, stop and ask.**
+2. **Carve.** Prove it keeps the invariant in all three phases, with a witness in each: one page, a run across the frontier, and the last page of the reserve. Done in two layers, because the allocator will call `Carve` and the marking and sweeping invariants are defined above the allocator:
+   - `Carve` (below `Pool`): `carve` for one page, `carve_to` for several; `carve_ok`, `carve_to_ok` for `pages_ok`; `carved` for what is left alone.
+   - `CarvePhases` (above `MidSweepAlloc`): `carve_phase`, `carve_to_phase` for `inv_sw` in every phase.
+   - `CarveWitness`: `one_page`, `run_across`, `last_page`, each in every phase, on a heap of at least 4 pages.
+   - `Frame.page_shape_frame`, `page_local_frame`, `Step.map_ok_same_kinds` and `others_local` gained a hypothesis about the reserve.
+3. **Allocator and dependents.** Then every Top module. Done; Top needed two `#restart-solver` lines (see "Step 3 results").
+   - `Ready` (below `Pool`): `ready g pm i k` writes one header, for the reserve that is left at page `i + k`, when the pages taken include the reserve's first pages and some are left. Otherwise it writes nothing.
+   - The allocator does not call `carve_to`. `acquire` and the new run overwrite the headers and map entries of the pages they take, so carving those first would be wasted writes. The proofs still go through the carved heap (`Ready.cut`): the taken pages end up the same from either heap (`Pool.acquire_cut`, `NewRun.new_run_cut`).
+   - The result of `acquire` and of a new run is the same state as before the change, plus that one header. This is why no statement or proof text in Top needed an edit.
+   - `CarvePhases` is not used by the allocator. Marking and sweeping are covered by the existing recolour and graft arguments (`Recolour.ready_paint`, `Graft.ready_graft`).
+   - `ReadyWitness`: `small_from_reserve`, `run_from_both` (one ordinary free page and one from the reserve), `run_takes_all`, each through the allocator's own call in every phase, on a heap of at least 4 pages.
+   - `CarveWitness` and `ReadyWitness` are now in the root `Makefile`'s `ROOT_MODULES`. Nothing imports them, so `make verify` did not check `CarveWitness` before.
+4. **Pulse code**, extraction, and a review of the snapshot diff. Done (see "Step 4 results").
+5. **Build and tests:** integration runs in stw and incremental with `VERGC_CHECK_HEAP` 0 and 1, livegraph's minimum heap, and the full testsuite in both modes. Done (see "Step 5 results").
+6. **Benchmark** against this baseline: same programs, old and new pages binaries interleaved. Done (see "Step 6 results").
+
+#### Step 3 results (2026-12-27)
+**Runs.** Seeds 0, 1 and 2, no retries, results forced, 2 jobs.
+
+| Run | Seed 0 | Seed 1 | Seed 2 |
+|---|---|---|---|
+| Checkpoint 320f01a5, 205 modules | 205 pass, 50,409 goals | 205 pass, 50,409 goals | 204 pass, 50,240 goals |
+| With the two lines: the two Top modules and their importers, 57 modules | 57 pass, 14,391 goals | 57 pass, 14,391 goals | 56 pass, 14,372 goals |
+
+- The seed 2 failure in the first run was `Top.PagesMinor.live_in_use`. It passes with its line.
+- The seed 2 failure in the second run is `GC.Impl.FFForward.forward_if_minor`. It predates Fix 3 (below).
+- No module had zero goals.
+
+**The two `#restart-solver` lines.** One is before `live_in_use` in `GC.Spec.Top.PagesMinor`, one before `names_19` in `GC.Spec.Top.PWNamesS`. The solver carries state from the earlier proofs of a module into the next one. After Fix 3 that made `live_in_use` fail at seed 2 and took `names_19` just over 75% at seed 0. The line starts the proof with a fresh solver. It changes no statement and no proof step. Limit used, of 40:
+
+| Proof | Sources | Seed 0 | Seed 1 | Seed 2 |
+|---|---|---|---|---|
+| `live_in_use` | before Fix 3 (de463ae4) | not measured | not measured | 2.974 |
+| | checkpoint | 3.451 | 7.105 | failed |
+| | with the line | 2.888 | 7.617 | 6.563 |
+| `names_19` | before Fix 3 (de463ae4) | 18.930 | 22.367 | 18.957 |
+| | checkpoint | 30.051 (75.1%) | 22.154 | 21.740 |
+| | with the line | 19.092 | 19.136 | 19.180 |
+
+Hiding the reserve clause or the reserve's block size in `Pages.Map` was tried first. It did not fix `live_in_use`, and was undone.
+
+**Proofs over 75% that predate Fix 3.** Before is de463ae4, after is step 3. The numbers are the same in both. Not edited.
+
+| Proof | Limit | Seed | Before | After |
+|---|---|---|---|---|
+| `Promote.Loop.forward_one_keeps` | 30 | 0 | 26.632 (89%) | 26.632 (89%) |
+| | | 1 | 22.744 (76%) | 22.744 (76%) |
+| `Top.CodeFFDup.tbl_covers_d` | 20 | 1 | 17.769 (89%) | 17.769 (89%) |
+| `Top.CodeFFDup.yrem_one` | 40 | 2 | 31.357 (78%) | 31.357 (78%) |
+| `Top.T1Phys.rints_upto` | 20 | 2 | 17.914 (90%) | 17.914 (90%) |
+| `Promote.Collect.infix_word` | 40 | 2 | 31.708 (79%) | 31.708 (79%) |
+
+**One failure that predates Fix 3, left for a separate fix.** `GC.Impl.FFForward.forward_if_minor` (limit 30) fails at seed 2, at the call to `not_minor_if_wosize_bounds_fail` (line 367). It fails at the same goal on de463ae4, on the checkpoint, and with the two lines. At seeds 0 and 1 it uses 26%, both on de463ae4 and with the two lines. The file has not changed since de463ae4.
+
+**Not checked until step 4** (all 13 checked there). 13 Pulse modules import the two Top modules, directly or not, and also need the Pulse page allocator, which step 4 changes:
+- `GC.Impl.Pages.Top`
+- `GC.Impl.Pages.TopMinor`
+- `GC.Impl.Pages.TopMark`
+- `GC.Impl.Pages.TopRt`
+- `GC.Impl.Pages.TopRtExample`
+- `GC.Impl.FFTop`
+- `GC.Impl.FFGen`
+- `GC.Impl.FFRt`
+- `GC.Impl.FFRtExample`
+- `GC.Gen.Impl.Extract`
+- `GC.Impl.CodeEnd`
+- `GC.Impl.CodeExample`
+- `GC.Impl.CodePagesExample`
+
+#### Step 4 results (2026-12-27)
+**Runs.** Seeds 0, 1 and 2, no retries, results forced, 2 jobs. 36 modules: the changed Pulse modules, everything that imports them (the 13 above included), and five helper modules that had no cached result.
+
+| Seed | Modules | Goals | Proofs at 70% or more of their limit |
+|---|---|---|---|
+| 0 | 36 pass | 10,859 | none |
+| 1 | 36 pass | 10,859 | none |
+| 2 | 36 pass | 10,859 | none |
+
+- Two modules have zero goals, `GC.Impl.Pages` and `GC.Gen.Impl.Extract`. They only include or name other modules.
+- `Pages.Vacuity` has 9 failed goals. They are its `expect_failure` tests.
+- No admits or assumes. No edit to `GC.Spec.Top.*` or to Akhil's modules.
+- `Pool.ready` failed at seed 1 in an earlier run: F* unfolded both heaps to show them equal. A ghost step, `Pool.heap_as`, now carries the equality from a lemma. It adds no C code. All three seeds were run again after it.
+
+**Pulse changes**, all in `mark-and-sweep/impl/GC.Impl.Pages.*`:
+- `State`: `reset_state` writes the reserve mark (`nfree = 1`) on every page. `is_reserve` tests it.
+- `Init`: `put_reserve` writes the one reserve header. The loop over the pages is gone.
+- `Pool`: `ready` writes the smaller reserve's header. `acquire` calls it. `Large` and `AllocTagged` call it before a new run.
+- `Sweep`, `SweepInc`: at a reserve page the cursor goes to the end of the pages.
+- `Vacuity`: the start state's witness cites the reserve lemma.
+
+**Generated C.** Only `GC_Gen_Impl.c` changed, by 86 lines.
+
+| Function | Change |
+|---|---|
+| `reset_state` | `pnfree` is 1 instead of 0 |
+| `put_reserve` (new) | writes one blue header over all the pages, if there are any |
+| `init` | the loop is gone; calls `put_reserve` and `reset_state`, then writes the tail header as before |
+| `ready` (new) | when the last page taken is in the reserve and pages are left after it, writes the header of the smaller reserve |
+| `acquire` | calls `ready` for 1 page before `pool_init` |
+| `large_alloc_h` | calls `ready` for `k` pages before `new_run_h` |
+| `sweep_unit` | at a reserve page, returns the number of pages instead of the next page |
+| `in_heap`, `wr` | moved up, same text |
+| `page_hdr_u64` | `init`'s copy is gone; `sweep_page`'s copy, `page_hdr_u640`, takes its name |
+
+**C bridge.** `alloc_gen.c` needs no change. The words the sweep jumps over in the reserve still count in the `words_swept` statistic, as free pages did. Only the statistics print reads that number (`alloc_gen.c:569`); pacing does not. An incremental sweep slice is budgeted in steps, and the whole reserve is now one step.
+
+#### Step 5 results (2026-12-28)
+All with `VERGC_ALLOC=pages`, one heavy job at a time, under `caffeinate -i`, each part started on AC power with the load below 3.5. Old is the library built before Fix 3 (the 2026-12-25 baseline); new is the one built from the step 4 snapshot. Raw results: `~/Documents/bench-results/2026-12-28-fix3-step5`.
+
+**Build.** Passes. Of the 57 object files in `libasmrun.a`, only `GC_Gen_Impl_hooked.n.o` differs from the old library.
+
+**Integration tests.** All 8 runs pass: stw and incremental, with and without `VERGC_CHECK_HEAP=1`, bytecode and native.
+
+**Full OCaml testsuite** (without `VERGC_CHECK_HEAP=1`). 0 new failures in both modes. Both summaries are identical to the 2026-12-25 run.
+
+| Mode | Passed | Expected failures | New failures | Skipped | Time |
+|---|---|---|---|---|---|
+| stw | 2912 | 77 | 0 | 41 | 46 min |
+| incremental | 2912 | 77 | 0 | 41 | 67 min |
+
+**livegraph's minimum heap** (`1000000 4 4`, stw, one run each). Unchanged.
+
+| Heap (words) | Old | New |
+|---|---|---|
+| 12,582,912 | out of memory | out of memory |
+| 13,107,200 | out of memory | out of memory |
+| 13,631,488 | passes | passes |
+
+**Max RSS** (native, stw, 3 runs each, interleaved). Outputs are the same.
+
+| Program | Heap | Old | New |
+|---|---|---|---|
+| nbodies | 256 MiB | 39.1 MiB | 7.1-7.2 MiB |
+| fasta | 1 GiB | 157.9-158.0 MiB | 31.5 MiB |
+
+**Incremental run time: not measured under controlled load.** The incremental testsuite took 67 min, against 52 min on 2026-12-25; stw took 46 min against 45. The load was checked only when each suite started, not while it ran, so these times do not show whether Fix 3 changed the speed. The cause of the extra time is not known; other load on the Mac is a guess. A quick check of old against new in incremental mode, not a benchmark:
+- On five small programs (a one-line program, fasta, livegraph, count_change, quicksort), the numbers of cycles, mark slices and sweep slices and the words marked are the same.
+- livegraph had one new run of 38 s where the others took about 6 s. In five more runs each, old took 5.88-6.04 s and new 5.88-5.97 s, with about 11.5 billion instructions in every run.
+
+Step 6 measures the run times.
+
+#### Step 6 results (2026-12-29)
+Native, `VERGC_ALLOC=pages`, 5 runs per variant, interleaved, medians. Old is the 2026-12-25 baseline binaries (de463ae4); new is the same sources linked with this branch's runtime (snapshot 82a81d19). The OCaml instructions in each pair are the same. One timed run at a time, under `caffeinate -i`, on AC power. Load at each start: 2.23 to 3.43. All 160 runs passed, and old and new outputs are the same. Raw results: `~/Documents/bench-results/2026-12-29-fix3-step6`.
+
+**stw**
+
+| Program | Wall old (s) | Wall new (s) | Ratio | User CPU old (s) | User CPU new (s) | Ratio | Max RSS old (MiB) | Max RSS new (MiB) | Ratio |
+|---|---|---|---|---|---|---|---|---|---|
+| quicksort | 2.77 | 2.87 | 1.037 | 2.73 | 2.74 | 1.005 | 45.3 | 42.5 | 0.938 |
+| wmicro | 1.13 | 1.09 | 0.968 | 1.05 | 1.01 | 0.955 | 45.4 | 42.6 | 0.938 |
+| nbodies | 1.11 | 1.07 | 0.963 | 1.04 | 1.05 | 1.009 | 39.1 | 7.1 | 0.182 |
+| fasta | 0.52 | 0.43 | 0.833 | 0.39 | 0.36 | 0.915 | 158.0 | 31.5 | 0.200 |
+| count_change | 0.75 | 0.75 | 0.998 | 0.68 | 0.68 | 1.001 | 149.6 | 147.9 | 0.989 |
+| livegraph | 6.86 | 7.22 | 1.053 | 6.55 | 6.74 | 1.029 | 140.8 | 140.3 | 0.997 |
+| livemap | 4.64 | 4.60 | 0.991 | 4.48 | 4.48 | 1.001 | 171.5 | 167.5 | 0.976 |
+| binarytrees | 10.44 | 10.33 | 0.989 | 10.18 | 10.06 | 0.989 | 482.5 | 476.4 | 0.987 |
+
+**incremental**
+
+| Program | Wall old (s) | Wall new (s) | Ratio | User CPU old (s) | User CPU new (s) | Ratio | Max RSS old (MiB) | Max RSS new (MiB) | Ratio |
+|---|---|---|---|---|---|---|---|---|---|
+| quicksort | 3.05 | 3.05 | 0.999 | 3.02 | 3.02 | 0.999 | 45.3 | 42.5 | 0.938 |
+| wmicro | 1.26 | 1.26 | 1.003 | 1.23 | 1.24 | 1.004 | 45.4 | 42.6 | 0.937 |
+| nbodies | 1.05 | 1.06 | 1.016 | 1.02 | 1.05 | 1.029 | 39.1 | 7.1 | 0.182 |
+| fasta | 0.53 | 0.43 | 0.817 | 0.40 | 0.36 | 0.894 | 164.3 | 38.8 | 0.236 |
+| count_change | 0.76 | 0.77 | 1.014 | 0.69 | 0.69 | 0.999 | 149.9 | 148.3 | 0.989 |
+| livegraph | 5.44 | 5.39 | 0.990 | 5.32 | 5.29 | 0.994 | 129.7 | 127.7 | 0.984 |
+| livemap | 4.71 | 4.82 | 1.023 | 4.61 | 4.69 | 1.018 | 180.9 | 178.2 | 0.985 |
+| binarytrees | 11.48 | 11.39 | 0.992 | 11.24 | 11.13 | 0.990 | 485.4 | 479.6 | 0.988 |
+
+**Memory.** Lower in every program in both modes. nbodies is 39.1 against 7.1 MiB in both. fasta is 158.0 against 31.5 MiB in stw and 164.3 against 38.8 in incremental. The others drop by 0.3% to 6%.
+
+**Time.** fasta is 17-18% faster in wall time. Two programs were more than 3% slower in wall time in the 5 runs, both in stw:
+
+| Program | Ratio | Load at start, old | Load at start, new | Instructions, new/old |
+|---|---|---|---|---|
+| quicksort | 1.037 | 2.60, 2.59, 2.59, 2.78, 3.20 | 2.55, 2.55, 2.94, 2.94, 3.20 | 1.000 |
+| livegraph | 1.053 | 2.79, 2.86, 2.81, 2.92, 3.43 | 2.82, 2.67, 2.98, 2.83, 3.35 | 0.998 |
+
+The old and new times overlapped (livegraph: 6.46-7.43 s old, 6.45-7.49 s new), so these two were run again, 15 runs per variant with the same rules (load 2.23 to 3.41; `recheck/` in the raw results). Neither slowdown repeated:
+
+| Program | Wall old (s) | Wall new (s) | Ratio | User CPU ratio |
+|---|---|---|---|---|
+| quicksort | 2.69 | 2.68 | 0.997 | 0.995 |
+| livegraph | 6.37 | 6.40 | 1.004 | 1.007 |
+
+In incremental mode no program is more than 3% slower. The largest wall ratios are livemap (1.023) and nbodies (1.016; user CPU 1.029). These were not run again.
+
+#### Proof rules
+- No admits or assumes. rlimit at most 40, each proof under 75% of its limit.
+- Seeds 0, 1 and 2, no retries, with `--force` and a non-zero goal count.
+- No theorem's text is weakened. `pages_ok` itself does change: a free page may lie inside the reserve block.
+
+#### Risks
+- `pages_ok` and the page shape are used in about 30 of our spec modules. This is the main cost.
+- Top proofs may fail even with unchanged text. Step 1 tests this early. This happened in step 3, to `live_in_use` at seed 2.
+- Allocation gets one extra branch, plus at most one header write each time it takes pages from the reserve.

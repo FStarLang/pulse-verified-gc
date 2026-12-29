@@ -45,6 +45,7 @@ module SR = GC.Spec.Pages.SweepRun
 module SS = GC.Spec.Pages.SweepStep
 module SU = GC.Spec.Pages.SweepUnits
 module Mark = GC.Spec.Mark
+module CV = GC.Spec.Pages.Carve
 
 #set-options "--fuel 0 --ifuel 1 --z3rlimit 20"
 
@@ -177,19 +178,11 @@ let in_unit_lt (g: heap) (pm0 pm: page_map) (h: nat)
       = walk_pages_reached g pm i;
         R.steps_to_det g (U64.v zero_addr) (page_base i) h
     in
-    if walk_page pm0 j then begin
-      assert (span pm0 j >= 1);
-      page_base_mono (j + 1) (j + span pm0 j);
-      found j
-    end
-    else begin
-      assert (cont_ok pm0 j);
-      eliminate exists (u: nat{u < n_pages}). u < j /\ in_run pm0 u j
-      with begin
-        page_base_mono u j;
-        page_base_mono (j + 1) (u + run_len (entry pm0 u).kind);
-        found u
-      end
+    CV.page_unit pm0 j;
+    eliminate exists (u: nat{u < n_pages}). CV.unit_holds pm0 u j
+    with begin
+      CV.unit_bytes pm0 u j;
+      found u
     end
 
 /// A block of the marked heap with the same header as `x` in the swept heap

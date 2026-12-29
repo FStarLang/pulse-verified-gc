@@ -37,6 +37,7 @@ open GC.Spec.Pages.Shape
 open GC.Spec.Pages.Inv
 open GC.Spec.Pages.Blocks
 open GC.Spec.Pages.Replace
+open GC.Spec.Pages.Ready
 
 module U64 = FStar.UInt64
 module Seq = FStar.Seq
@@ -284,6 +285,18 @@ let pool_init_graft (g d: heap) (pm: page_map) (i: nat{i < n_pages}) (c: nat{c <
       graft_write (PI.write_slots g i c (n_slots c)) d pm (mk_hp_addr (slots_end i c)) (PI.tail_filler_hdr c)
     end
 
+/// The header `ready` writes is in a free page, which is swept.
+let ready_graft (g d: heap) (st: pstate) (pm: page_map) (i: nat) (k: pos{i + k <= n_pages})
+  : Lemma (requires pages_ok g st /\ swept_sub st.pm pm)
+          (ensures graft (ready g st.pm i k) d pm == ready (graft g d pm) st.pm i k)
+  = if takes st.pm i k && i + k < n_pages then begin
+      ok_map g st;
+      assert (free_ok st.pm (i + k - 1));
+      free_page_out g st pm (i + k);
+      page_base_mono (i + k) (i + k + 1);
+      graft_wr g d pm (page_base (i + k)) (GC.Spec.Pages.Carve.rest_hdr (i + k))
+    end
+
 /// Acquiring a free page keeps every swept page swept.
 let acq_sub (st: pstate) (pm: page_map) (i: nat{i < n_pages}) (c: nat{c < n_cls})
   : Lemma (requires swept_sub st.pm pm /\ (entry st.pm i).kind == Free /\ free_ok st.pm i)
@@ -308,12 +321,14 @@ let small_graft (g d: heap) (st: pstate) (pm: page_map) (wz: nat{wz + 1 <= small
       if i >= n_pages then ()
       else begin
         free_page_out g st pm i;
-        pool_init_graft g d pm i c;
+        ready_graft g d st pm i 1;
+        pool_init_graft (ready g st.pm i 1) d pm i c;
+        Pool.find_free_first st.pm 0;
         Pool.acquire_ok g st i c;
         GC.Spec.Pages.Step.pages_ok_elim g st;
         assert (free_ok st.pm i);
         acq_sub st pm i c;
-        let g1 = PI.pool_init g i c in
+        let g1 = PI.pool_init (ready g st.pm i 1) i c in
         let st1 = Pool.acq_state st i c in
         pop_graft g1 d st1 pm c wz
       end
@@ -510,7 +525,8 @@ let large_graft (g d: heap) (st: pstate) (pm: page_map) (wz: nat{wz < pow2 54})
       else begin
         free_run_out g st pm i k;
         NR.pages_for_spec (wz + 1);
-        run_heap_graft g d pm i k wz h
+        ready_graft g d st pm i k;
+        run_heap_graft (ready g st.pm i k) d pm i k wz h
       end
 
 /// ---------------------------------------------------------------------------

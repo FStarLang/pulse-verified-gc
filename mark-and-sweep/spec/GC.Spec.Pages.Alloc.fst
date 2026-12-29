@@ -45,6 +45,7 @@ open GC.Spec.Pages.Cells
 open GC.Spec.Pages.Blocks
 open GC.Spec.Pages.Step
 open GC.Spec.Pages.Theorems
+open GC.Spec.Pages.Ready
 
 module U64 = FStar.UInt64
 module Seq = FStar.Seq
@@ -73,7 +74,7 @@ let large_alloc_as (clr: bool) (g: heap) (st: pstate) (wz: nat{wz < pow2 54})
     let k = pages_for (wz + 1) in
     let i = NR.find_run st.pm k 0 in
     if i + k > n_pages then (g, st, 0UL)
-    else NR.new_run_as clr g st i k wz
+    else NR.new_run_as clr (ready g st.pm i k) st i k wz
 
 let alloc_as (clr: bool) (g: heap) (st: pstate) (wz: nat) : GTot (heap & pstate & U64.t) =
   if wz + 1 >= pow2 54 then (g, st, 0UL)
@@ -98,7 +99,7 @@ let large_alloc_clears (g: heap) (st: pstate) (wz: nat{wz < pow2 54})
     | None ->
       let k = pages_for (wz + 1) in
       let i = NR.find_run st.pm k 0 in
-      if i + k > n_pages then () else NR.new_run_clears g st i k wz
+      if i + k > n_pages then () else NR.new_run_clears (ready g st.pm i k) st i k wz
 
 /// The allocator's heap is the cleared one without the clearing.
 let alloc_clears (g: heap) (st: pstate) (wz: nat{wz < pow2 54})
@@ -144,7 +145,11 @@ let large_alloc_ok (g: heap) (st: pstate) (wz: nat{wz < pow2 54})
       let i = NR.find_run st.pm k 0 in
       NR.find_run_spec st.pm k 0;
       if i + k > n_pages then large_oom g st wz
-      else NR.new_run_ok g st i k wz
+      else begin
+        ok_map g st;
+        NR.find_run_first st.pm k 0;
+        NR.take_run_ok g st i k wz
+      end
 
 let cleared_ok_at (g: heap) (st: pstate) (wz: nat)
   : Lemma (requires pages_ok g st /\ well_formed_heap g)
@@ -181,7 +186,7 @@ let span_kept (g gc: heap) (st st': pstate) (j: nat{j < n_pages})
 
 /// A walk page is reached by the walk.
 let reached (g: heap) (st: pstate) (j: nat{j < n_pages})
-  : Lemma (requires pages_ok g st /\ (entry st.pm j).kind =!= LargeCont)
+  : Lemma (requires pages_ok g st /\ walk_page st.pm j)
           (ensures steps_to g z (page_base j))
   = pages_ok_elim g st;
     walk_pages_reached g st.pm j
@@ -222,6 +227,8 @@ let fields_swept_at (g gc: heap) (st st': pstate) (x: obj_addr) (j: nat{j < n_pa
                     U64.v x <= a /\ a < F.fields_end gc x)
           (ensures False)
   = span_kept g gc st st' j;
+    ok_map gc st';
+    assert (free_ok st.pm j /\ free_ok st'.pm j);
     reached g st j;
     reached gc st' j;
     page_base_aligned j;
@@ -380,28 +387,21 @@ let init_hdr (g: heap) (x: obj_addr)
     objects_steps_to g' zero_addr x;
     hd_address_spec x;
     steps_to_refl g' (U64.v zero_addr);
-    Init.init_steps g 0 (U64.v (hd_address x));
+    Init.init_steps g (U64.v (hd_address x));
     tag_of_object_spec x g';
-    let h = U64.v (hd_address x) in
+    pages_end_bound ();
     FStar.Math.Lemmas.pow2_lt_compat 54 20;
     FStar.Math.Lemmas.pow2_lt_compat 64 20;
-    eliminate exists (j': nat). 0 <= j' /\ j' <= n_pages /\ h == page_base j'
-    with begin
-      if j' < n_pages then begin
-        Init.init_page g j';
-        assert (hd_address x == Init.page_addr j');
-        cls_bounds 0;
-        makeHeader_getTag (U64.uint_to_t (page_wsize - 1)) Blue 0UL
-      end else begin
-        pages_end_bound ();
-        page_base_aligned n_pages;
-        assert (heap_size % 8 == 0);
-        FStar.Math.Lemmas.lemma_mod_sub_distr heap_size pages_end 8;
-        Init.tail_bound ();
-        Init.init_tail g;
-        assert (hd_address x == Init.tail_addr ());
-        makeHeader_getTag (U64.uint_to_t (Init.tail_w - 1)) Blue 0UL
-      end
+    if n_pages > 0 && U64.v (hd_address x) = page_base 0 then begin
+      Init.init_reserve g;
+      assert (hd_address x == Init.page_addr 0);
+      Init.reserve_w_bound ();
+      GC.Spec.Pages.Blocks.bhdr_spec Init.reserve_w
+    end else begin
+      Init.tail_bound ();
+      Init.init_tail g;
+      assert (hd_address x == Init.tail_addr ());
+      makeHeader_getTag (U64.uint_to_t (Init.tail_w - 1)) Blue 0UL
     end
 
 /// **Non-vacuity of the precondition**: the empty heap of pages meets it.

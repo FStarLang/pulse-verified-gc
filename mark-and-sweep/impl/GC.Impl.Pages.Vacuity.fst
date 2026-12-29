@@ -58,7 +58,7 @@ let fit_start (g: heap) (fp: U64.t) (w: nat)
 
 /// `sweep_all` and `sweep` ask for `map_ok`; the empty heap of pages has it.
 let sweep_pre_holds () : Lemma (map_ok Init.init_state.pm)
-  = all_free_ok ()
+  = all_reserve_ok ()
 
 /// ---------------------------------------------------------------------------
 /// The step lemmas' hypotheses are not refutable

@@ -11,7 +11,8 @@
 ///   sweeps every unit from page 0 on, a pool page with
 ///   `GC.Impl.Pages.SweepPage.pool_step` and a run with
 ///   `GC.Impl.Pages.SweepRun.run_step`, skipping free pages and units
-///   already swept, and moves to the next unit (`span`).
+///   already swept, and moves to the next unit (`span`); the reserve is one
+///   unit, up to the last page, so the sweep ends there.
 ///   Its precondition is `map_ok` of the map it starts from, which the sweep's
 ///   own precondition `sweep_ready` includes: each run's pages are then run
 ///   pages when the sweep reaches it, since a step changes only its own
@@ -186,7 +187,12 @@ fn sweep_all (heap: heap_t) (t: pstate_t) (#st: erased pstate)
       if (is_head r) {
         p := U64.add vp r.arg
       } else {
-        p := U64.add vp 1UL
+        is_reserve_view r st1.pm (U64.v vp);
+        if (is_reserve r) {
+          p := np
+        } else {
+          p := U64.add vp 1UL
+        }
       }
     } else {
       if (is_pool r) {

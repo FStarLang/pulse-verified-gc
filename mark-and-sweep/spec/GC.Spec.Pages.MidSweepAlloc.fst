@@ -206,31 +206,69 @@ let free_x_ok (pm: page_map) (x: obj_addr) : Lemma (free_def_ok (free_x pm x))
     in
     FStar.Classical.forall_intro_3 det
 
+/// The header of `y`, if a heap has one, is the same in both: so is `in_use`.
+let use_same (pm: page_map) (g g'': heap) (y: obj_addr)
+  : Lemma (requires (Seq.mem y (objects zero_addr g'') <==> Seq.mem y (objects zero_addr g)) /\
+                    read_word g'' (hd_address y) == read_word g (hd_address y))
+          (ensures in_use (free_sw pm) g'' y == in_use (free_sw pm) g y)
+  = color_of_header_eq y g g''
+
+/// Neither heap uses `y`: a block of either is blue.
+let use_none (pm: page_map) (g g'': heap) (y: obj_addr)
+  : Lemma (requires ~(Seq.mem y (objects zero_addr g) /\ ~(is_blue y g)) /\
+                    ~(Seq.mem y (objects zero_addr g'') /\ ~(is_blue y g'')))
+          (ensures in_use (free_sw pm) g'' y == in_use (free_sw pm) g y)
+  = ()
+
+/// `free_sw` reads the page map only for the swept bits.
+let use_pm (pm pm': page_map) (h: heap) (y: obj_addr)
+  : Lemma (requires same_swept pm pm') (ensures in_use (free_sw pm') h y == in_use (free_sw pm) h y)
+  = uw_same pm pm' (U64.v y - 8)
+
+/// Another address: used through the writes exactly when it was.
+let after_use_old (g gk gk' g' g'': heap) (st st': pstate) (zs: list obj_addr) (x: obj_addr) (y: obj_addr)
+  : Lemma (requires after g gk gk' g' g'' st st' zs x /\ y <> x)
+          (ensures in_use (free_sw st.pm) g'' y == in_use (free_sw st.pm) g y)
+  = after_objs g gk gk' g' g'' st st' zs x;
+    if Seq.mem y (objects zero_addr g) && not (is_blue y g) then begin
+      hd_address_spec y;
+      R.hdr_obj g y;
+      assert (Seq.mem y (objects zero_addr g') /\ read_word g' (hd_address y) == read_word g (hd_address y));
+      assert (read_word g'' (hd_address y) == read_word g' (hd_address y));
+      use_same st.pm g g'' y
+    end
+    else begin
+      if Seq.mem y (objects zero_addr g'') && not (is_blue y g'') then begin
+        color_of_header_eq y g'' g';
+        assert (Seq.mem y (objects zero_addr g) /\ ~(is_blue y g))
+      end;
+      use_none st.pm g g'' y
+    end
+
+/// The header of a block whose words are all swept is swept.
+let head_swept (pm: page_map) (g': heap) (x: obj_addr)
+  : Lemma (requires (forall (a: nat). U64.v x - 8 <= a /\ a < F.fields_end g' x ==> not (G.uw pm a)))
+          (ensures not (G.uw pm (U64.v x - 8)))
+  = assert (U64.v x - 8 < F.fields_end g' x)
+
+/// The new object: in use after the writes, and not before.
+let after_use_new (g gk gk' g' g'': heap) (st st': pstate) (zs: list obj_addr) (x: obj_addr)
+  : Lemma (requires after g gk gk' g' g'' st st' zs x)
+          (ensures in_use (free_sw st.pm) g'' x /\ not (in_use (free_sw st.pm) g x))
+  = after_objs g gk gk' g' g'' st st' zs x;
+    color_of_header_eq x g'' g';
+    is_white_iff x g'';
+    is_blue_iff x g'';
+    head_swept st.pm g' x
+
 /// **Only the new object comes into use**, through the writes.
 let after_use (g gk gk' g' g'': heap) (st st': pstate) (zs: list obj_addr) (x: obj_addr) (y: obj_addr)
   : Lemma (requires after g gk gk' g' g'' st st' zs x)
           (ensures in_use (free_x st'.pm x) g'' y == in_use (free_sw st.pm) g y /\
                    in_use (free_sw st'.pm) g'' y == (in_use (free_sw st.pm) g y || y = x))
-  = after_objs g gk gk' g' g'' st st' zs x;
-    uw_same st.pm st'.pm (U64.v y - 8);
-    if y = x then begin
-      color_of_header_eq x g'' g';
-      is_white_iff x g'';
-      is_blue_iff x g''
-    end
-    else begin
-      if Seq.mem y (objects zero_addr g) && not (is_blue y g) then begin
-        hd_address_spec y;
-        R.hdr_obj g y;
-        color_of_header_eq y g g'';
-        assert (read_word g'' (hd_address y) == read_word g' (hd_address y))
-      end;
-      if Seq.mem y (objects zero_addr g'') && not (is_blue y g'') then begin
-        color_of_header_eq y g'' g';
-        assert (Seq.mem y (objects zero_addr g) /\ ~(is_blue y g));
-        color_of_header_eq y g g''
-      end
-    end
+  = use_pm st.pm st'.pm g'' y;
+    if y = x then after_use_new g gk gk' g' g'' st st' zs x
+    else after_use_old g gk gk' g' g'' st st' zs x y
 
 let aligned_gt (p q: nat)
   : Lemma (requires p % 8 == 0 /\ q % 8 == 0 /\ p < q) (ensures p + 8 <= q)

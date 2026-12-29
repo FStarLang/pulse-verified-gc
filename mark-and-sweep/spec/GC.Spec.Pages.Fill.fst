@@ -270,8 +270,11 @@ let page_fill (g g': heap) (x: obj_addr) (pm: page_map) (i: nat{i < n_pages})
   = match (entry pm i).kind with
     | LargeCont -> ()
     | Free ->
-      walk_pages_reached g pm i;
-      hdr_kept g g' x (page_base i)
+      (* a later page of the reserve has no header to keep *)
+      if not (reserve_cont pm i) then begin
+        walk_pages_reached g pm i;
+        hdr_kept g g' x (page_base i)
+      end
     | Pool c ->
       walk_pages_reached g pm i;
       pool_fill g g' x pm i c
