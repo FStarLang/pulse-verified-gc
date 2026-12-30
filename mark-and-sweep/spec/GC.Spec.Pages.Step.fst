@@ -103,11 +103,12 @@ let cleared_ok_compose (g g1 g': heap) (st st1 st': pstate) (wz: nat) (obj: U64.
 /// The page map
 /// ---------------------------------------------------------------------------
 
-/// `map_ok` reads only kinds and swept bits.
+/// `map_ok` reads only kinds, swept bits, and which pages are in the reserve.
 let map_ok_same_kinds (pm pm': page_map)
   : Lemma (requires map_ok pm /\
                     (forall (i: nat{i < n_pages}).
-                       (entry pm' i).kind == (entry pm i).kind /\ (entry pm' i).swept == (entry pm i).swept))
+                       (entry pm' i).kind == (entry pm i).kind /\ (entry pm' i).swept == (entry pm i).swept /\
+                       reserved pm' i == reserved pm i))
           (ensures map_ok pm')
   = let aux (i: nat{i < n_pages}) : Lemma (run_ok pm' i /\ cont_ok pm' i /\ free_ok pm' i)
       = assert (run_ok pm i /\ cont_ok pm i /\ free_ok pm i)
@@ -136,19 +137,23 @@ let span_apart (pm: page_map) (p0 p1: nat) (j: nat{j < n_pages})
     else page_base_mono p1 j
 
 /// **A rewrite of pages `p0 .. p1 - 1` keeps every other page**, when page
-/// `p0` starts a span (so the rewritten pages are whole spans).
+/// `p0` starts a span (so the rewritten pages are whole spans) and none of the
+/// rewritten pages is in the reserve, before or after.
 let others_local (g g': heap) (pm pm': page_map) (p0 p1: nat)
   : Lemma (requires map_ok pm /\ p0 < p1 /\ p1 <= n_pages /\
                     (forall (i: nat{i < n_pages}). page_local g pm i) /\
                     (forall (x: hp_addr). U64.v x < page_base p0 \/ U64.v x >= page_base p1 ==>
                        read_word g' x == read_word g x) /\
                     (entry pm p0).kind =!= LargeCont /\
+                    (forall (j: nat{j < n_pages}). p0 <= j /\ j < p1 ==>
+                       not (reserved pm j) /\ not (reserved pm' j)) /\
                     (forall (j: nat{j < n_pages}). j < p0 \/ j >= p1 ==> entry pm' j == entry pm j))
           (ensures forall (j: nat{j < n_pages}). j < p0 \/ j >= p1 ==> page_local g' pm' j)
   = let aux (j: nat{j < n_pages})
       : Lemma (j < p0 \/ j >= p1 ==> page_local g' pm' j)
       = if j < p0 || j >= p1 then begin
           span_apart pm p0 p1 j;
+          if j > 0 then assert (reserved pm' (j - 1) == reserved pm (j - 1));
           page_local_frame g g' pm pm' j
         end
     in

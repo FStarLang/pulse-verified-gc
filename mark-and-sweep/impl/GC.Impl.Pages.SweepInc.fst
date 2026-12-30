@@ -7,8 +7,8 @@
 ///   - `sweep_unit` sweeps the unit at page `p` and returns the page after
 ///     it: exactly the model's sweep step, `GC.Spec.Pages.SweepAll.step`,
 ///     the page cycle's sweep event (`CSStep p`), for every `p`.  A unit
-///     already swept, a free page and a continuation page are left as they
-///     are.
+///     already swept, a free page, the reserve and a continuation page are
+///     left as they are.
 ///   - `sweep_slice` sweeps from the cursor `c` until `budget` units are
 ///     swept or the pages end, and returns the new cursor: exactly
 ///     `GC.Spec.Pages.Incr.slice_from`, which is a sequence of sweep steps
@@ -64,7 +64,12 @@ fn sweep_unit (heap: heap_t) (t: pstate_t) (vp: U64.t{U64.v vp < n_pages}) (#st:
     if (is_head r) {
       U64.add vp r.arg
     } else {
-      U64.add vp 1UL
+      is_reserve_view r st.pm (U64.v vp);
+      if (is_reserve r) {
+        n_pages_u64 ()
+      } else {
+        U64.add vp 1UL
+      }
     }
   } else {
     if (is_pool r) {
@@ -129,7 +134,12 @@ fn sweep_slice (heap: heap_t) (t: pstate_t) (c: U64.t) (budget: U64.t) (#st: era
       if (is_head r) {
         p := U64.add vp r.arg
       } else {
-        p := U64.add vp 1UL
+        is_reserve_view r st1.pm (U64.v vp);
+        if (is_reserve r) {
+          p := np
+        } else {
+          p := U64.add vp 1UL
+        }
       }
     } else {
       if (is_pool r) {

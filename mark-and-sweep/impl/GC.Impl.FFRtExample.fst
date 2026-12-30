@@ -10,8 +10,9 @@
 ///   - A = [1; 1] and B = [1] allocated with a constant Fill (`alloc_rt`);
 ///     C = [B] and K, a closure with an infix header, by `FFGen.allocg`;
 ///   - the table moved from 16 to 32 words (`grow_rt`);
-///   - A.0 := B and A.1 := an infix pointer into K (`FFGen.writeg`, the
-///     barrier), roots [A];
+///   - A.0 := B by `FFGen.writeg`, the barrier given the block; A.1 := an
+///     infix pointer into K by `FFGen.writegs`, the barrier given the slot;
+///     roots [A];
 /// at which point the run is not trivial (`CodeExample.nontrivial`) and the
 /// end theorems hold of it (`CodeEnd.ff_gen_end`).  Then a whole cycle at
 /// once (`full_rt`: `start_rt`, the mark, the sweep by `sweep_rt`), which
@@ -25,6 +26,12 @@
 /// on only while each collection succeeds; when all do, the result is true,
 /// the code's state represents an idle run, and the end theorems hold of it
 /// (`CodeEnd.ff_gen_end`).
+///
+/// `writegs` runs on three reachable states (model side:
+/// `GC.Spec.WriteSlotExample`): above, idle, the fast path; in
+/// `slot_marking`, while marking, a white block to darken, the state
+/// reached whatever the calls before it return; in `slot_remembered`, a young
+/// block stored, the slot appended to the table, when `yallocg` had room.
 ///
 /// The witness run needs a heap of at least 32 words and a nursery of at
 /// least 4 (`FFWState.ff_room`); both sizes are the platform's, so the
@@ -82,6 +89,8 @@ module CEI = GC.Impl.CodeEnd
 module TM = GC.Impl.Pages.TopMinor
 module FA = GC.Gen.ForwardingArray
 module AC2 = Pulse.Lib.Array.Core
+module WS = GC.Spec.WriteSlotExample
+module WTE = GC.Spec.WriteTableExample
 
 #set-options "--fuel 0 --ifuel 1 --z3rlimit 20"
 
@@ -299,6 +308,35 @@ let words_k (_: unit)
   = ()
 #pop-options
 
+/// ---------------------------------------------------------------------------
+/// The barrier given the slot
+/// ---------------------------------------------------------------------------
+
+/// The address of A's field `i`.
+fn slot_addr (g: erased heap) (i: U64.t{U64.v i < 2})
+  requires pure (WS.slot_a g (U64.v i))
+  returns a: hp_addr
+  ensures pure (U64.v a == Abs.pos (xA + 1 + U64.v i))
+{
+  U64.add (W.concv I.vA) (U64.mul 8UL i)
+}
+
+/// **The sixth event by `FFGen.writegs`**: idle, the word not young, so the
+/// write takes the fast path; the infix pointer into K stored in A.1.
+fn slot_step5 (cp: R.ref FG.gcs) (#c: erased FG.gcs)
+  requires R.pts_to cp c ** FG.crepg c Incremental (EX.pre 5) ** pure (ff_room /\ SZ.v (reveal c).FG.tcap > 0)
+  ensures R.pts_to cp c ** FG.crepg c Incremental (EX.pre 6)
+{
+  WS.fast5 ();
+  EX.evs ();
+  EX.pre_step 5;
+  let a = slot_addr (CF.hof (CF.xc (EX.pre 5))) 1UL;
+  let ok = FG.writegs cp a (W.concv I.vK2) #1.0R #c #Incremental #(EX.pre 5) (hide xA) (hide 1) (hide I.vK2);
+  rewrite (if ok then FG.crepg c Incremental (L.append (EX.pre 5) [EWrite (M.Major xA) 1 I.vK2])
+           else FG.crepg c Incremental (EX.pre 5))
+       as (FG.crepg c Incremental (EX.pre 6))
+}
+
 /// The state with the bigger table: its capacity.
 let tcap2 : (n: SZ.t{SZ.v n == 32}) = 32sz
 
@@ -343,8 +381,9 @@ fn seven (_: unit)
   // 4: A.0 := B
   let oa : obj_addr = W.concv I.vA;
   write_step c 4 oa 0UL (W.concv I.vB) (hide I.vB);
-  // 5: A.1 := the infix pointer into K
-  write_step c 5 oa 1UL (W.concv I.vK2) (hide I.vK2);
+  // 5: A.1 := the infix pointer into K, by the barrier given the slot
+  let mut cp = c;
+  slot_step5 cp;
   // 6: roots [A]
   roots_step c;
   c
@@ -492,6 +531,107 @@ fn young_minor (c: FG.gcs) (#es: erased (list event))
       fold (ymin_post c es false);
       false
     }
+  }
+}
+#pop-options
+
+/// ---------------------------------------------------------------------------
+/// The barrier given the slot: marking, and a slot remembered
+/// ---------------------------------------------------------------------------
+
+/// **A.0 := 1 while marking, by `FFGen.writegs`**: the seven events, then a
+/// cycle's start with the root A (the nursery is empty, so its collection
+/// does not fail), then the write, out of line: A.0 held B, white, which the
+/// barrier darkens (`WriteSlotExample.mark7`).  The end theorems hold of the
+/// ten events.  Nothing here is conditional but the room.
+#push-options "--z3rlimit 40"
+fn slot_marking (_: unit)
+  requires pure (ff_room)
+  returns c: FG.gcs
+  ensures FG.crepg c Incremental (L.append WS.mk7 [EWrite (M.Major xA) 0 I.i1]) **
+          pure (CE.end_ok CF.fc Incremental W.msize W.ywords (L.append WS.mk7 [EWrite (M.Major xA) 0 I.i1]) /\
+                EX.nontrivial (CF.xc (EX.pre 7)))
+{
+  let c = seven ();
+  EX.nontrivial7 ();
+  EX.start7 ();
+  let vfa = new_vec #U64.t 0UL TM.fsz;
+  let vq = new_vec #U64.t 0UL TM.fsz;
+  let q : AC2.larray U64.t FA.queue_size = V.vec_to_array vq;
+  rewrite (A.pts_to (V.vec_to_array vq) (Seq.create (SZ.v TM.fsz) 0UL)) as (A.pts_to q (Seq.create (SZ.v TM.fsz) 0UL));
+  let vyr = new_vec #U64.t 0UL 0sz;
+  let vmr = new_vec (W.concv I.vA) 1sz;
+  assert (pure (Seq.equal (Seq.create 0 0UL) (Seq.empty #U64.t)));
+  let st = RT.start_rt c (V.vec_to_array vfa) q (V.vec_to_array vyr) 0sz (V.vec_to_array vmr) 1sz;
+  with fv' qv'. assert (A.pts_to (V.vec_to_array vfa) fv' ** A.pts_to q qv');
+  free_vec vfa;
+  rewrite (A.pts_to q qv') as (A.pts_to (V.vec_to_array vq) qv');
+  free_vec vq;
+  free_vec vyr;
+  free_vec vmr;
+  rewrite (if st then FG.crepg c Incremental (RT.started (EX.pre 7))
+           else FG.stoppedg c Incremental (L.append (EX.pre 7) [EMinor]))
+       as (FG.crepg c Incremental WS.mk7);
+  RT.good_of c;
+  WS.mark7 ();
+  let a = slot_addr (CF.hof (CF.xc WS.mk7)) 0UL;
+  let mut cp = c;
+  let ok = FG.writegs cp a (W.concv I.i1) #1.0R #c #Incremental #WS.mk7 (hide xA) (hide 0) (hide I.i1);
+  rewrite (if ok then FG.crepg c Incremental (L.append WS.mk7 [EWrite (M.Major xA) 0 I.i1])
+           else FG.crepg c Incremental WS.mk7)
+       as (FG.crepg c Incremental (L.append WS.mk7 [EWrite (M.Major xA) 0 I.i1]));
+  CEI.ff_gen_end c;
+  c
+}
+#pop-options
+
+/// The run with the slot remembered.
+let es_rem : list event = L.append WTE.es8 [EWrite (M.Major xA) 0 WTE.y0]
+
+/// What `slot_remembered` leaves: when the nursery had room, the run after
+/// the write, its slot in the remembered set, the end theorems.
+let rem_post (c: FG.gcs) (ok: bool) : slprop =
+  if ok then FG.crepg c Incremental es_rem **
+             pure ((CF.xc es_rem).w.crem == [(xA, 0)] /\
+                   CE.end_ok CF.fc Incremental W.msize W.ywords es_rem /\ EX.nontrivial (CF.xc (EX.pre 7)))
+  else emp
+
+/// **A.0 := y by `FFGen.writegs`**, y a young block: the seven events, y
+/// holding 1 allocated (`yallocg`, whose contract lets it fail), then the
+/// write, out of line, which appends the slot to the table.  False when
+/// `yallocg` found no room.
+#push-options "--z3rlimit 40"
+fn slot_remembered (_: unit)
+  requires pure (ff_room)
+  returns r: (FG.gcs & bool)
+  ensures rem_post (fst r) (snd r)
+{
+  let c = seven ();
+  EX.nontrivial7 ();
+  RT.good_of c;
+  X.yalloc_ok (EX.pre 7);
+  let vf = new_vec (W.concv X.i1) 1sz;
+  words1 ();
+  let o = FG.yallocg c 1UL 0UL (V.vec_to_array vf) (hide [X.i1]);
+  free_vec vf;
+  if (o = 0UL) {
+    drop_ (FG.crepg c Incremental (EX.pre 7));
+    fold (rem_post c false);
+    (c, false)
+  } else {
+    rewrite (FG.crepg c Incremental (L.append (EX.pre 7) [EYoungAlloc 1 0 [X.i1]]))
+         as (FG.crepg c Incremental WTE.es8);
+    WS.rem8 ();
+    WS.rem9 ();
+    let a = slot_addr (CF.hof (CF.xc WTE.es8)) 0UL;
+    let mut cp = c;
+    let ok = FG.writegs cp a (W.concv WTE.y0) #1.0R #c #Incremental #WTE.es8 (hide xA) (hide 0) (hide WTE.y0);
+    rewrite (if ok then FG.crepg c Incremental (L.append WTE.es8 [EWrite (M.Major xA) 0 WTE.y0])
+             else FG.crepg c Incremental WTE.es8)
+         as (FG.crepg c Incremental es_rem);
+    CEI.ff_gen_end c;
+    fold (rem_post c true);
+    (c, true)
   }
 }
 #pop-options

@@ -128,7 +128,8 @@ let rec steps_same (g1 g2: heap) (a b: nat)
 
 let shape_back (g1 g2: heap) (pm1 pm2: page_map)
   : Lemma (requires shape_ok g1 pm1 /\ same_shape g1 g2 /\ map_ok pm2 /\
-                    (forall (i: nat{i < n_pages}). (entry pm2 i).kind == (entry pm1 i).kind))
+                    (forall (i: nat{i < n_pages}). (entry pm2 i).kind == (entry pm1 i).kind /\
+                                                   reserved pm2 i == reserved pm1 i))
           (ensures shape_ok g2 pm2)
   = let page (i: nat{i < n_pages}) : Lemma (page_shape g2 pm2 i)
       = assert (page_shape g1 pm1 i);

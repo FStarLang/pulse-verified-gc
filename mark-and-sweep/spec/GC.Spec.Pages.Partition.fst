@@ -60,7 +60,8 @@ let free_page_at (st: pstate) (b: nat) : prop =
 ///   - a filler: the rest of a used slot after its object, `cls c - w`
 ///     words for an object of `w` words;
 ///   - a pool page's tail, `tail_words c` words;
-///   - a `Free` page;
+///   - a `Free` page, or the reserve, which starts at its first `Free` page
+///     and runs to the last page (`GC.Spec.Pages.Map.reserved`);
 ///   - a free block of a swept run (listed when of at least `lg_min`
 ///     words, by (b));
 ///   - the heap's tail past the last page.
@@ -77,7 +78,7 @@ type kind =
   | KListed     (* a free block of a swept run of at least lg_min words: on the large lists *)
   | KFiller     (* the rest of a used slot *)
   | KTail       (* a pool page's tail *)
-  | KFreePage   (* a Free page *)
+  | KFreePage   (* a Free page, or the reserve *)
   | KRunWaste   (* a free block of a swept run of fewer than lg_min words *)
   | KHeapTail   (* the heap's tail past the last page *)
   | KOther      (* none of these *)

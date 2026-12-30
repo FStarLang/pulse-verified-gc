@@ -227,6 +227,37 @@ let run_unit_ok (g g': heap) (pm pm': page_map) (h: nat{h < n_pages}) (fp fp': U
           (ensures unit_ok g g' h (run_len (entry pm h).kind))
   = ()
 
+/// The words of `k` pages.
+let pages_words (i k: nat) : Lemma (page_base (i + k) == page_base i + k * page_wsize * 8)
+  = FStar.Math.Lemmas.distributivity_add_left i k page_bytes;
+    FStar.Math.Lemmas.paren_mul_right k page_wsize 8
+
+/// **One free block over `k` pages has its unit's facts**, when it is left
+/// alone: a free page, or the reserve.
+let blue_unit_ok (g0 g: heap) (i: nat{i < n_pages}) (k: pos{i + k <= n_pages})
+  : Lemma (requires blue_block g0 (page_base i) (k * page_wsize) /\
+                    F.kept_range g0 g (page_base i) (page_base (i + k)))
+          (ensures unit_ok g0 g i k)
+  = let s = page_base i in
+    let t = page_base (i + k) in
+    pages_words i k;
+    page_base_mono i (i + k);
+    page_base_mono (i + k) n_pages;
+    F.kept_hdr g0 g s t s;
+    let only (h: heap) (b: nat)
+      : Lemma (requires blue_block h s (k * page_wsize) /\ steps_to h s b /\ b < t)
+              (ensures b == s)
+      = steps_to_le h s b;
+        if b > s then begin
+          steps_to_refl h s;
+          R.block_before h s s b
+        end
+    in
+    block_steps g0 s (k * page_wsize);
+    block_steps g s (k * page_wsize);
+    FStar.Classical.forall_intro (FStar.Classical.move_requires (only g));
+    FStar.Classical.forall_intro (FStar.Classical.move_requires (only g0))
+
 /// **A free page has its unit's facts**, when it is left alone.
 let free_unit_ok (g0 g: heap) (i: nat{i < n_pages})
   : Lemma (requires free_page_shape g0 i /\ F.kept_range g0 g (page_base i) (page_base (i + 1)))

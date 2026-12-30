@@ -12,8 +12,10 @@
 ///     (no free page lies below it) and leaving the hint at the page found;
 ///   - `pool_init`: `PoolInit.pool_init`, a free page laid out as slots of a
 ///     class, each slot linked to the next;
-///   - `acquire`: `Pool.acquire`, which also puts the page first on its
-///     class's list;
+///   - `ready`: `GC.Spec.Pages.Ready.ready`, the header of the reserve that is
+///     left when the pages taken include some of the reserve;
+///   - `acquire`: `Pool.acquire`: `ready`, `pool_init`, and the page put first
+///     on its class's list;
 ///   - `pop`: `Pool.pop_as false`, the first free slot of the first page on
 ///     the list, with its filler and header written and its fields left as
 ///     they were.  As in the prototype and OCaml 5, the slot is the list
@@ -46,6 +48,8 @@ module B = GC.Spec.Pages.Blocks
 module PI = GC.Spec.Pages.PoolInit
 module P = GC.Spec.Pages.Pool
 module Rd = GC.Impl.Pages.Ready
+module RS = GC.Spec.Pages.Ready
+module CV = GC.Spec.Pages.Carve
 
 #set-options "--fuel 0 --ifuel 1 --z3rlimit 20"
 
@@ -241,6 +245,65 @@ fn pool_init (heap: heap_t) (i: U64.t{U64.v i < n_pages}) (c: U64.t{U64.v c < n_
 /// Taking a free page
 /// ---------------------------------------------------------------------------
 
+/// The header of the reserve from page `e` on.
+inline_for_extraction
+let rest_hdr_u64 (np: U64.t{U64.v np == n_pages}) (e: U64.t{U64.v e < n_pages}) : r: U64.t{r == CV.rest_hdr (U64.v e)} =
+  CV.rest_w_bound (U64.v e);
+  FStar.Math.Lemmas.pow2_lt_compat 64 54;
+  bhdr_u64 (U64.mul (U64.sub np e) page_wsize_u64)
+
+/// `Ready.ready`, by cases.
+let ready_some (g: Base.heap) (pm: page_map) (i: nat) (k: pos{i + k <= n_pages}) (a: nat) (h: U64.t)
+  : Lemma (requires i + k < n_pages /\ reserved pm (i + k - 1) /\ a == page_base (i + k) /\ h == CV.rest_hdr (i + k))
+          (ensures RS.ready g pm i k == B.wr g a h)
+  = ()
+
+let ready_none (g: Base.heap) (pm: page_map) (i: nat) (k: pos{i + k <= n_pages})
+  : Lemma (requires i + k == n_pages \/ not (reserved pm (i + k - 1)))
+          (ensures RS.ready g pm i k == g)
+  = ()
+
+/// The heap under another name: `g'` stays a name, so neither side is
+/// unfolded to compare them.
+ghost
+fn heap_as (heap: heap_t) (#g: erased Base.heap) (g': erased Base.heap)
+  requires is_heap heap g ** pure (reveal g == reveal g')
+  ensures is_heap heap g'
+{
+  rewrite (is_heap heap g) as (is_heap heap g')
+}
+
+/// Before pages `i .. i + k - 1` are used: when the last of them is in the
+/// reserve and pages are left after it, the smaller reserve's header, at page
+/// `i + k`.  At most one word is written.
+fn ready (heap: heap_t) (t: pstate_t) (i: U64.t) (k: U64.t{U64.v k > 0 /\ U64.v i + U64.v k <= n_pages})
+  (#st: erased pstate)
+  requires is_heap heap 'g ** pages_st t st
+  ensures is_heap heap (RS.ready 'g st.pm (U64.v i) (U64.v k)) ** pages_st t st
+{
+  n_pages_small ();
+  FStar.Math.Lemmas.pow2_lt_compat 64 54;
+  let np = n_pages_u64 ();
+  let e = U64.add i k;
+  if (U64.lt e np) {
+    let r = read_entry t (U64.sub e 1UL);
+    is_reserve_view r st.pm (U64.v e - 1);
+    if (is_reserve r) {
+      let a = page_base_u64 e;
+      let h = rest_hdr_u64 np e;
+      ready_some 'g st.pm (U64.v i) (U64.v k) (U64.v a) h;
+      wr heap a h;
+      heap_as heap (hide (RS.ready 'g st.pm (U64.v i) (U64.v k)))
+    } else {
+      ready_none 'g st.pm (U64.v i) (U64.v k);
+      heap_as heap (hide (RS.ready 'g st.pm (U64.v i) (U64.v k)))
+    }
+  } else {
+    ready_none 'g st.pm (U64.v i) (U64.v k);
+    heap_as heap (hide (RS.ready 'g st.pm (U64.v i) (U64.v k)))
+  }
+}
+
 let acq_rec (i: U64.t{U64.v i < n_pages}) (c: U64.t{U64.v c < n_cls}) (nx: U64.t) : pinfo =
   PI.slot_fits (U64.v i) (U64.v c) 0;
   { code = 1uy; arg = c; swept = true;
@@ -281,6 +344,7 @@ fn acquire (heap: heap_t) (t: pstate_t) (i: U64.t{U64.v i < n_pages}) (c: U64.t{
 {
   let cl = cls_at t c;
   let ns = ns_at t c;
+  ready heap t i 1UL;
   pool_init heap i c cl ns;
   let nx = read_avail t c;
   n_pages_small ();
@@ -292,7 +356,7 @@ fn acquire (heap: heap_t) (t: pstate_t) (i: U64.t{U64.v i < n_pages}) (c: U64.t{
   acq_state_eq st i c;
   with st'. assert (pages_st t st');
   rewrite (pages_st t st') as (pages_st t (snd (P.acquire 'g st (U64.v i) (U64.v c))));
-  rewrite (is_heap heap (PI.pool_init 'g (U64.v i) (U64.v c)))
+  rewrite (is_heap heap (PI.pool_init (RS.ready 'g st.pm (U64.v i) 1) (U64.v i) (U64.v c)))
        as (is_heap heap (fst (P.acquire 'g st (U64.v i) (U64.v c))))
 }
 

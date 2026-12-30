@@ -111,11 +111,17 @@ let ready_swept_free (g0: heap) (st0: pstate) (p: nat{p < n_pages})
           (ensures (entry st0.pm p).kind == Free)
   = ()
 
-/// The span of a page that heads no run is the page alone.
+/// The span of a pool page is the page alone.
 let span_one (pm: page_map) (p: nat{p < n_pages}) (i: nat)
-  : Lemma (requires ~(LargeHead? (entry pm p).kind) /\ p <= i /\ i < p + span pm p)
+  : Lemma (requires Pool? (entry pm p).kind /\ p <= i /\ i < p + span pm p)
           (ensures i == p)
   = ()
+
+/// The span of a free page is the page alone, or the reserve: free pages.
+let span_free (pm: page_map) (p: nat{p < n_pages}) (i: nat{i < n_pages})
+  : Lemma (requires map_ok pm /\ (entry pm p).kind == Free /\ p <= i /\ i < p + span pm p)
+          (ensures (entry pm i).kind == Free)
+  = assert (free_ok pm p)
 
 /// A page that is not a pool page satisfies `pool_live` trivially.
 let not_pool_live (g: heap) (st: pstate) (i: nat{i < n_pages})
@@ -131,7 +137,7 @@ let new_live (g0 g: heap) (st0 st: pstate) (p: nat{p < n_pages}) (i: nat{i < n_p
     assert (entry st.pm p == entry st0.pm p);
     if (entry st.pm p).swept then begin
       ready_swept_free g0 st0 p;
-      span_one st.pm p i;
+      span_free st.pm p i;
       not_pool_live g st i
     end
     else match (entry st.pm p).kind with

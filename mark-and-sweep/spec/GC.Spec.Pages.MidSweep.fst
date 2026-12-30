@@ -160,6 +160,12 @@ let pages_kept (g g': heap) (pm: page_map)
     in
     FStar.Classical.forall_intro page
 
+/// The pages of a unit share its swept bit.
+let unit_same_swept (pm: page_map) (i: nat{i < n_pages}) (j: nat{j < n_pages})
+  : Lemma (requires map_ok pm /\ i <= j /\ j < i + span pm i)
+          (ensures (entry pm j).swept == (entry pm i).swept)
+  = assert (run_ok pm i /\ free_ok pm i /\ free_ok pm j)
+
 /// The unit a position of the pages lies in, and its swept bit.
 let unit_of (g: heap) (pm: page_map) (h: nat)
   : Lemma (requires shape_ok g pm /\ steps_to g R.z h /\ h < pages_end)
@@ -179,7 +185,7 @@ let unit_of (g: heap) (pm: page_map) (h: nat)
       page_steps g pm i;
       let sw (j: nat{j < n_pages})
         : Lemma (i <= j /\ j < i + span pm i ==> (entry pm j).swept == (entry pm i).swept)
-        = ()
+        = if i <= j && j < i + span pm i then unit_same_swept pm i j
       in
       FStar.Classical.forall_intro sw
     end
@@ -386,7 +392,7 @@ let small_same (g: heap) (st: pstate) (wz: nat{wz + 1 <= small_max})
       else begin
         assert (free_ok st.pm i);
         let st1 = GC.Spec.Pages.Pool.acq_state st i c in
-        pop_same (GC.Spec.Pages.PoolInit.pool_init g i c) st1 c wz
+        pop_same (fst (GC.Spec.Pages.Pool.acquire g st i c)) st1 c wz
       end
     end
 

@@ -1247,7 +1247,7 @@ static void reset_state(GC_Impl_Pages_State_pstate_t t)
           .parg = 0ULL,
           .sep = 1ULL,
           .pfree_head = 0ULL,
-          .pnfree = 0ULL,
+          .pnfree = 1ULL,
           .pnext = 0ULL
         }
       );
@@ -1510,9 +1510,15 @@ static void clear_lists(GC_Impl_Pages_State_pstate_t t)
   zero_heads(t);
 }
 
-static uint64_t page_hdr_u64(void)
+static void put_reserve(heap_t heap)
 {
-  return makeHeader(4095ULL, Blue, 0ULL);
+  uint64_t np = (heap_size_u640 - zero_addr1 - 16ULL) / 32768ULL;
+  if (np > 0ULL)
+  {
+    uint64_t a = zero_addr1;
+    uint64_t v = makeHeader(np * 4096ULL - 1ULL, Blue, 0ULL);
+    write_word(heap, a, v);
+  }
 }
 
 static uint64_t tail_hdr_u64(uint64_t tw)
@@ -1525,20 +1531,9 @@ static uint64_t tail_hdr_u64(uint64_t tw)
 
 static void init(heap_t heap, GC_Impl_Pages_State_pstate_t t)
 {
-  uint64_t np = (heap_size_u640 - zero_addr1 - 16ULL) / 32768ULL;
-  uint64_t ph = page_hdr_u64();
-  uint64_t k = 0ULL;
-  uint64_t __anf0 = k;
-  bool cond = __anf0 < np;
-  while (cond)
-  {
-    uint64_t vk = k;
-    write_word(heap, zero_addr1 + vk * 32768ULL, ph);
-    k = vk + 1ULL;
-    uint64_t __anf0 = k;
-    cond = __anf0 < np;
-  }
+  put_reserve(heap);
   reset_state(t);
+  uint64_t np = (heap_size_u640 - zero_addr1 - 16ULL) / 32768ULL;
   uint64_t pe = zero_addr1 + np * 32768ULL;
   if (heap_size_u640 - pe >= 16ULL)
   {
@@ -1546,6 +1541,17 @@ static void init(heap_t heap, GC_Impl_Pages_State_pstate_t t)
     uint64_t v = tail_hdr_u64(tw);
     write_word(heap, pe, v);
   }
+}
+
+static bool in_heap(uint64_t a)
+{
+  return a < heap_size_u640 && a % 8ULL == 0ULL;
+}
+
+static void wr(heap_t heap, uint64_t a, uint64_t v)
+{
+  if (in_heap(a))
+    write_word(heap, a, v);
 }
 
 static uint64_t small_max_u64(void)
@@ -1582,6 +1588,26 @@ static uint64_t find_free(GC_Impl_Pages_State_pstate_t t)
   uint64_t vi = i;
   write_hint(t, vi);
   return vi;
+}
+
+static void ready(heap_t heap, GC_Impl_Pages_State_pstate_t t, uint64_t i, uint64_t k)
+{
+  uint64_t np = (heap_size_u640 - zero_addr1 - 16ULL) / 32768ULL;
+  uint64_t e = i + k;
+  if (e < np)
+  {
+    pinfo r = read_entry(t, e - 1ULL);
+    if
+    (
+      !(r.code == 1U && r.arg < 31ULL) && !(r.code == 2U && r.arg > 0ULL) && !(r.code == 3U) &&
+        r.nfree > 0ULL
+    )
+    {
+      uint64_t a = zero_addr1 + e * 32768ULL;
+      uint64_t h = makeHeader((np - e) * 4096ULL - 1ULL, Blue, 0ULL);
+      wr(heap, a, h);
+    }
+  }
 }
 
 static uint64_t slot_hdr_u64(uint64_t c)
@@ -1656,6 +1682,7 @@ static void acquire(heap_t heap, GC_Impl_Pages_State_pstate_t t, uint64_t i, uin
 {
   uint64_t cl = cls_at(t, c);
   uint64_t ns = ns_at(t, c);
+  ready(heap, t, i, 1ULL);
   pool_init(heap, i, c, cl, ns);
   uint64_t nx = read_avail(t, c);
   write_used(t, i, acq_rec(i, c, nx));
@@ -1815,17 +1842,6 @@ static void write_run(GC_Impl_Pages_State_pstate_t t, uint64_t i, uint64_t k)
     uint64_t __anf0 = m;
     cond = __anf0 < k;
   }
-}
-
-static bool in_heap(uint64_t a)
-{
-  return a < heap_size_u640 && a % 8ULL == 0ULL;
-}
-
-static void wr(heap_t heap, uint64_t a, uint64_t v)
-{
-  if (in_heap(a))
-    write_word(heap, a, v);
 }
 
 static void fill_at_h(heap_t heap, uint64_t a, uint64_t cl, uint64_t wz, uint64_t vh)
@@ -2001,7 +2017,10 @@ large_alloc_h(heap_t heap, GC_Impl_Pages_State_pstate_t t, uint64_t wz, uint64_t
     if (k > np - i)
       return 0ULL;
     else
+    {
+      ready(heap, t, i, k);
       return new_run_h(heap, t, i, k, wz, vh);
+    }
   }
 }
 
@@ -2477,7 +2496,7 @@ static pinfo swept_rec(pinfo r, uint64_t c, uint64_t hd, uint64_t cnt)
     ((pinfo){ .code = 1U, .arg = c, .swept = true, .free_head = hd, .nfree = cnt, .next = r.next });
 }
 
-static uint64_t page_hdr_u640(void)
+static uint64_t page_hdr_u64(void)
 {
   return makeHeader(4095ULL, Blue, 0ULL);
 }
@@ -2493,7 +2512,7 @@ static pinfo sweep_page(heap_t heap, uint64_t i, pinfo r, uint64_t cl, uint64_t 
     else
     {
       uint64_t a = zero_addr1 + i * 32768ULL;
-      uint64_t ph = page_hdr_u640();
+      uint64_t ph = page_hdr_u64();
       write_word(heap, a, ph);
       return
         (
@@ -2568,7 +2587,14 @@ static uint64_t sweep_unit(heap_t heap, GC_Impl_Pages_State_pstate_t t, uint64_t
 {
   pinfo r = read_entry(t, vp);
   if (r.swept)
-    return r.code == 2U && r.arg > 0ULL ? vp + r.arg : vp + 1ULL;
+    return
+      r.code == 2U && r.arg > 0ULL ? vp + r.arg
+                                   : !(r.code == 1U && r.arg < 31ULL) &&
+                                     !(r.code == 2U && r.arg > 0ULL)
+                                   && !(r.code == 3U)
+                                   && r.nfree > 0ULL ? (heap_size_u640 - zero_addr1 - 16ULL) /
+                                                       32768ULL
+                                                     : vp + 1ULL;
   else if (r.code == 1U && r.arg < 31ULL)
   {
     pool_step(heap, t, vp, r);
@@ -4431,6 +4457,67 @@ bool GC_Impl_FFGen_writeg(GC_Impl_FFGen_gcs c, uint64_t obj, uint64_t i, uint64_
   return GC_Impl_FFGen_writegr(&cp, obj, i, w);
 }
 
+KRML_NOINLINE
+
+bool GC_Impl_FFGen_writegs_slow(GC_Impl_FFGen_gcs *cp, uint64_t a, uint64_t w)
+{
+  GC_Impl_FFGen_gcs c = cp[0U];
+  bool rc;
+  if (GC_Impl_Pages_TopMinor_young_tr(w))
+  {
+    uint64_t old = read_word(c.gh.major, a);
+    rc = !GC_Impl_Pages_TopMinor_young_tr(old);
+  }
+  else
+    rc = false;
+  size_t nv = c.tn[0U];
+  if (rc && !(nv < c.tcap))
+    return false;
+  else
+  {
+    phase_state pv = c.gh.phase_ref[0U];
+    bool marking = pv.ps_kind >= 2ULL;
+    uint64_t old = read_word(c.gh.major, a);
+    GC_Impl_FFGen_darken_if(c.gh.major, c.gh.mark_stack, c.gh.mark_overflow, marking, old);
+    write_word(c.gh.major, a, w);
+    if (rc)
+    {
+      c.tb[nv] = a;
+      c.tn[0U] = nv + (size_t)1U;
+      return true;
+    }
+    else
+      return true;
+  }
+}
+
+bool GC_Impl_FFGen_writegs(GC_Impl_FFGen_gcs *cp, uint64_t a, uint64_t w)
+{
+  GC_Impl_FFGen_gcs c = cp[0U];
+  phase_state pv = c.gh.phase_ref[0U];
+  bool marking = pv.ps_kind >= 2ULL;
+  if (marking)
+    return GC_Impl_FFGen_writegs_slow(cp, a, w);
+  else
+  {
+    bool rc;
+    if (GC_Impl_Pages_TopMinor_young_tr(w))
+    {
+      uint64_t old = read_word(c.gh.major, a);
+      rc = !GC_Impl_Pages_TopMinor_young_tr(old);
+    }
+    else
+      rc = false;
+    if (rc)
+      return GC_Impl_FFGen_writegs_slow(cp, a, w);
+    else
+    {
+      write_word(c.gh.major, a, w);
+      return true;
+    }
+  }
+}
+
 bool
 GC_Impl_FFGen_minorg(GC_Impl_FFGen_gcs c, uint64_t *fa, uint64_t *q, uint64_t *yr, size_t k0)
 {
@@ -5498,6 +5585,67 @@ GC_Impl_Pages_TopMark_write3(GC_Impl_Pages_TopMark_pcs c, uint64_t obj, uint64_t
 {
   GC_Impl_Pages_TopMark_pcs cp = c;
   return GC_Impl_Pages_TopMark_write3r(&cp, obj, i, w);
+}
+
+KRML_NOINLINE
+
+bool GC_Impl_Pages_TopMark_write3s_slow(GC_Impl_Pages_TopMark_pcs *cp, uint64_t a, uint64_t w)
+{
+  GC_Impl_Pages_TopMark_pcs c = cp[0U];
+  bool rc;
+  if (GC_Impl_Pages_TopMinor_young_tr(w))
+  {
+    uint64_t old = read_word(c.heap, a);
+    rc = !GC_Impl_Pages_TopMinor_young_tr(old);
+  }
+  else
+    rc = false;
+  size_t nv = c.tn[0U];
+  if (rc && !(nv < c.tcap))
+    return false;
+  else
+  {
+    uint8_t pcode = c.pr[0U];
+    bool marking = pcode == 1U;
+    uint64_t old = read_word(c.heap, a);
+    GC_Impl_Pages_TopMark_darken_if(c.heap, c.stk, c.ovr, marking, old);
+    write_word(c.heap, a, w);
+    if (rc)
+    {
+      c.tb[nv] = a;
+      c.tn[0U] = nv + (size_t)1U;
+      return true;
+    }
+    else
+      return true;
+  }
+}
+
+bool GC_Impl_Pages_TopMark_write3s(GC_Impl_Pages_TopMark_pcs *cp, uint64_t a, uint64_t w)
+{
+  GC_Impl_Pages_TopMark_pcs c = cp[0U];
+  uint8_t pcode = c.pr[0U];
+  bool marking = pcode == 1U;
+  if (marking)
+    return GC_Impl_Pages_TopMark_write3s_slow(cp, a, w);
+  else
+  {
+    bool rc;
+    if (GC_Impl_Pages_TopMinor_young_tr(w))
+    {
+      uint64_t old = read_word(c.heap, a);
+      rc = !GC_Impl_Pages_TopMinor_young_tr(old);
+    }
+    else
+      rc = false;
+    if (rc)
+      return GC_Impl_Pages_TopMark_write3s_slow(cp, a, w);
+    else
+    {
+      write_word(c.heap, a, w);
+      return true;
+    }
+  }
 }
 
 bool

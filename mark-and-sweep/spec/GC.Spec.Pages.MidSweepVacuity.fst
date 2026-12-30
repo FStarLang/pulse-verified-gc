@@ -232,6 +232,22 @@ let kept_at (pm pm': page_map) (p k: nat) (i: nat{i < n_pages})
           (ensures (entry pm' i).kind == (entry pm i).kind /\ (entry pm' i).swept == (entry pm i).swept)
   = ()
 
+/// One page's step keeps every other page's kind and swept bit.
+let kept_one (pm pm': page_map) (p: nat) (i: nat{i < n_pages})
+  : Lemma (requires MS.kinds_kept pm pm' p 1 /\ i <> p)
+          (ensures (entry pm' i).kind == (entry pm i).kind /\ (entry pm' i).swept == (entry pm i).swept)
+  = kept_at pm pm' p 1 i
+
+let step_keeps (gm: heap) (st: pstate) (j: nat{j < n_pages}) (i: nat{i < n_pages})
+  : Lemma (requires pages_ok_sw gm st /\ Pool? (entry st.pm j).kind /\ i <> j)
+          (ensures (let (_, st') = SA.step gm st j in
+                    (entry st'.pm i).kind == (entry st.pm i).kind /\
+                    (entry st'.pm i).swept == (entry st.pm i).swept))
+  = MS.step_sw gm st j;
+    let (_, st') = SA.step gm st j in
+    assert (walk_page st.pm j /\ span st.pm j == 1);
+    kept_one st.pm st'.pm j i
+
 /// The step, over any heap with the facts it needs.
 #push-options "--z3rlimit 40"
 let step1_abs (gm: heap) (st: pstate) (j: nat{j < n_pages}) (k: nat) (x: obj_addr) (i: nat{i < n_pages}) (n: pos)
@@ -243,11 +259,12 @@ let step1_abs (gm: heap) (st: pstate) (j: nat{j < n_pages}) (k: nat) (x: obj_add
                     ((entry st'.pm j).kind == Free \/ has_free_slot st'.pm W.cA j) /\
                     i <> j /\ (entry st'.pm i).kind == LargeHead n /\ not (entry st'.pm i).swept))
   = let pm = st.pm in
+    assert (i <> j);
     MS.step_sw gm st j;
     pages_ok_sw_elim gm st;
     assert (walk_page pm j /\ span pm j == 1);
     let (_, st') = SA.step gm st j in
-    kept_at pm st'.pm j 1 i;
+    step_keeps gm st j i;
     assert (page_local gm pm j);
     assert (Th.marked_pool_page gm pm j W.cA);
     sweep_frees gm st j W.cA k x

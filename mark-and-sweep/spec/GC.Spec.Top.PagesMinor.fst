@@ -139,6 +139,7 @@ let views (cw: T.cworld heap minor_state) (w: M.world)
     R.heq_refl (Y.ycabs cw.T.cyng);
     Y.yrepr_intro (Y.ycabs cw.T.cyng) cw.T.cyng
 
+#restart-solver
 /// A block the program may use is in use for the instance.
 #push-options "--z3rlimit 40"
 let live_in_use (ph: T.phase pprog) (st: pst) (h0: heap) (m: M.mheap) (x: nat)

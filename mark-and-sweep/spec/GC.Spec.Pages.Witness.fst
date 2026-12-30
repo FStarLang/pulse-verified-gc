@@ -48,6 +48,7 @@ module A = GC.Spec.Pages.Alloc
 module Pool = GC.Spec.Pages.Pool
 module PI = GC.Spec.Pages.PoolInit
 module NR = GC.Spec.Pages.NewRun
+module Ready = GC.Spec.Pages.Ready
 module LG = GC.Spec.Pages.Large
 module Init = GC.Spec.Pages.Init
 module Cells = GC.Spec.Pages.Cells
@@ -194,7 +195,7 @@ let large_init (g: heap)
     page_base_mono i0 (i0 + kL);
     pages_end_bound ();
     let st1 = NR.run_state st0 i0 kL (wzL + 1) in
-    assert (A.alloc g0 st0 wzL == NR.new_run_as false g0 st0 i0 kL wzL);
+    assert (A.alloc g0 st0 wzL == NR.new_run_as false (Ready.ready g0 st0.pm i0 kL) st0 i0 kL wzL);
     LG.obj_at_spec (page_base i0 + 8);
     let k (j: nat{j < n_pages})
       : Lemma (kind_of st1 j == (if j = i0 then LargeHead kL

@@ -33,6 +33,7 @@ open GC.Spec.Pages.Cells
 open GC.Spec.Pages.Blocks
 open GC.Spec.Pages.Step
 open GC.Spec.Pages.Theorems
+open GC.Spec.Pages.Ready
 
 module U64 = FStar.UInt64
 module Seq = FStar.Seq
@@ -42,6 +43,7 @@ module FLs = GC.Spec.FreeLists
 module AL = GC.Spec.Allocator.Lemmas
 module Push = GC.Spec.FreeLists.Push
 module LG = GC.Spec.Pages.Large
+module HE = GC.Gen.HeapExtensional
 
 #set-options "--fuel 0 --ifuel 1 --z3rlimit 20"
 
@@ -311,7 +313,7 @@ let run_entries (pm: page_map) (i: nat) (k: pos)
   = FStar.Classical.forall_intro (run_entry pm i k)
 
 let run_map_ok (pm: page_map) (i: nat) (k: pos)
-  : Lemma (requires map_ok pm /\ free_run pm i k)
+  : Lemma (requires map_ok pm /\ free_run pm i k /\ not (reserved pm (i + k - 1)))
           (ensures map_ok (run_map pm i k))
   = let pm' = run_map pm i k in
     run_entries pm i k;
@@ -346,9 +348,19 @@ let run_swept (pm: page_map) (i: nat) (k: pos) (x: nat)
 /// The new run is correct
 /// ---------------------------------------------------------------------------
 
+/// The run's pages are ordinary free pages: the last one is not in the
+/// reserve, so none is (`nr_plain`).
 let nr_ctx (g: heap) (st: pstate) (i: nat) (k: pos) (wz: nat) : prop =
   pages_ok g st /\ well_formed_heap g /\ wz < pow2 54 /\ wz + 1 > small_max /\
-  k == pages_for (wz + 1) /\ free_run st.pm i k
+  k == pages_for (wz + 1) /\ free_run st.pm i k /\ not (reserved st.pm (i + k - 1))
+
+let nr_plain (pm: page_map) (i: nat) (k: pos)
+  : Lemma (requires map_ok pm /\ i + k <= n_pages /\ not (reserved pm (i + k - 1)))
+          (ensures forall (j: nat). i <= j /\ j < i + k ==> not (reserved pm j))
+  = let one (j: nat) : Lemma (i <= j /\ j < i + k ==> not (reserved pm j))
+      = if i <= j && j < i + k then assert (free_ok pm j)
+    in
+    FStar.Classical.forall_intro one
 
 let nr_rest (g: heap) (st: pstate) (i: nat) (k: pos) (wz: nat)
   : Lemma (requires nr_ctx g st i k wz)
@@ -366,6 +378,7 @@ let nr_replaces (g: heap) (st: pstate) (i: nat{i < n_pages}) (k: pos) (wz: nat{w
                    steps_to g z (page_base i))
   = nr_rest g st i k wz;
     pages_ok_elim g st;
+    nr_plain st.pm i k;
     assert (walk_page st.pm i);
     walk_pages_reached g st.pm i;
     let fp (j: nat) : Lemma (i <= j /\ j < i + k ==> free_page_shape g j)
@@ -420,6 +433,7 @@ let nr_pages (g: heap) (st: pstate) (i: nat{i < n_pages}) (k: pos) (wz: nat{wz <
     let pm' = run_map st.pm i k in
     nr_rest g st i k wz;
     pages_ok_elim g st;
+    nr_plain st.pm i k;
     run_map_ok st.pm i k;
     run_entries st.pm i k;
     run_layout g i k wz (large_head st);
@@ -756,3 +770,92 @@ let new_run_ok (g: heap) (st: pstate) (i: nat{i < n_pages}) (k: pos) (wz: nat{wz
     nr_object g st i k wz;
     nr_unswept g st i k wz;
     LG.cleared_ok_intro g g' st st' wz (LG.obj_at (page_base i + 8))
+
+/// ---------------------------------------------------------------------------
+/// A run that may reach into the reserve
+/// ---------------------------------------------------------------------------
+
+/// The first fitting run starts no later than the reserve: the reserve is all
+/// free, up to the last page.
+#push-options "--fuel 1"
+let rec find_run_first (pm: page_map) (k: pos) (j: nat)
+  : Lemma (requires map_ok pm /\ none_before pm j /\ find_run pm k j + k <= n_pages)
+          (ensures none_before pm (find_run pm k j))
+          (decreases (if j <= n_pages then n_pages + 1 - j else 0))
+  = all_free_spec pm j k;
+    if j + k > n_pages then ()
+    else if all_free pm j k then ()
+    else begin
+      if reserved pm j then assert (free_ok pm j);
+      find_run_first pm k (j + 1)
+    end
+#pop-options
+
+/// Every page of the run starts in the new object.
+let run_bases (i: nat) (k: pos) (wz: nat) (j: nat)
+  : Lemma (requires k == pages_for (wz + 1) /\ i <= j /\ j < i + k)
+          (ensures page_base i <= page_base j /\ page_base j < page_base i + (wz + 1) * 8)
+  = pages_for_spec (wz + 1);
+    run_span i (j - i);
+    FStar.Math.Lemmas.lemma_mult_le_right page_wsize (j - i) (k - 1)
+
+/// The cleared run does not depend on the first words of its pages.
+let run_heap_agree (g1 g2: heap) (i: nat{i < n_pages}) (k: pos) (wz: nat{wz < pow2 54}) (hd0: U64.t)
+  : Lemma (requires k == pages_for (wz + 1) /\ rest k (wz + 1) >= 0 /\ rest k (wz + 1) <= pow2 54 /\
+                    (forall (x: hp_addr). (forall (j: nat). i <= j /\ j < i + k ==> U64.v x <> page_base j) ==>
+                       read_word g1 x == read_word g2 x))
+          (ensures run_heap g1 i k wz hd0 == run_heap g2 i k wz hd0)
+  = let h1 = run_heap g1 i k wz hd0 in
+    let h2 = run_heap g2 i k wz hd0 in
+    let aux (b: nat) : Lemma (b < heap_size /\ b % 8 == 0 ==>
+                              read_word h1 (U64.uint_to_t b) == read_word h2 (U64.uint_to_t b))
+      = if b < heap_size && b % 8 = 0 then begin
+          let x : hp_addr = U64.uint_to_t b in
+          run_read g1 i k wz hd0 x;
+          run_read g2 i k wz hd0 x;
+          if b < page_base i || b >= page_base i + (wz + 1) * 8 then
+            FStar.Classical.forall_intro (FStar.Classical.move_requires (run_bases i k wz))
+        end
+    in
+    FStar.Classical.forall_intro aux;
+    HE.heap_read_word_ext h1 h2
+
+/// Nor does the state depend on the old entries of its pages.
+let run_state_agree (s1 s2: pstate) (i: nat) (k: pos) (w: pos)
+  : Lemma (requires (forall (j: nat{j < n_pages}). j < i \/ j >= i + k ==> entry s1.pm j == entry s2.pm j) /\
+                    s1.avail == s2.avail /\ s1.atail == s2.atail /\ s1.large == s2.large)
+          (ensures run_state s1 i k w == run_state s2 i k w)
+  = run_entries s1.pm i k;
+    run_entries s2.pm i k;
+    Seq.lemma_eq_elim (run_map s1.pm i k) (run_map s2.pm i k)
+
+/// The run on `ready`'s heap is the run on the carved heap and state.
+let new_run_cut (g: heap) (st: pstate) (i: nat{i < n_pages}) (k: pos{i + k <= n_pages}) (wz: nat{wz < pow2 54})
+  : Lemma (requires pages_ok g st /\ well_formed_heap g /\ k == pages_for (wz + 1) /\
+                    free_run st.pm i k /\ none_before st.pm i)
+          (ensures (let (gc, sc) = cut g st i k in
+                    new_run gc sc i k wz == new_run (ready g st.pm i k) st i k wz))
+  = ok_map g st;
+    cut_ok g st i k;
+    pages_for_spec (wz + 1);
+    FStar.Math.Lemmas.distributivity_sub_left k 1 page_wsize;
+    page_wsize_small ();
+    FStar.Math.Lemmas.pow2_lt_compat 54 20;
+    let (gc, sc) = cut g st i k in
+    FStar.Classical.forall_intro (FStar.Classical.move_requires (cut_read g st i k));
+    run_heap_agree gc (ready g st.pm i k) i k wz (large_head st);
+    run_state_agree sc st i k (wz + 1)
+
+/// **A new run is correct**, whether or not it takes pages from the reserve.
+let take_run_ok (g: heap) (st: pstate) (i: nat{i < n_pages}) (k: pos{i + k <= n_pages}) (wz: nat{wz < pow2 54})
+  : Lemma (requires pages_ok g st /\ well_formed_heap g /\ wz + 1 > small_max /\ k == pages_for (wz + 1) /\
+                    free_run st.pm i k /\ none_before st.pm i)
+          (ensures (let (g', st', obj) = new_run (ready g st.pm i k) st i k wz in
+                    cleared_ok g g' st st' wz obj))
+  = let (gc, sc) = cut g st i k in
+    cut_ok g st i k;
+    new_run_cut g st i k wz;
+    new_run_ok gc sc i k wz;
+    nr_object gc sc i k wz;
+    let (g', st', obj) = new_run gc sc i k wz in
+    cleared_ok_compose g gc g' st sc st' wz obj

@@ -322,10 +322,11 @@ let unit_one (pm pm': page_map) (p: nat{p < n_pages})
   = ()
 
 /// The kinds and swept bits of the pages outside the unit `[p, p + k)` are
-/// kept.
+/// kept, and the reserve is left alone.
 let kinds_kept (pm pm': page_map) (p k: nat) : prop =
-  forall (j: nat{j < n_pages}). j < p \/ j >= p + k ==>
-    (entry pm' j).kind == (entry pm j).kind /\ (entry pm' j).swept == (entry pm j).swept
+  (forall (j: nat{j < n_pages}). j < p \/ j >= p + k ==>
+    (entry pm' j).kind == (entry pm j).kind /\ (entry pm' j).swept == (entry pm j).swept) /\
+  SA.same_reserve pm pm'
 
 /// ---------------------------------------------------------------------------
 /// A pool page
@@ -459,7 +460,7 @@ let step_sw (g: heap) (st: pstate) (p: nat{p < n_pages})
     if (entry pm p).swept then begin
       if walk_page pm p then begin
         let one (j: nat{j < n_pages}) : Lemma (p <= j /\ j < p + span pm p ==> (entry pm j).swept)
-          = if p < j && j < p + span pm p then assert ((entry pm j).swept == (entry pm p).swept)
+          = if p < j && j < p + span pm p then assert (free_ok pm j /\ (reserved pm p \/ (entry pm j).swept == (entry pm p).swept))
         in
         FStar.Classical.forall_intro one
       end
@@ -560,7 +561,7 @@ let start_unswept (g: heap) (st: pstate) (y: obj_addr)
         page_of_pos h i (span pm i);
         if (entry pm i).kind = Free then begin
           assert (page_shape g pm i);
-          GC.Spec.Pages.MarkPhase.free_page_only g i h
+          GC.Spec.Pages.MarkPhase.free_unit_only g pm i h
         end
         else begin
           reveal_opaque (`%G.uw) G.uw;

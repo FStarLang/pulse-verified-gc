@@ -153,14 +153,16 @@ let slice_unfold (g: heap) (st: pstate) (p: nat) (n: nat)
 let swept_below (pm: page_map) (c: nat) : prop =
   forall (j: nat{j < n_pages}). j < c ==> (entry pm j).swept
 
-/// A continuation page past a swept prefix is swept: its run starts below
-/// it, and shares the run's swept bit.
+/// A page past a swept prefix that starts no unit is swept: its run starts
+/// below it, and shares the run's swept bit; or it is in the reserve, which is
+/// free.
 let cont_swept (pm: page_map) (p: nat{p < n_pages})
   : Lemma (requires map_ok pm /\ swept_below pm p /\ ~(walk_page pm p))
           (ensures (entry pm p).swept)
-  = assert (cont_ok pm p);
-    eliminate exists (h: nat{h < n_pages}). h < p /\ in_run pm h p
-    with assert (run_ok pm h)
+  = assert (cont_ok pm p /\ free_ok pm p);
+    if (entry pm p).kind = LargeCont then
+      eliminate exists (h: nat{h < n_pages}). h < p /\ in_run pm h p
+      with assert (run_ok pm h)
 
 /// **A step at the cursor** keeps the mid-sweep invariant and moves the
 /// cursor past its unit.

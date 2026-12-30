@@ -46,6 +46,7 @@ module SS = GC.Spec.Pages.SweepStep
 module SP = GC.Spec.Pages.SweepPage
 module SR = GC.Spec.Pages.SweepRun
 module Mark = GC.Spec.Mark
+module CV = GC.Spec.Pages.Carve
 
 #set-options "--fuel 0 --ifuel 1 --z3rlimit 20"
 
@@ -101,13 +102,19 @@ let mark_done (g: heap) : prop =
 /// The invariant
 /// ---------------------------------------------------------------------------
 
-/// The units before `p` are swept and every later one is as it was.
+/// The two maps have the same reserve.
+let same_reserve (pm0 pm: page_map) : prop =
+  forall (j: nat{j < n_pages}). reserved pm j == reserved pm0 j
+
+/// The units before `p` are swept and every later one is as it was; the
+/// reserve is left alone.
 [@@"opaque_to_smt"]
 let inv (g0: heap) (st0: pstate) (g: heap) (st: pstate) (p: nat) : prop =
   p <= n_pages /\ walk_page st0.pm p /\
   shape_ok g st.pm /\ (forall (i: nat{i < n_pages}). page_local g st.pm i) /\
   avail_ok st /\ (exists (cs: list obj_addr). lview g st cs) /\
   (forall (j: nat{j < n_pages}). j >= p ==> entry st.pm j == entry st0.pm j) /\
+  same_reserve st0.pm st.pm /\
   (forall (x: hp_addr). U64.v x >= page_base p ==> read_word g x == read_word g0 x) /\
   (forall (j: nat{j < n_pages}). j < p ==> (entry st.pm j).swept == true) /\
   (forall (i: nat{i < n_pages}). i < p /\ walk_page st0.pm i ==>
@@ -119,6 +126,7 @@ let inv_elim (g0: heap) (st0: pstate) (g: heap) (st: pstate) (p: nat)
                    shape_ok g st.pm /\ (forall (i: nat{i < n_pages}). page_local g st.pm i) /\
                    avail_ok st /\ (exists (cs: list obj_addr). lview g st cs) /\
                    (forall (j: nat{j < n_pages}). j >= p ==> entry st.pm j == entry st0.pm j) /\
+                   same_reserve st0.pm st.pm /\
                    (forall (x: hp_addr). U64.v x >= page_base p ==> read_word g x == read_word g0 x) /\
                    (forall (j: nat{j < n_pages}). j < p ==> (entry st.pm j).swept == true) /\
                    (forall (i: nat{i < n_pages}). i < p /\ walk_page st0.pm i ==>
@@ -130,6 +138,7 @@ let inv_intro (g0: heap) (st0: pstate) (g: heap) (st: pstate) (p: nat)
                     shape_ok g st.pm /\ (forall (i: nat{i < n_pages}). page_local g st.pm i) /\
                     avail_ok st /\ (exists (cs: list obj_addr). lview g st cs) /\
                     (forall (j: nat{j < n_pages}). j >= p ==> entry st.pm j == entry st0.pm j) /\
+                    same_reserve st0.pm st.pm /\
                     (forall (x: hp_addr). U64.v x >= page_base p ==> read_word g x == read_word g0 x) /\
                     (forall (j: nat{j < n_pages}). j < p ==> (entry st.pm j).swept == true) /\
                     (forall (i: nat{i < n_pages}). i < p /\ walk_page st0.pm i ==>
@@ -204,7 +213,8 @@ let units_kept (g0 g g': heap) (st0 st st': pstate) (p q: nat)
                     (forall (i: nat{i < n_pages}). i < p /\ walk_page st0.pm i ==>
                        walk_page st.pm i /\ i + span st0.pm i <= p /\ SU.unit_ok g0 g i (span st0.pm i)) /\
                     (forall (x: hp_addr). U64.v x < page_base p ==> read_word g' x == read_word g x) /\
-                    (forall (j: nat{j < n_pages}). j < p ==> (entry st'.pm j).kind == (entry st.pm j).kind))
+                    (forall (j: nat{j < n_pages}). j < p ==> (entry st'.pm j).kind == (entry st.pm j).kind /\
+                       reserved st'.pm j == reserved st.pm j))
           (ensures forall (i: nat{i < n_pages}). i < p /\ walk_page st0.pm i ==>
                      walk_page st'.pm i /\ i + span st0.pm i <= q /\ SU.unit_ok g0 g' i (span st0.pm i))
   = let aux (i: nat{i < n_pages})
@@ -255,23 +265,46 @@ let one_swept (pm: page_map) (p: nat{p < n_pages})
           (ensures forall (j: nat{j < n_pages}). p <= j /\ j < p + 1 ==> (entry pm j).swept == true)
   = ()
 
+/// A free page's unit: the page, or the reserve when it is its first page.
+let free_unit (g0 g: heap) (pm: page_map) (p: nat{p < n_pages})
+  : Lemma (requires shape_ok g0 pm /\ (entry pm p).kind == Free /\ walk_page pm p /\
+                    (forall (x: hp_addr). U64.v x >= page_base p ==> read_word g x == read_word g0 x))
+          (ensures SU.unit_ok g0 g p (span pm p))
+  = assert (page_shape g0 pm p);
+    if reserved pm p then SU.blue_unit_ok g0 g p (n_pages - p)
+    else begin
+      page_base_mono p (p + 1);
+      SU.free_unit_ok g0 g p
+    end
+
+/// The pages of a free unit are swept.
+let free_swept (pm: page_map) (p: nat{p < n_pages})
+  : Lemma (requires map_ok pm /\ (entry pm p).kind == Free)
+          (ensures forall (j: nat{j < n_pages}). p <= j /\ j < p + span pm p ==> (entry pm j).swept == true)
+  = let one (j: nat{j < n_pages}) : Lemma (p <= j /\ j < p + span pm p ==> (entry pm j).swept == true)
+      = if p <= j && j < p + span pm p then assert (free_ok pm p /\ free_ok pm j)
+    in
+    FStar.Classical.forall_intro one
+
 let inv_free (g0 g: heap) (st0 st: pstate) (p: nat{p < n_pages})
   : Lemma (requires sweep_ready g0 st0 /\ inv g0 st0 g st p /\ (entry st0.pm p).kind == Free)
-          (ensures step g st p == (g, st) /\ inv g0 st0 g st (p + 1))
+          (ensures step g st p == (g, st) /\ inv g0 st0 g st (p + span st0.pm p))
   = inv_elim g0 st0 g st p;
+    let q = p + span st0.pm p in
     assert (map_ok st0.pm /\ free_ok st0.pm p);
-    assert ((entry st0.pm p).swept == true);
     assert (entry st.pm p == entry st0.pm p);
-    one_swept st.pm p;
+    free_swept st.pm p;
     next_walk_page st0.pm p p;
-    assert (page_shape g0 st0.pm p);
-    page_base_mono p (p + 1);
-    SU.free_unit_ok g0 g p;
-    units_add g0 g st0 st p (p + 1);
-    swept_add st.pm p (p + 1);
-    entries_from st.pm st0.pm p (p + 1);
-    words_from g g0 p (p + 1);
-    inv_intro g0 st0 g st (p + 1)
+    let between (i: nat{i < n_pages}) : Lemma (p < i /\ i < q ==> ~(walk_page st0.pm i))
+      = next_walk_page st0.pm p i
+    in
+    FStar.Classical.forall_intro between;
+    free_unit g0 g st0.pm p;
+    units_add g0 g st0 st p q;
+    swept_add st.pm p q;
+    entries_from st.pm st0.pm p q;
+    words_from g g0 p q;
+    inv_intro g0 st0 g st q
 
 let marked_pool_at (g0 g: heap) (st0 st: pstate) (p: nat{p < n_pages}) (c: nat{c < n_cls})
   : Lemma (requires sweep_ready g0 st0 /\ inv g0 st0 g st p /\ (entry st0.pm p).kind == Pool c)
@@ -296,14 +329,17 @@ let inv_next (g0 g g': heap) (st0 st st': pstate) (p: nat{p < n_pages}) (q: nat)
                     (forall (x: hp_addr). U64.v x < page_base p \/ U64.v x >= page_base q ==>
                        read_word g' x == read_word g x) /\
                     (forall (j: nat{j < n_pages}). j < p ==>
-                       (entry st'.pm j).kind == (entry st.pm j).kind /\ (entry st'.pm j).swept == (entry st.pm j).swept) /\
+                       (entry st'.pm j).kind == (entry st.pm j).kind /\ (entry st'.pm j).swept == (entry st.pm j).swept /\
+                       reserved st'.pm j == reserved st.pm j) /\
                     (forall (j: nat{j < n_pages}). j >= q ==> entry st'.pm j == entry st.pm j) /\
-                    (forall (j: nat{j < n_pages}). p <= j /\ j < q ==> (entry st'.pm j).swept == true) /\
+                    (forall (j: nat{j < n_pages}). p <= j /\ j < q ==>
+                       (entry st'.pm j).swept == true /\ not (reserved st'.pm j) /\ not (reserved st0.pm j)) /\
                     walk_page st'.pm p /\
                     SU.unit_ok g g' p (span st0.pm p) /\
                     (forall (i: nat{i < n_pages}). p < i /\ i < q ==> ~(walk_page st0.pm i)))
           (ensures inv g0 st0 g' st' q)
   = inv_elim g0 st0 g st p;
+    assert (same_reserve st0.pm st'.pm);
     unit_from g0 g g' p (span st0.pm p);
     units_kept g0 g g' st0 st st' p q;
     units_add g0 g' st0 st' p q;
@@ -330,7 +366,7 @@ let inv_entry (g0: heap) (st0: pstate) (g: heap) (st: pstate) (p: nat{p < n_page
 
 let pool_next (g0 g g': heap) (st0 st st': pstate) (p: nat{p < n_pages})
   : Lemma (requires sweep_ready g0 st0 /\ inv g0 st0 g st p /\ p + 1 <= n_pages /\ walk_page st0.pm (p + 1) /\
-                    span st0.pm p == 1 /\
+                    span st0.pm p == 1 /\ Pool? (entry st0.pm p).kind /\
                     shape_ok g' st'.pm /\ (forall (i: nat{i < n_pages}). page_local g' st'.pm i) /\
                     avail_ok st' /\ (exists (cs: list obj_addr). lview g' st' cs) /\
                     (forall (x: hp_addr). U64.v x < page_base p \/ U64.v x >= page_base (p + 1) ==>
@@ -338,7 +374,7 @@ let pool_next (g0 g g': heap) (st0 st st': pstate) (p: nat{p < n_pages})
                     (forall (j: nat{j < n_pages}). j <> p ==> SS.same_but_next (entry st.pm j) (entry st'.pm j)) /\
                     (forall (j: nat{j < n_pages}). j <> p /\ ~(entry st'.pm j == entry st.pm j) ==>
                        (exists (d: nat{d < n_cls}). has_free_slot st.pm d j)) /\
-                    (entry st'.pm p).swept == true /\ (entry st'.pm p).kind =!= LargeCont /\
+                    (entry st'.pm p).swept == true /\ (entry st'.pm p).kind =!= LargeCont /\ not (reserved st'.pm p) /\
                     SU.unit_ok g g' p 1)
           (ensures inv g0 st0 g' st' (p + 1))
   = inv_elim g0 st0 g st p;
@@ -350,6 +386,10 @@ let pool_next (g0 g g': heap) (st0 st st': pstate) (p: nat{p < n_pages})
         end
     in
     FStar.Classical.forall_intro ahead;
+    let res (j: nat{j < n_pages}) : Lemma (j < p ==> reserved st'.pm j == reserved st.pm j)
+      = if j < p then assert (SS.same_but_next (entry st.pm j) (entry st'.pm j))
+    in
+    FStar.Classical.forall_intro res;
     one_swept st'.pm p;
     no_between st0.pm p;
     inv_next g0 g g' st0 st st' p (p + 1)
@@ -389,8 +429,9 @@ let run_next (g0 g g': heap) (st0 st st': pstate) (p: nat{p < n_pages}) (n: pos)
                     (forall (x: hp_addr). U64.v x < page_base p \/ U64.v x >= page_base (p + n) ==>
                        read_word g' x == read_word g x) /\
                     (forall (j: nat{j < n_pages}). j < p \/ j >= p + n ==> entry st'.pm j == entry st.pm j) /\
-                    (forall (j: nat{j < n_pages}). p <= j /\ j < p + n ==> (entry st'.pm j).swept == true) /\
-                    (entry st'.pm p).kind =!= LargeCont /\
+                    (forall (j: nat{j < n_pages}). p <= j /\ j < p + n ==>
+                       (entry st'.pm j).swept == true /\ not (reserved st'.pm j) /\ not (reserved st0.pm j)) /\
+                    (entry st'.pm p).kind =!= LargeCont /\ not (reserved st'.pm p) /\
                     SU.unit_ok g g' p n)
           (ensures inv g0 st0 g' st' (p + n))
   = inv_next g0 g g' st0 st st' p (p + n)
@@ -489,15 +530,11 @@ let in_unit (g: heap) (pm0 pm: page_map) (h: nat)
       = walk_pages_reached g pm i;
         R.steps_to_det g (U64.v zero_addr) (page_base i) h
     in
-    if walk_page pm0 j then found j
-    else begin
-      assert (cont_ok pm0 j);
-      eliminate exists (u: nat{u < n_pages}). u < j /\ in_run pm0 u j
-      with begin
-        page_base_mono u j;
-        page_base_mono (j + 1) (u + run_len (entry pm0 u).kind);
-        found u
-      end
+    CV.page_unit pm0 j;
+    eliminate exists (u: nat{u < n_pages}). CV.unit_holds pm0 u j
+    with begin
+      CV.unit_bytes pm0 u j;
+      found u
     end
 
 /// The invariant at the end, and what it gives.

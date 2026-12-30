@@ -16,7 +16,7 @@
  *       young allocation     yallocg, every field Val_unit (bytecode's slow
  *                            path; the inline fast paths are unchanged)
  *       caml_modify,
- *       caml_initialize      writeg on the field's block (grow_rt and a
+ *       caml_initialize      writegs on the field's address (grow_rt and a
  *                            retry when the table is full)
  *       minor collection     minor_rt, the young roots written back in place
  *       full collection      minor_rt, then full_rt on the major roots
@@ -33,17 +33,14 @@
  * What this file owes, trusted (design doc §18.31 "What stays trusted"):
  *   - the start state: init_rt requires a zero heap; ensure_heap calloc's
  *     it and, in this mode, writes nothing into it before init_rt;
- *   - the field's block: writeg is given the block holding the field and
- *     the field's index.  caml_modify gives only the field's address, so
- *     the block is found through the block map below (trusted glue, as
- *     pgc-pinc's pages_block_of is; VERGC_CHECK_HEAP=1 checks every lookup
- *     against the block's header);
- *   - no write to a no-scan block: the runtime never calls caml_modify,
- *     caml_initialize (vergc_modify, vergc_initialize) on a field of a
- *     block whose tag is No_scan_tag or more, so the block map need not
- *     know the no-scan blocks minor_rt promotes, and does not record them
- *     (VERGC_CHECK_HEAP=1: such a write, or a lookup that finds no recorded
- *     block, is fatal);
+ *   - the field's block is scannable: writegs is given the field's address
+ *     only, and requires (its block and index are ghost) that a block of
+ *     the heap hold the field and be scannable.  The runtime never calls
+ *     caml_modify, caml_initialize (vergc_modify, vergc_initialize) on a
+ *     field of a block whose tag is No_scan_tag or more.  Nothing looks at
+ *     the block unless VERGC_CHECK_HEAP=1: then every write finds it
+ *     through the block map below, and one that is not recorded, no-scan,
+ *     free or infix, or does not hold the field, is fatal;
  *   - the program's events are the ones the wrappers are given: raw stores
  *     of values that are not young into a new block (stock's rule; the
  *     model sees the Fill Val_unit), and the runtime's own header writes
@@ -124,7 +121,7 @@ static uint64_t  fm_n, fm_select, fm_minor_rt, fm_writeback, fm_record, fm_fsz, 
  * (vergc_ff_sync_heap after alloc_gen.c changes it: start-up, and native
  * code's nursery window, narrowed during a collection and restored after),
  * tb/tcap the remembered table (grow_rt's result), tn its count.  The
- * barrier passes its address (writegr); the other wrappers, called far less
+ * barrier passes its address (writegs); the other wrappers, called far less
  * often, take it by value.  VERGC_CHECK_HEAP=1 checks gh against
  * gc_gen_heap at every write. */
 static GC_Impl_FFGen_gcs ff_c;
@@ -141,10 +138,13 @@ static void ff_check_sync(void) {
                          "is not gc_gen_heap");
 }
 
-/* --- The block map (trusted glue) ---
+/* --- The block map (VERGC_CHECK_HEAP=1 only) ---
  *
- * writeg asks for the block holding a field; caml_modify gives the field's
- * address.  Major blocks never move, and a field is only written while its
+ * It finds the block holding a field from the field's address, for the check
+ * of every major write (ff_check_field).  writegs does not need the block,
+ * so without the check the map is neither allocated nor kept.
+ *
+ * Major blocks never move, and a field is only written while its
  * block is live, so it is enough to know, for every block the program can
  * write to, where it starts:
  *   bm   one bit per heap word, set at a block's header;
@@ -152,18 +152,15 @@ static void ff_check_sync(void) {
  *        block that covers the card's first word.
  * Recording a block (header index h, wz fields) sets bit h, clears bits
  * h+1 .. h+wz, and sets bot of every card whose first word is in
- * h+1 .. h+wz.  Every block the program can write to is recorded when it
- * appears (alloc_rt; each scannable block minor_rt promotes, read off the
- * forwarding array), and two live blocks never overlap, so, for a live
- * recorded block, its bit is set, the bits of its fields are clear and its
- * cards point to it, as long as it lives: only recording a block whose
- * header or fields lie in its range changes them.  Bits left by dead blocks
- * lie in free space, in a block recorded since, which cleared them, or in a
- * promoted no-scan block, which is not recorded (the program never writes
- * one: a lookup of its fields could be misled by such bits, and never
- * happens).  So the field at word f of a recorded block is in the block
- * whose header is the last set bit at or below f - 1 in f's card, or, if
- * there is none, bot of that card.
+ * h+1 .. h+wz.  Every block is recorded when it appears (alloc_rt; each
+ * block minor_rt promotes, read off the forwarding array), and two live
+ * blocks never overlap, so, for a live recorded block, its bit is set, the
+ * bits of its fields are clear and its cards point to it, as long as it
+ * lives: only recording a block whose header or fields lie in its range
+ * changes them.  Bits left by dead blocks lie in free space, or in a block
+ * recorded since, which cleared them.  So the field at word f of a
+ * recorded block is in the block whose header is the last set bit at or
+ * below f - 1 in f's card, or, if there is none, bot of that card.
  *
  * One exception, the runtime's own: intern.c (unmarshalling) takes one
  * block from caml_alloc_shr and writes the headers of the values it
@@ -229,10 +226,10 @@ static uint64_t ff_block_of(uint64_t a) {
     }
 }
 
-/* VERGC_CHECK_HEAP=1: the block found is a recorded block (its header's
- * bit is set) that holds the field (its header is not free, nor Infix_tag,
- * and the field is one of its fields), and it is not a no-scan block (the
- * trusted rule that lets ff_record_promoted skip them). */
+/* VERGC_CHECK_HEAP=1: what writegs requires of the block holding the field
+ * and C otherwise trusts.  The block found is a recorded block (its header's
+ * bit is set), scannable (not no-scan, not free, not Infix_tag), and the
+ * field is one of its fields. */
 static uint64_t stat_check_fields = 0;
 
 static void ff_check_field(uint64_t a, uint64_t obj) {
@@ -247,23 +244,30 @@ static void ff_check_field(uint64_t a, uint64_t obj) {
         caml_fatal_error("verified gen GC: VERGC_FF heap check: write to field %#lx of a "
                          "no-scan block %#lx (header %#lx)", (unsigned long)a,
                          (unsigned long)obj, (unsigned long)hd);
-    if (((hd >> 8) & 3) == 2 || a < obj || a >= obj + wz * 8 || (a - obj) % 8 != 0 ||
-        Tag_hd(hd) == Infix_tag)
-        caml_fatal_error("verified gen GC: VERGC_FF heap check: field %#lx, block %#lx "
-                         "header %#lx", (unsigned long)a, (unsigned long)obj,
-                         (unsigned long)hd);
+    if (((hd >> 8) & 3) == 2)
+        caml_fatal_error("verified gen GC: VERGC_FF heap check: write to field %#lx of a "
+                         "free block %#lx (header %#lx)", (unsigned long)a,
+                         (unsigned long)obj, (unsigned long)hd);
+    if (Tag_hd(hd) == Infix_tag)
+        caml_fatal_error("verified gen GC: VERGC_FF heap check: write to field %#lx of an "
+                         "infix block %#lx (header %#lx)", (unsigned long)a,
+                         (unsigned long)obj, (unsigned long)hd);
+    if (a < obj || a >= obj + wz * 8 || (a - obj) % 8 != 0)
+        caml_fatal_error("verified gen GC: VERGC_FF heap check: %#lx is not a field of the "
+                         "block %#lx (header %#lx)", (unsigned long)a,
+                         (unsigned long)obj, (unsigned long)hd);
     stat_check_fields++;
 }
 
-/* The blocks the minor collection just promoted, recorded, and their words
- * counted (alloc_gen.c's promoted_words, in the same pass): each entry of
+/* The blocks the minor collection just promoted: their words counted
+ * (alloc_gen.c's promoted_words) and, with VERGC_CHECK_HEAP=1, the blocks
+ * recorded in the block map, in the same pass: each entry of
  * the forwarding array below fsz (the nursery, or native code's window, in
  * words; minor_rt zeroed that much) is the major copy of the nursery block
  * at that index; an entry whose header is Infix_tag is an interior pointer
- * into a closure recorded under its parent.  A no-scan copy is counted but
- * not recorded: the program never writes one (trusted; checked by
- * VERGC_CHECK_HEAP=1 at every write).  Run right after minor_rt,
- * before anything sweeps, so the copies' headers are intact. */
+ * into a closure recorded under its parent.  No-scan copies are recorded
+ * too, so that a write to one is found and refused.  Run right after
+ * minor_rt, before anything sweeps, so the copies' headers are intact. */
 static uint64_t ff_record_promoted(const uint64_t *fa) {
     size_t n = GC_Impl_Pages_TopMinor_fsz;
     uint64_t words = 0;
@@ -273,19 +277,20 @@ static uint64_t ff_record_promoted(const uint64_t *fa) {
         header_t hd = *(const header_t *)(uintptr_t)(fwd - 8);
         if (Tag_hd(hd) == Infix_tag) continue;
         words += Whsize_hd(hd);
-        if (Tag_hd(hd) >= No_scan_tag) { fm_noscan += (uint64_t)ff_stats; continue; }
-        bm_record_hdr(ff_word_index(fwd) - 1, Wosize_hd(hd));
-        fm_blocks += (uint64_t)ff_stats;
+        if (__builtin_expect(ff_heap_check, 0))
+            bm_record_hdr(ff_word_index(fwd) - 1, Wosize_hd(hd));
+        if (Tag_hd(hd) >= No_scan_tag) fm_noscan += (uint64_t)ff_stats;
+        else fm_blocks += (uint64_t)ff_stats;
     }
     return words;
 }
 
 /* VERGC_MAJOR_STATS=1: vergc_ff_minor's phases, lap by lap -- the young
  * roots' selection, minor_rt, their write-back, ff_record_promoted -- with
- * the forwarding entries minor_rt zeroed (fsz) and the blocks recorded.
- * Printed as vergc-ff-minor: the count, each phase's mean in
- * microseconds, then fsz, the blocks recorded, the remembered table's
- * entries and the no-scan blocks promoted (not recorded), a collection. */
+ * the forwarding entries minor_rt zeroed (fsz) and the scannable blocks
+ * promoted.  Printed as vergc-ff-minor: the count, each phase's mean in
+ * microseconds, then fsz, the scannable blocks promoted, the remembered
+ * table's entries and the no-scan blocks promoted, a collection. */
 static inline uint64_t ff_now_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -308,8 +313,8 @@ static void print_ff_stats(void) {
 
 /* After ensure_heap has set up gc_gen_heap (the major heap calloc'd and
  * untouched, the nursery, the mark cells) and krmlinit_globals: the table,
- * the block map, then init_rt (proved; its precondition, a zero heap, is
- * the trusted part). */
+ * the block map (VERGC_CHECK_HEAP=1), then init_rt (proved; its
+ * precondition, a zero heap, is the trusted part). */
 void vergc_ff_init(void) {
     ff_heap_check = env_on("VERGC_CHECK_HEAP");
     ff_c.tcap = FF_TBL0;
@@ -317,11 +322,13 @@ void vergc_ff_init(void) {
     ff_c.tn = (size_t *)calloc(1, sizeof(size_t));
     ff_rt_threshold = (size_t)(Caml_state->_minor_heap_wsz / 8);
     vergc_ff_sync_heap();
-    ff_heap_words = (heap_size_u64 - zero_addr) / 8;
-    size_t cards = (size_t)(ff_heap_words / 64 + 1);
-    ff_bm = (uint64_t *)calloc(cards, sizeof(uint64_t));
-    ff_bot = (uint64_t *)calloc(cards, sizeof(uint64_t));
-    if (!ff_c.tb || !ff_c.tn || !ff_bm || !ff_bot)
+    if (ff_heap_check) {
+        ff_heap_words = (heap_size_u64 - zero_addr) / 8;
+        size_t cards = (size_t)(ff_heap_words / 64 + 1);
+        ff_bm = (uint64_t *)calloc(cards, sizeof(uint64_t));
+        ff_bot = (uint64_t *)calloc(cards, sizeof(uint64_t));
+    }
+    if (!ff_c.tb || !ff_c.tn || (ff_heap_check && (!ff_bm || !ff_bot)))
         caml_fatal_error("verified gen GC: cannot allocate the VERGC_FF state");
     /* GC.Gen.Base.max_young_wosize is abstract (GC.Gen.Base.fsti): the
      * proofs use only n >= 1 and (n + 1) * 8 <= minor_heap_size, and the
@@ -344,7 +351,8 @@ void vergc_ff_init(void) {
 /* A major allocation: alloc_rt, every field Val_unit; 0 when no room. */
 uint64_t vergc_ff_alloc(uint64_t wosize, uint64_t tag) {
     uint64_t o = GC_Impl_FFRt_alloc_rt(ff_c, wosize, tag, (uint64_t)Val_unit);
-    if (o != 0) bm_record_hdr(ff_word_index(o) - 1, wosize);
+    if (__builtin_expect(ff_heap_check, 0) && o != 0)
+        bm_record_hdr(ff_word_index(o) - 1, wosize);
     return o;
 }
 
@@ -400,18 +408,25 @@ static void ff_rt_cross(void) {
     caml_request_minor_gc ();
 }
 
-/* caml_modify / caml_initialize of a major field: writegr, given the
- * state's address (the old value darkened while marking, the value stored,
- * the slot remembered in the state's table when the block is scannable,
- * the value young and the old one not).  writegr does nothing and returns
- * false only when the table is full: then it grows and writegr runs
- * again.  caml_ref_table is not used
- * for a major slot: returns 0. */
+/* VERGC_CHECK_HEAP=1, before a major write: the block holding the field,
+ * looked up and checked, and the state's heap record. */
+static __attribute__((noinline)) void ff_check_write(uint64_t a) {
+    ff_check_field(a, ff_block_of(a));
+    ff_check_sync();
+}
+
+/* caml_modify / caml_initialize of a major field: writegs, given the
+ * state's address and the field's (the old value darkened while marking, the
+ * value stored, the slot remembered in the state's table when the value is
+ * young and the old one not).  That the block holding the field is scannable
+ * is trusted (the head of this file).  writegs does nothing and returns
+ * false only when the slot must be remembered and the table is full: then
+ * the table grows and writegs runs again.  caml_ref_table is not used for a
+ * major slot: returns 0. */
 int vergc_ff_write(value *fp, value val) {
     uint64_t a = (uint64_t)(uintptr_t)fp;
-    uint64_t obj = ff_block_of(a);
-    if (__builtin_expect(ff_heap_check, 0)) { ff_check_field(a, obj); ff_check_sync(); }
-    while (!GC_Impl_FFGen_writegr(&ff_c, obj, (a - obj) / 8, (uint64_t)val))
+    if (__builtin_expect(ff_heap_check, 0)) ff_check_write(a);
+    while (!GC_Impl_FFGen_writegs(&ff_c, a, (uint64_t)val))
         ff_grow_table();
     if (!ff_rt_crossed && *ff_c.tn > ff_rt_threshold) ff_rt_cross();
     return 0;
@@ -440,7 +455,8 @@ static void py_reserve(size_t n) {
 /* The minor collection, the roots gathered by alloc_gen.c (nursery blocks as
  * offsets; every slot known: caml_do_roots' and caml_ref_table's): minor_rt
  * on the young ones, written back to their slots in order, and the blocks
- * it promoted recorded in the block map and counted (*promoted, in words).
+ * it promoted counted (*promoted, in words) and, with VERGC_CHECK_HEAP=1,
+ * recorded in the block map.
  * minor_rt zeroes the forwarding array itself (TopMinor.zero_fwd; alloc_gen.c
  * does not, in this mode).  False is the model's OutOfRoom. */
 bool vergc_ff_minor(const uint64_t *roots, value *const *locs, size_t n,

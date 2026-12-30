@@ -41,6 +41,7 @@ open GC.Spec.Pages.Cells
 open GC.Spec.Pages.Blocks
 open GC.Spec.Pages.Step
 open GC.Spec.Pages.Theorems
+open GC.Spec.Pages.Ready
 
 module U64 = FStar.UInt64
 module Seq = FStar.Seq
@@ -52,6 +53,7 @@ module NR = GC.Spec.Pages.NewRun
 module A = GC.Spec.Pages.Alloc
 module F = GC.Spec.Pages.Fill
 module Wf = GC.Spec.Pages.Wf
+module CV = GC.Spec.Pages.Carve
 
 #set-options "--fuel 0 --ifuel 1 --z3rlimit 20"
 
@@ -152,7 +154,7 @@ let pop_new_only (g: heap) (st: pstate) (c: nat{c < n_cls}) (wz: nat{Pool.small_
 
 /// A new pool page holds free blocks only.
 let acq_new_only (g: heap) (st: pstate) (i: nat{i < n_pages}) (c: nat{c < n_cls})
-  : Lemma (requires pages_ok g st /\ (entry st.pm i).kind == Free)
+  : Lemma (requires pages_ok g st /\ (entry st.pm i).kind == Free /\ not (reserved st.pm i))
           (ensures new_only g (PI.pool_init g i c) 0UL)
   = let g1 = PI.pool_init g i c in
     Pool.acq_replaces g st i c;
@@ -167,6 +169,45 @@ let acq_new_only (g: heap) (st: pstate) (i: nat{i < n_pages}) (c: nat{c < n_cls}
     FStar.Classical.forall_intro (FStar.Classical.move_requires one);
     stretch_blue g g1 (page_base i) (page_base (i + 1))
 
+/// Carving pages of the reserve makes free blocks only.
+let rec carve_to_new_only (g: heap) (st: pstate) (i: nat) (j: nat{i <= j /\ j <= n_pages})
+  : Lemma (requires pages_ok g st /\ well_formed_heap g /\ CV.frontier st.pm i)
+          (ensures new_only g (fst (CV.carve_to g st i j)) 0UL)
+          (decreases (j - i))
+  = if i = j then CV.carve_to_nil g st i
+    else begin
+      pages_ok_elim g st;
+      CV.reserve_at_frontier g st.pm i;
+      CV.carve_replaces g i;
+      stretch_blue g (CV.carve_heap g i) (page_base i) pages_end;
+      CV.carve_ok g st i;
+      CV.carve_to_step g st i j;
+      carve_to_new_only (CV.carve_heap g i) (CV.carve_st st i) (i + 1) j;
+      new_only_trans g (CV.carve_heap g i) (fst (CV.carve_to g st i j)) 0UL
+    end
+
+let cut_new_only (g: heap) (st: pstate) (i: nat) (k: pos{i + k <= n_pages})
+  : Lemma (requires pages_ok g st /\ well_formed_heap g /\ none_before st.pm i)
+          (ensures new_only g (fst (cut g st i k)) 0UL)
+  = ok_map g st;
+    if takes st.pm i k then begin
+      takes_frontier st.pm i k;
+      carve_to_new_only g st (CV.find_frontier st.pm i) (i + k)
+    end
+
+/// Taking a free page, from the reserve or not.
+let acquire_new_only (g: heap) (st: pstate) (i: nat{i < n_pages}) (c: nat{c < n_cls})
+  : Lemma (requires pages_ok g st /\ well_formed_heap g /\ (entry st.pm i).kind == Free /\
+                    none_before st.pm i)
+          (ensures new_only g (fst (Pool.acquire g st i c)) 0UL)
+  = let (gc, sc) = cut g st i 1 in
+    one_free st.pm i;
+    cut_ok g st i 1;
+    cut_new_only g st i 1;
+    Pool.acquire_cut g st i c;
+    acq_new_only gc sc i c;
+    new_only_trans g gc (PI.pool_init gc i c) 0UL
+
 let small_new_only (g: heap) (st: pstate) (wz: nat{wz + 1 <= small_max})
   : Lemma (requires pages_ok g st /\ well_formed_heap g)
           (ensures (let (g', _, o) = Pool.small_alloc g st wz in new_only g g' o))
@@ -179,10 +220,10 @@ let small_new_only (g: heap) (st: pstate) (wz: nat{wz + 1 <= small_max})
       Pool.find_free_spec st.pm 0;
       if i >= n_pages then new_only_refl g 0UL
       else begin
+        Pool.find_free_first st.pm 0;
         Pool.acquire_ok g st i c;
-        acq_new_only g st i c;
-        let g1 = PI.pool_init g i c in
-        let st1 = Pool.acq_state st i c in
+        acquire_new_only g st i c;
+        let (g1, st1) = Pool.acquire g st i c in
         pop_new_only g1 st1 c wz;
         let (g', _, o) = Pool.pop g1 st1 c wz in
         new_only_trans g g1 g' o
@@ -246,6 +287,32 @@ let link_new_only (g: heap) (p: obj_addr) (v: U64.t)
     FStar.Classical.forall_intro (FStar.Classical.move_requires one);
     stretch_blue g g1 a e
 
+/// An object outside a replaced stretch keeps its place, colour and size.
+let out_keeps (g g1: heap) (a e: nat) (c: obj_addr)
+  : Lemma (requires replaces g g1 a e /\ Seq.mem c (objects zero_addr g) /\ is_blue c g /\
+                    (U64.v c - 8 < a \/ U64.v c - 8 >= e))
+          (ensures Seq.mem c (objects zero_addr g1) /\ is_blue c g1 /\ whsize g1 c == whsize g c)
+  = hd_address_spec c;
+    replace_obj_out g g1 a e c;
+    hdr_obj g c;
+    assert (read_word g1 (hd_address c) == read_word g (hd_address c));
+    color_of_header_eq c g g1;
+    wosize_of_object_spec c g;
+    wosize_of_object_spec c g1
+
+/// The end of an object's fields is the end of its block.
+let ends (g: heap) (p: obj_addr)
+  : Lemma (F.fields_end g p == U64.v p - 8 + whsize g p * 8)
+  = ()
+
+/// The header of another object lies outside the block of `p`.
+let hdr_apart (g: heap) (p c: obj_addr)
+  : Lemma (requires Seq.mem p (objects zero_addr g) /\ Seq.mem c (objects zero_addr g) /\ p <> c)
+          (ensures U64.v c - 8 < U64.v p - 8 \/ U64.v c - 8 >= U64.v p - 8 + whsize g p * 8)
+  = F.other_apart g p c;
+    ends g p;
+    ends g c
+
 /// The link word of another free block is not the header of `c`, so `c` is
 /// kept with its block.
 let link_keeps (g: heap) (p c: obj_addr) (v: U64.t)
@@ -256,18 +323,9 @@ let link_keeps (g: heap) (p c: obj_addr) (v: U64.t)
   = let a = U64.v p - 8 in
     let g1 = wr g (U64.v p) v in
     let e = a + whsize g p * 8 in
+    hdr_apart g p c;
     LG.link_replaces g p v;
-    hd_address_spec c;
-    F.other_apart g p c;
-    assert (F.fields_end g p == e);
-    assert (F.fields_end g c <= a ==> U64.v c - 8 < a);
-    assert (U64.v c - 8 < a \/ U64.v c - 8 >= e);
-    replace_obj_out g g1 a e c;
-    hdr_obj g c;
-    assert (read_word g1 (hd_address c) == read_word g (hd_address c));
-    color_of_header_eq c g g1;
-    wosize_of_object_spec c g;
-    wosize_of_object_spec c g1
+    out_keeps g g1 a e c
 
 #push-options "--fuel 1"
 let rec last_mem (l: list obj_addr{Cons? l})
@@ -320,6 +378,20 @@ let run_new_only (g: heap) (st: pstate) (i: nat{i < n_pages}) (k: pos) (wz: nat{
     let g' = NR.nr_heap g st i k wz in
     stretch_new_only g g' a (page_base (i + k)) (LG.obj_at (a + 8))
 
+/// The same when the run reaches into the reserve.
+let take_run_new_only (g: heap) (st: pstate) (i: nat{i < n_pages}) (k: pos{i + k <= n_pages})
+                      (wz: nat{wz < pow2 54})
+  : Lemma (requires pages_ok g st /\ well_formed_heap g /\ wz + 1 > small_max /\ k == pages_for (wz + 1) /\
+                    free_run st.pm i k /\ none_before st.pm i)
+          (ensures (let (g', _, o) = NR.new_run (ready g st.pm i k) st i k wz in new_only g g' o))
+  = let (gc, sc) = cut g st i k in
+    cut_ok g st i k;
+    cut_new_only g st i k;
+    NR.new_run_cut g st i k wz;
+    run_new_only gc sc i k wz;
+    let (g', _, o) = NR.new_run gc sc i k wz in
+    new_only_trans g gc g' o
+
 let large_new_only (g: heap) (st: pstate) (wz: nat{wz < pow2 54})
   : Lemma (requires pages_ok g st /\ well_formed_heap g /\ wz + 1 > small_max)
           (ensures (let (g', _, o) = A.large_alloc_as true g st wz in new_only g g' o))
@@ -335,7 +407,10 @@ let large_new_only (g: heap) (st: pstate) (wz: nat{wz < pow2 54})
       let i = NR.find_run st.pm k 0 in
       NR.find_run_spec st.pm k 0;
       if i + k > n_pages then new_only_refl g 0UL
-      else run_new_only g st i k wz
+      else begin
+        NR.find_run_first st.pm k 0;
+        take_run_new_only g st i k wz
+      end
 
 /// ---------------------------------------------------------------------------
 /// The allocator

@@ -811,6 +811,11 @@ let keep_gz (g: heap) (y: obj_addr)
     write_one (gb g) (n1 g) 0UL
 #pop-options
 
+/// The first field of an object is the word at its address.
+let field0 (h: heap) (x: obj_addr)
+  : Lemma (U64.v x + 0 * 8 + 8 <= heap_size /\ SPM.field_val h x 0 == read_word h (x <: hp_addr))
+  = ()
+
 /// The collector's state after the initialising write.
 #push-options "--z3rlimit 40"
 let gz_ok (g: heap)
@@ -835,7 +840,7 @@ let gz_ok (g: heap)
     let o = GMM.nursery_refs m0 (gm g) in
     PM.fresh_of_facts (gm g) (gb g) o MP.scan_none x;
     MPA.marking_fresh_write (gb g) o MP.scan_none x a 0UL;
-    assert (SPM.field_val (gz g) x 0 == 0UL);
+    field0 (gz g) x;
     MPA.marking_fresh_close (gz g) o MP.scan_none x
 #pop-options
 

@@ -108,6 +108,15 @@ let is_free_rec (r: pinfo) : bool = not (is_pool r) && not (is_head r) && not (i
 
 let is_free_rec_kind (r: pinfo) : Lemma (is_free_rec r <==> (view r).kind == Free) = ()
 
+/// A record of a page in the reserve (`Map.reserved`): free, and marked by
+/// its `nfree`.
+inline_for_extraction
+let is_reserve (r: pinfo) : bool = is_free_rec r && U64.gt r.nfree 0UL
+
+let is_reserve_view (r: pinfo) (pm: page_map) (i: nat{i < n_pages})
+  : Lemma (requires view r == entry pm i) (ensures is_reserve r == reserved pm i)
+  = ()
+
 /// A stored record: a `pinfo` with the epoch of its last sweep in place of
 /// the swept bit.
 type prec = {
@@ -817,20 +826,21 @@ fn clear_lists (t: pstate_t) (#st: erased pstate)
 /// The arrays at the start
 /// ---------------------------------------------------------------------------
 
-/// A free page's record, stored.
+/// The record of a page in the reserve, stored: a free page's, marked by its
+/// `pnfree`.
 inline_for_extraction
-let free_prec : prec =
-  { pcode = 0uy; parg = 0UL; sep = 1UL; pfree_head = 0UL; pnfree = 0UL; pnext = 0UL }
+let reserve_prec : prec =
+  { pcode = 0uy; parg = 0UL; sep = 1UL; pfree_head = 0UL; pnfree = 1UL; pnext = 0UL }
 
-/// The state of a heap of free pages with every list empty.
+/// The state of a heap of unused pages with every list empty.
 let empty_state : pstate =
-  { pm = all_free; avail = Seq.create n_cls 0UL; atail = Seq.create n_cls 0UL; large = FLs.fls_empty }
+  { pm = all_reserve; avail = Seq.create n_cls 0UL; atail = Seq.create n_cls 0UL; large = FLs.fls_empty }
 
 let reset_done (s: Seq.seq prec) (m: Seq.seq U64.t)
   : Lemma (requires Seq.length s == n_pages /\ Seq.length m == 2 /\
                     Seq.index m 0 == 0UL /\ Seq.index m 1 == 1UL /\
-                    (forall (i: nat). i < n_pages ==> Seq.index s i == free_prec))
-          (ensures meta_ok s m all_free /\ pm_rel s (Seq.index m 1) all_free)
+                    (forall (i: nat). i < n_pages ==> Seq.index s i == reserve_prec))
+          (ensures meta_ok s m all_reserve /\ pm_rel s (Seq.index m 1) all_reserve)
   = ()
 
 /// The words at the start: every head 0, hint 0, epoch 1, and the tables.
@@ -868,8 +878,8 @@ let w_start_u64 (i: U64.t{U64.v i < w_len}) : r: U64.t{r == w_start (U64.v i)} =
   else if U64.lt i (o_ns_u64 ()) then cls_u64 (U64.sub i (o_cl_u64 ()))
   else n_slots_u64 (U64.sub i (o_ns_u64 ()))
 
-/// Every page free, every list empty, epoch 1 and hint 0, from any arrays of
-/// the right lengths.
+/// Every page in the reserve, every list empty, epoch 1 and hint 0, from any
+/// arrays of the right lengths.
 fn reset_state (t: pstate_t)
   requires pages_raw t
   ensures pages_st t empty_state
@@ -881,11 +891,11 @@ fn reset_state (t: pstate_t)
     invariant exists* vj s.
       R.pts_to j vj ** A.pts_to t.tpm s **
       pure (U64.v vj <= n_pages /\ Seq.length s == n_pages /\
-            (forall (i: nat). i < U64.v vj ==> Seq.index s i == free_prec))
+            (forall (i: nat). i < U64.v vj ==> Seq.index s i == reserve_prec))
     decreases (n_pages - U64.v !j)
   {
     let vj = !j;
-    t.tpm.(sz_of vj) <- free_prec;
+    t.tpm.(sz_of vj) <- reserve_prec;
     j := U64.add vj 1UL
   };
   w_small ();

@@ -34,6 +34,7 @@ open GC.Spec.Pages.Cells
 open GC.Spec.Pages.Blocks
 open GC.Spec.Pages.Step
 open GC.Spec.Pages.Theorems
+open GC.Spec.Pages.Ready
 
 module U64 = FStar.UInt64
 module Seq = FStar.Seq
@@ -41,6 +42,7 @@ module L = FStar.List.Tot
 module Mark = GC.Spec.Mark
 module PI = GC.Spec.Pages.PoolInit
 module Init = GC.Spec.Pages.Init
+module HE = GC.Gen.HeapExtensional
 
 #set-options "--fuel 0 --ifuel 1 --z3rlimit 20"
 
@@ -118,7 +120,8 @@ let rec find_free (pm: page_map) (i: nat) : Tot nat (decreases (if i < n_pages t
   else find_free pm (i + 1)
 
 /// Page `i`, free, becomes a page of class `c` with every slot free, first on
-/// `avail[c]`.
+/// `avail[c]`.  If it is the reserve's first page, the reserve gives it up
+/// (`GC.Spec.Pages.Ready.ready`).
 let acq_entry (st: pstate) (i: nat{i < n_pages}) (c: nat{c < n_cls}) : page_info =
   { PI.pool_entry i c with next = avail_at st c }
 
@@ -129,7 +132,7 @@ let acq_state (st: pstate) (i: nat{i < n_pages}) (c: nat{c < n_cls}) : pstate =
             atail = (if avail_at st c = 0UL then set_atail st c (U64.uint_to_t (i + 1)) else st.atail) }
 
 let acquire (g: heap) (st: pstate) (i: nat{i < n_pages}) (c: nat{c < n_cls}) : GTot (heap & pstate) =
-  (PI.pool_init g i c, acq_state st i c)
+  (PI.pool_init (ready g st.pm i 1) i c, acq_state st i c)
 
 let small_alloc_as (clr: bool) (g: heap) (st: pstate) (wz: nat{wz + 1 <= small_max}) : GTot (heap & pstate & U64.t) =
   let c = class_of (wz + 1) in
@@ -475,6 +478,81 @@ let fill_used (g: heap) (p: nat{p < n_pages}) (c: nat{c < n_cls}) (k: nat{k < n_
     fill_blocks g p c k wz;
     if w < cls c then aligned_plus_mul8 a w
 
+/// The list `ks` holds exactly the free slots.
+let lists_free (g: heap) (p: nat{p < n_pages}) (c: nat{c < n_cls}) (ks: list nat) : prop =
+  forall (j: nat). j < n_slots c ==> (L.mem j ks <==> slot_free g p c j)
+
+/// The free list of a swept page, given its slots.
+let list_ok_of (g: heap) (pm: page_map) (p: nat{p < n_pages}) (c: nat{c < n_cls}) (ks: list nat)
+  : Lemma (requires (entry pm p).kind == Pool c /\ slot_chain g p c (entry pm p).free_head ks /\
+                    L.noRepeats ks /\ lists_free g p c ks /\
+                    (entry pm p).nfree == L.length ks)
+          (ensures pool_list_ok g pm p)
+  = ()
+
+/// The other slots of the page keep their clauses.
+let fill_others (g: heap) (p: nat{p < n_pages}) (c: nat{c < n_cls}) (k: nat{k < n_slots c})
+                (wz: nat{small_wz wz c})
+  : Lemma (let g' = fill_slot g p c k wz in
+           forall (j: nat). j <> k /\ j < n_slots c ==>
+             (slot_free g' p c j <==> slot_free g p c j) /\
+             (slot_used g' p c j <==> slot_used g p c j) /\
+             color_at g' (slot_base p c j) == color_at g (slot_base p c j))
+  = let g' = fill_slot g p c k wz in
+    let others (j: nat)
+      : Lemma (requires j <> k /\ j < n_slots c)
+              (ensures (slot_free g' p c j <==> slot_free g p c j) /\
+                       (slot_used g' p c j <==> slot_used g p c j) /\
+                       color_at g' (slot_base p c j) == color_at g (slot_base p c j))
+      = other_slot_kept g p c k wz j;
+        slot_frame g g' p c j
+    in
+    FStar.Classical.forall_intro (FStar.Classical.move_requires others)
+
+/// The slots and the tail after the slot is filled.
+let fill_shape (g: heap) (pm: page_map) (c: nat{c < n_cls}) (p: nat) (k: nat) (ks: list nat)
+               (wz: nat{small_wz wz c})
+  : Lemma (requires slot_ctx g pm c p k ks)
+          (ensures pool_shape (fill_slot g p c k wz) p c)
+  = let g' = fill_slot g p c k wz in
+    slot_in p c k;
+    fill_used g p c k wz;
+    fill_others g p c k wz;
+    fill_kept g p c k wz;
+    if tail_words c > 0 then begin
+      slots_fill_page p c;
+      kept_hdr g g' (slot_end p c k) heap_size (slots_end p c)
+    end
+
+/// The rest of the list after its first slot is filled.
+let fill_list (g: heap) (pm: page_map) (c: nat{c < n_cls}) (p: nat) (k: nat) (ks: list nat)
+              (wz: nat{small_wz wz c})
+  : Lemma (requires slot_ctx g pm c p k ks)
+          (ensures (let g' = fill_slot g p c k wz in
+                    slot_chain g' p c (hdr g (slot_obj p c k)) ks /\ lists_free g' p c ks))
+  = let g' = fill_slot g p c k wz in
+    let kept_ks (j: nat) : Lemma (L.mem j ks /\ j < n_slots c ==>
+                                  kept_range g g' (slot_base p c j) (slot_end p c j))
+      = if L.mem j ks && j < n_slots c then other_slot_kept g p c k wz j
+    in
+    FStar.Classical.forall_intro kept_ks;
+    chain_kept g g' p c (hdr g (slot_obj p c k)) ks;
+    fill_used g p c k wz;
+    fill_others g p c k wz;
+    let mem_iff (j: nat) : Lemma (j < n_slots c ==> (L.mem j ks <==> slot_free g' p c j))
+      = mem_cons j k ks
+    in
+    FStar.Classical.forall_intro mem_iff
+
+/// The page's entry after its first free slot is taken.
+let left_entry (pm: page_map) (p: nat{p < n_pages}) (hd: U64.t) (n: nat)
+  : Lemma (requires (entry pm p).nfree == n + 1)
+          (ensures (let e = entry pm p in
+                    let e' = { e with free_head = hd; nfree = (if e.nfree > 0 then e.nfree - 1 else 0) } in
+                    let e1 = entry (Seq.upd pm p e') p in
+                    e1.kind == e.kind /\ e1.swept == e.swept /\ e1.free_head == hd /\ e1.nfree == n))
+  = ()
+
 /// The page of the slot keeps its clauses.
 let fill_page (g: heap) (pm: page_map) (c: nat{c < n_cls}) (p: nat) (k: nat) (ks: list nat)
               (wz: nat{small_wz wz c})
@@ -489,36 +567,12 @@ let fill_page (g: heap) (pm: page_map) (c: nat{c < n_cls}) (p: nat) (k: nat) (ks
     let e' = { e with free_head = hdr g (slot_obj p c k);
                       nfree = (if e.nfree > 0 then e.nfree - 1 else 0) } in
     let pm' = Seq.upd pm p e' in
-    slot_in p c k;
+    left_entry pm p (hdr g (slot_obj p c k)) (L.length ks);
+    fill_shape g pm c p k ks wz;
+    fill_list g pm c p k ks wz;
+    list_ok_of g' pm' p c ks;
     fill_used g p c k wz;
-    let others (j: nat)
-      : Lemma (requires j <> k /\ j < n_slots c)
-              (ensures (slot_free g' p c j <==> slot_free g p c j) /\
-                       (slot_used g' p c j <==> slot_used g p c j) /\
-                       color_at g' (slot_base p c j) == color_at g (slot_base p c j))
-      = other_slot_kept g p c k wz j;
-        slot_frame g g' p c j
-    in
-    FStar.Classical.forall_intro (FStar.Classical.move_requires others);
-    (* the tail *)
-    fill_kept g p c k wz;
-    if tail_words c > 0 then begin
-      slots_fill_page p c;
-      kept_hdr g g' (slot_end p c k) heap_size (slots_end p c)
-    end;
-    assert (pool_shape g' p c);
-    (* the list *)
-    let kept_ks (j: nat) : Lemma (L.mem j ks /\ j < n_slots c ==>
-                                  kept_range g g' (slot_base p c j) (slot_end p c j))
-      = if L.mem j ks && j < n_slots c then other_slot_kept g p c k wz j
-    in
-    FStar.Classical.forall_intro kept_ks;
-    chain_kept g g' p c (hdr g (slot_obj p c k)) ks;
-    let mem_iff (j: nat) : Lemma (j < n_slots c ==> (L.mem j ks <==> slot_free g' p c j))
-      = mem_cons j k ks
-    in
-    FStar.Classical.forall_intro mem_iff;
-    assert (pool_list_ok g' pm' p);
+    fill_others g p c k wz;
     assert (pool_white g' pm' p)
 
 /// Every other page keeps its clauses.
@@ -763,7 +817,8 @@ let pool_init_new (g: heap) (i: nat{i < n_pages}) (c: nat{c < n_cls}) (b: nat)
     end
 
 let acq_replaces (g: heap) (st: pstate) (i: nat{i < n_pages}) (c: nat{c < n_cls})
-  : Lemma (requires pages_ok g st /\ (entry st.pm i).kind == Free)
+  : Lemma (requires pages_ok g st /\ (entry st.pm i).kind == Free /\
+                    not (reserved st.pm i))
           (ensures replaces g (PI.pool_init g i c) (page_base i) (page_base (i + 1)))
   = let g1 = PI.pool_init g i c in
     pages_ok_elim g st;
@@ -794,7 +849,8 @@ let acq_replaces (g: heap) (st: pstate) (i: nat{i < n_pages}) (c: nat{c < n_cls}
 
 /// A free page that becomes a pool page keeps the map well formed.
 let acq_map (pm: page_map) (i: nat{i < n_pages}) (e: page_info)
-  : Lemma (requires map_ok pm /\ (entry pm i).kind == Free /\ Pool? e.kind /\ e.swept == true)
+  : Lemma (requires map_ok pm /\ (entry pm i).kind == Free /\ not (reserved pm i) /\
+                    Pool? e.kind /\ e.swept == true)
           (ensures map_ok (Seq.upd pm i e))
   = let pm1 = Seq.upd pm i e in
     let aux (j: nat{j < n_pages}) : Lemma (run_ok pm1 j /\ cont_ok pm1 j /\ free_ok pm1 j)
@@ -811,43 +867,107 @@ let acq_page (g: heap) (st: pstate) (i: nat{i < n_pages}) (c: nat{c < n_cls})
     PI.pool_init_ok g i c;
     FStar.Classical.forall_intro (FStar.Classical.move_requires (PI.pool_init_free g i c))
 
-#push-options "--fuel 1 --z3rlimit 40"
-let acq_avail (g: heap) (st: pstate) (i: nat{i < n_pages}) (c: nat{c < n_cls})
-  : Lemma (requires pages_ok g st /\ (entry st.pm i).kind == Free)
-          (ensures avail_ok (acq_state st i c))
-  = let st1 = acq_state st i c in
-    pages_ok_elim g st;
-    assert (Seq.length st1.avail == n_cls);
-    let free_slot (c': nat{c' < n_cls}) (q: nat{q < n_pages})
-      : Lemma (has_free_slot st1.pm c' q == (if q = i then c' = c else has_free_slot st.pm c' q))
-      = ()
-    in
-    let per (c': nat{c' < n_cls})
-      : Lemma (exists (ps': list nat).
-                 page_chain st1.pm (Seq.index st1.avail c') ps' /\ L.noRepeats ps' /\
-                 (forall (q: nat{q < n_pages}). L.mem q ps' <==> has_free_slot st1.pm c' q) /\
-                 Seq.index st1.atail c' == chain_tail ps')
-      = FStar.Classical.forall_intro (free_slot c');
-        eliminate exists (ps0: list nat).
-          page_chain st.pm (Seq.index st.avail c') ps0 /\ L.noRepeats ps0 /\
-          (forall (q: nat{q < n_pages}). L.mem q ps0 <==> has_free_slot st.pm c' q) /\
-          Seq.index st.atail c' == chain_tail ps0
-        with begin
-          assert (not (L.mem i ps0));
-          page_chain_frame st.pm st1.pm (Seq.index st.avail c') ps0;
-          chain_tail_cons i ps0;
-          chain_empty st.pm (Seq.index st.avail c') ps0;
-          if c' = c then begin
-            assert (page_chain st1.pm (Seq.index st1.avail c) (i :: ps0));
-            assert (L.noRepeats (i :: ps0))
-          end
-        end
-    in
-    FStar.Classical.forall_intro per
+/// A page put at the head of a chain it is not in.
+#push-options "--fuel 1"
+let push_chain (pm: page_map) (hd hd0: U64.t) (i: nat{i < n_pages}) (ps: list nat)
+  : Lemma (requires page_chain pm hd0 ps /\ U64.v hd == i + 1 /\ (entry pm i).next == hd0 /\
+                    not (L.mem i ps) /\ L.noRepeats ps)
+          (ensures page_chain pm hd (i :: ps) /\ L.noRepeats (i :: ps) /\
+                   (forall (q: nat). L.mem q (i :: ps) <==> (q == i \/ L.mem q ps)))
+  = ()
 #pop-options
 
+/// The list of the pages of class `c` with a free slot (`avail_ok`, one class).
+let class_chain (pm: page_map) (c: nat{c < n_cls}) (hd tl: U64.t) (ps: list nat) : prop =
+  page_chain pm hd ps /\ L.noRepeats ps /\
+  (forall (p: nat{p < n_pages}). L.mem p ps <==> has_free_slot pm c p) /\
+  tl == chain_tail ps
+
+/// A free page's new entry leaves another class's list alone.
+let chain_other (pm: page_map) (i: nat{i < n_pages}) (e: page_info) (c: nat{c < n_cls}) (hd tl: U64.t) (ps: list nat)
+  : Lemma (requires class_chain pm c hd tl ps /\ (entry pm i).kind == Free /\ e.kind =!= Pool c)
+          (ensures class_chain (Seq.upd pm i e) c hd tl ps)
+  = let pm1 = Seq.upd pm i e in
+    let slot (q: nat{q < n_pages}) : Lemma (has_free_slot pm1 c q == has_free_slot pm c q) = () in
+    FStar.Classical.forall_intro slot;
+    assert (not (L.mem i ps));
+    page_chain_frame pm pm1 hd ps
+
+/// It puts the page at the head of its own class's list.
+let chain_own (pm: page_map) (i: nat{i < n_pages}) (e: page_info) (c: nat{c < n_cls}) (hd tl hd1: U64.t) (ps: list nat)
+  : Lemma (requires class_chain pm c hd tl ps /\ (entry pm i).kind == Free /\
+                    e.kind == Pool c /\ e.swept /\ e.nfree > 0 /\ e.next == hd /\ U64.v hd1 == i + 1)
+          (ensures class_chain (Seq.upd pm i e) c hd1 (if hd = 0UL then hd1 else tl) (i :: ps))
+  = let pm1 = Seq.upd pm i e in
+    let slot (q: nat{q < n_pages}) : Lemma (has_free_slot pm1 c q == (q = i || has_free_slot pm c q)) = () in
+    FStar.Classical.forall_intro slot;
+    assert (not (L.mem i ps));
+    page_chain_frame pm pm1 hd ps;
+    push_chain pm1 hd1 hd i ps;
+    chain_tail_cons i ps;
+    chain_empty pm hd ps
+
+/// One class of `avail_ok`.
+let class_ok (st: pstate) (c: nat{c < n_cls}) : prop =
+  Seq.length st.avail == n_cls /\ Seq.length st.atail == n_cls /\
+  (exists (ps: list nat). class_chain st.pm c (Seq.index st.avail c) (Seq.index st.atail c) ps)
+
+let class_ok_of (st: pstate)
+  : Lemma (requires avail_ok st) (ensures forall (c: nat{c < n_cls}). class_ok st c)
+  = ()
+
+let avail_ok_of (st: pstate)
+  : Lemma (requires Seq.length st.avail == n_cls /\ Seq.length st.atail == n_cls /\
+                    (forall (c: nat{c < n_cls}). class_ok st c))
+          (ensures avail_ok st)
+  = ()
+
+/// What `acq_state` writes, seen from class `c'`.
+let acq_lists (st: pstate) (i: nat{i < n_pages}) (c c': (x: nat{x < n_cls}))
+  : Lemma (requires Seq.length st.avail == n_cls /\ Seq.length st.atail == n_cls)
+          (ensures (let st1 = acq_state st i c in
+                    let e = acq_entry st i c in
+                    let hd = Seq.index st.avail c in
+                    Seq.length st1.avail == n_cls /\ Seq.length st1.atail == n_cls /\
+                    st1.pm == Seq.upd st.pm i e /\
+                    e.kind == Pool c /\ e.swept /\ e.nfree > 0 /\ e.next == hd /\
+                    U64.v (Seq.index st1.avail c) == i + 1 /\
+                    Seq.index st1.atail c == (if hd = 0UL then Seq.index st1.avail c else Seq.index st.atail c) /\
+                    (c' <> c ==> Seq.index st1.avail c' == Seq.index st.avail c' /\
+                                 Seq.index st1.atail c' == Seq.index st.atail c')))
+  = ()
+
+let acq_class (st: pstate) (i: nat{i < n_pages}) (c c': (x: nat{x < n_cls}))
+  : Lemma (requires class_ok st c' /\ (entry st.pm i).kind == Free)
+          (ensures class_ok (acq_state st i c) c')
+  = let st1 = acq_state st i c in
+    let e = acq_entry st i c in
+    acq_lists st i c c';
+    eliminate exists (ps: list nat). class_chain st.pm c' (Seq.index st.avail c') (Seq.index st.atail c') ps
+    with
+      if c' = c then
+        chain_own st.pm i e c (Seq.index st.avail c) (Seq.index st.atail c) (Seq.index st1.avail c) ps
+      else chain_other st.pm i e c' (Seq.index st.avail c') (Seq.index st.atail c') ps
+
+let acq_classes (st: pstate) (i: nat{i < n_pages}) (c: nat{c < n_cls})
+  : Lemma (requires avail_ok st /\ (entry st.pm i).kind == Free)
+          (ensures avail_ok (acq_state st i c))
+  = class_ok_of st;
+    acq_lists st i c c;
+    let per (c': nat{c' < n_cls}) : Lemma (class_ok (acq_state st i c) c') = acq_class st i c c' in
+    FStar.Classical.forall_intro per;
+    avail_ok_of (acq_state st i c)
+
+let acq_avail (g: heap) (st: pstate) (i: nat{i < n_pages}) (c: nat{c < n_cls})
+  : Lemma (requires pages_ok g st /\ (entry st.pm i).kind == Free /\
+                    not (reserved st.pm i))
+          (ensures avail_ok (acq_state st i c))
+  = pages_ok_elim g st;
+    acq_classes st i c
+
 let acq_large (g: heap) (st: pstate) (i: nat{i < n_pages}) (c: nat{c < n_cls})
-  : Lemma (requires pages_ok g st /\ (entry st.pm i).kind == Free)
+  : Lemma (requires pages_ok g st /\ (entry st.pm i).kind == Free /\
+                    not (reserved st.pm i))
           (ensures large_ok (PI.pool_init g i c) (acq_state st i c))
   = let g1 = PI.pool_init g i c in
     let st1 = acq_state st i c in
@@ -863,10 +983,10 @@ let acq_large (g: heap) (st: pstate) (i: nat{i < n_pages}) (c: nat{c < n_cls})
     lview_away g g1 (page_base i) (page_base (i + 1)) st st1 (walk g (large_head st) heap_words);
     lview_large_ok g1 st1 (walk g (large_head st) heap_words)
 
-/// **`acquire` is correct**: the invariant holds, and nothing that was not
-/// free changed.
-let acquire_ok (g: heap) (st: pstate) (i: nat{i < n_pages}) (c: nat{c < n_cls})
-  : Lemma (requires pages_ok g st /\ well_formed_heap g /\ (entry st.pm i).kind == Free)
+/// `acquire` on an ordinary free page.
+let acquire_free_ok (g: heap) (st: pstate) (i: nat{i < n_pages}) (c: nat{c < n_cls})
+  : Lemma (requires pages_ok g st /\ well_formed_heap g /\ (entry st.pm i).kind == Free /\
+                    not (reserved st.pm i))
           (ensures (let g1 = PI.pool_init g i c in
                     let st1 = acq_state st i c in
                     pages_ok g1 st1 /\ well_formed_heap g1 /\ step_ok g g1 st st1 /\
@@ -893,6 +1013,88 @@ let acquire_ok (g: heap) (st: pstate) (i: nat{i < n_pages}) (c: nat{c < n_cls})
     in
     FStar.Classical.forall_intro unswept
 
+/// `pool_init` writes the page's first word, so it does not matter what was
+/// there.
+#push-options "--fuel 1"
+let rec write_slots_agree (g1 g2: heap) (i: nat{i < n_pages}) (c: nat{c < n_cls}) (k: nat{k <= n_slots c})
+                          (x: hp_addr)
+  : Lemma (requires forall (y: hp_addr). U64.v y <> page_base i ==> read_word g1 y == read_word g2 y)
+          (ensures U64.v x <> page_base i \/ k > 0 ==>
+                   read_word (PI.write_slots g1 i c k) x == read_word (PI.write_slots g2 i c k) x)
+          (decreases k)
+  = if k = 0 then ()
+    else begin
+      let h = PI.slot_hd i c (k - 1) in
+      let l = PI.slot_link i c (k - 1) in
+      let a1 = PI.write_slots g1 i c (k - 1) in
+      let a2 = PI.write_slots g2 i c (k - 1) in
+      write_slots_agree g1 g2 i c (k - 1) x;
+      wr_read a1 (U64.v h) (PI.slot_hdr c) x;
+      wr_read a2 (U64.v h) (PI.slot_hdr c) x;
+      wr_read (write_word a1 h (PI.slot_hdr c)) (U64.v l) (PI.link_val i c (k - 1)) x;
+      wr_read (write_word a2 h (PI.slot_hdr c)) (U64.v l) (PI.link_val i c (k - 1)) x
+    end
+#pop-options
+
+let pool_init_agree (g1 g2: heap) (i: nat{i < n_pages}) (c: nat{c < n_cls})
+  : Lemma (requires forall (y: hp_addr). U64.v y <> page_base i ==> read_word g1 y == read_word g2 y)
+          (ensures PI.pool_init g1 i c == PI.pool_init g2 i c)
+  = cls_bounds c;
+    let aux (b: nat) : Lemma (b < heap_size /\ b % 8 == 0 ==>
+                              read_word (PI.write_slots g1 i c (n_slots c)) (U64.uint_to_t b) ==
+                              read_word (PI.write_slots g2 i c (n_slots c)) (U64.uint_to_t b))
+      = if b < heap_size && b % 8 = 0 then write_slots_agree g1 g2 i c (n_slots c) (U64.uint_to_t b)
+    in
+    FStar.Classical.forall_intro aux;
+    HE.heap_read_word_ext (PI.write_slots g1 i c (n_slots c)) (PI.write_slots g2 i c (n_slots c))
+
+/// The state after taking page `i` does not depend on the page's old entry.
+let acq_state_agree (s1 s2: pstate) (i: nat{i < n_pages}) (c: nat{c < n_cls})
+  : Lemma (requires (forall (j: nat{j < n_pages}). j < i \/ j >= i + 1 ==> entry s1.pm j == entry s2.pm j) /\
+                    s1.avail == s2.avail /\ s1.atail == s2.atail /\ s1.large == s2.large)
+          (ensures acq_state s1 i c == acq_state s2 i c)
+  = let a1 = (acq_state s1 i c).pm in
+    let a2 = (acq_state s2 i c).pm in
+    let same (j: nat{j < n_pages}) : Lemma (Seq.index a1 j == Seq.index a2 j)
+      = if j <> i then begin
+          assert (entry s1.pm j == entry s2.pm j);
+          assert (Seq.index a1 j == Seq.index s1.pm j);
+          assert (Seq.index a2 j == Seq.index s2.pm j)
+        end
+    in
+    FStar.Classical.forall_intro same;
+    Seq.lemma_eq_elim a1 a2
+
+/// Taking the page from the carved heap and state is `acquire`.
+let acquire_cut (g: heap) (st: pstate) (i: nat{i < n_pages}) (c: nat{c < n_cls})
+  : Lemma (requires pages_ok g st /\ well_formed_heap g /\ (entry st.pm i).kind == Free /\
+                    none_before st.pm i)
+          (ensures (let (gc, sc) = cut g st i 1 in
+                    (PI.pool_init gc i c, acq_state sc i c) == acquire g st i c))
+  = one_free st.pm i;
+    ok_map g st;
+    cut_ok g st i 1;
+    FStar.Classical.forall_intro (FStar.Classical.move_requires (cut_read g st i 1));
+    pool_init_agree (fst (cut g st i 1)) (ready g st.pm i 1) i c;
+    acq_state_agree (snd (cut g st i 1)) st i c
+
+/// **`acquire` is correct**: the invariant holds, and nothing that was not
+/// free changed.  The page may be the reserve's first.
+let acquire_ok (g: heap) (st: pstate) (i: nat{i < n_pages}) (c: nat{c < n_cls})
+  : Lemma (requires pages_ok g st /\ well_formed_heap g /\ (entry st.pm i).kind == Free /\
+                    none_before st.pm i)
+          (ensures (let (g1, st1) = acquire g st i c in
+                    pages_ok g1 st1 /\ well_formed_heap g1 /\ step_ok g g1 st st1 /\
+                    avail_at st1 c <> 0UL))
+  = let (gc, sc) = cut g st i 1 in
+    let (g1, st1) = acquire g st i c in
+    one_free st.pm i;
+    cut_ok g st i 1;
+    acquire_cut g st i c;
+    acquire_free_ok gc sc i c;
+    others_trans g gc g1;
+    GC.Spec.Pages.Carve.unswept_trans g gc g1 st sc st1
+
 /// ---------------------------------------------------------------------------
 /// Small blocks
 /// ---------------------------------------------------------------------------
@@ -906,6 +1108,18 @@ let rec find_free_spec (pm: page_map) (i: nat)
   = if i >= n_pages then ()
     else if (entry pm i).kind = Free then ()
     else find_free_spec pm (i + 1)
+#pop-options
+
+/// Every page before the first free one is in use, so the reserve does not
+/// start before it.
+#push-options "--fuel 1"
+let rec find_free_first (pm: page_map) (i: nat)
+  : Lemma (requires none_before pm i)
+          (ensures none_before pm (find_free pm i))
+          (decreases (if i < n_pages then n_pages - i else 0))
+  = if i >= n_pages then ()
+    else if (entry pm i).kind = Free then ()
+    else find_free_first pm (i + 1)
 #pop-options
 
 /// An empty `avail[c]`: no page of class `c` has a free slot.
@@ -944,9 +1158,9 @@ let small_alloc_ok (g: heap) (st: pstate) (wz: nat{wz + 1 <= small_max})
       find_free_spec st.pm 0;
       if i >= n_pages then avail_empty g st c
       else begin
+        find_free_first st.pm 0;
         acquire_ok g st i c;
-        let g1 = PI.pool_init g i c in
-        let st1 = acq_state st i c in
+        let (g1, st1) = acquire g st i c in
         pop_any_ok g1 st1 c wz;
         let (g', st', obj) = pop g1 st1 c wz in
         cleared_ok_compose g g1 g' st st1 st' wz obj

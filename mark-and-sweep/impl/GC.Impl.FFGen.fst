@@ -37,6 +37,11 @@
 ///     block, the old value darkened (`MarkBounded.check_and_darken_bounded`,
 ///     the overflow flag raised when the stack is full), then the store; the
 ///     slot appended to the table when akhil's barrier says to remember it;
+///   - `writegs`: the same event given the slot's address, the block ghost
+///     (docs/fix2-fix3-design.md, Fix 2, plan 2A+).  That the block is
+///     scannable is a precondition; the table's room is asked only when the
+///     slot is remembered; a write that darkens or remembers is done by
+///     `writegs_slow`, out of line in C;
 ///   - `ywriteg`, `ywritegr`: `EWrite` into a young block, the nursery word
 ///     stored;
 ///   - `sliceg`: akhil's mark slice (`MarkSlice.mark_slice`) as one
@@ -120,6 +125,7 @@ module Own = GC.Spec.Top.CodeFFOwn
 module FMn = GC.Impl.FFMinor
 module FM0 = GC.Spec.Top.FFWMinor0
 module FSt = GC.Spec.Top.FFStop
+module WT = GC.Spec.WriteTable
 
 #set-options "--fuel 0 --ifuel 1 --z3rlimit 20"
 
@@ -886,6 +892,231 @@ fn writeg (c: gcs) (obj: obj_addr) (i: U64.t) (w: U64.t) (#sty: erased style) (#
   let ok = writegr cp obj i w o v;
   ok
 }
+
+/// ---------------------------------------------------------------------------
+/// The barrier given the slot
+/// ---------------------------------------------------------------------------
+
+/// The configuration after a write, and what the code's pieces must be for
+/// it: the heap `g'`, the stack and flag, the table.
+let written (c: gcs) (sty: style) (es es': list event) (d: minor_heap) (b: U64.t) (g': SB.heap)
+    (st: Seq.seq obj_addr) (ov: bool) (p: MS.mark_pos) (tv: Seq.seq U64.t) (n: nat) : prop =
+  let x = CF.xc es in
+  let x' = CF.xc es' in
+  CF.good sty es' /\ g' == CF.hof x' /\ CF.sof x' == CF.sof x /\ x'.ph == x.ph /\ x'.ms == x.ms /\
+  x'.w.cyng == x.w.cyng /\ FMi.rem_ok x' /\ Fw.mst d b == x.w.cyng /\
+  MS.mark_cache_ok g' (FAl.gph x.ph) st ov p /\ MS.scan_of p == FG.spof (scan_of x) /\
+  (Ph.Marking? (FAl.gph x.ph) \/ SPI.same_heads (CF.hof x) g') /\
+  Gl.tbl_e tv n x'.w.crem /\ Seq.length tv == SZ.v c.tcap
+
+/// The pieces, after the write, are the representation of the longer run.
+ghost fn write_done (c: gcs) (sty: style) (es es': list event) (#d: minor_heap) (#b: U64.t) (#g': SB.heap)
+    (#st: Seq.seq obj_addr) (#ov: bool) (#cc #f #r #mw: U64.t) (#tv: Seq.seq U64.t) (#n: SZ.t)
+  requires is_minor c.gh.GI.minor d b ** is_heap c.gh.GI.major g' **
+           R.pts_to c.gh.GI.fp_ref (CF.sof (CF.xc es)).FAl.fp **
+           AI.is_phase c.gh.GI.phase_ref (CF.hof (CF.xc es)) (FAl.gph (CF.xc es).ph) **
+           is_gray_stack c.gh.GI.mark_stack st ** R.pts_to c.gh.GI.mark_overflow ov **
+           R.pts_to c.gh.GI.mark_cur cc ** R.pts_to c.gh.GI.mark_field f ** R.pts_to c.gh.GI.mark_rescan r **
+           R.pts_to c.gh.GI.mark_words mw ** A.pts_to c.tb tv ** R.pts_to c.tn n **
+           pure (written c sty es es' d b g' st ov (MSI.pos cc f r) tv (SZ.v n))
+  ensures crepg c sty es'
+{
+  keep_phase c.gh.GI.phase_ref (CF.hof (CF.xc es)) g' (FAl.gph (CF.xc es).ph);
+  rewrite (is_heap c.gh.GI.major g') as (is_heap c.gh.GI.major (CF.hof (CF.xc es')));
+  rewrite (R.pts_to c.gh.GI.fp_ref (CF.sof (CF.xc es)).FAl.fp)
+       as (R.pts_to c.gh.GI.fp_ref (CF.sof (CF.xc es')).FAl.fp);
+  rewrite (AI.is_phase c.gh.GI.phase_ref g' (FAl.gph (CF.xc es).ph))
+       as (AI.is_phase c.gh.GI.phase_ref (CF.hof (CF.xc es')) (FAl.gph (CF.xc es').ph));
+  fold (GI.gen_phase c.gh (CF.hof (CF.xc es')) (FAl.gph (CF.xc es').ph));
+  fold (GI.is_gen_heap c.gh d b (CF.hof (CF.xc es')) (CF.sof (CF.xc es')).FAl.fp);
+  fold (GI.mark_state c.gh (CF.hof (CF.xc es')) (FAl.gph (CF.xc es').ph) (FG.spof (scan_of (CF.xc es'))));
+  fold (crepg c sty es')
+}
+
+/// What `writegs` asks: the event allowed, the slot's address and the word,
+/// and the block scannable (`Abs.pos o + 8 < heap_size` follows from
+/// `allowed`; it makes `Abs.obj_of o` well typed).
+let slot_ok (sty: style) (es: list event) (a: hp_addr) (w: U64.t) (o i: nat) (v: M.value) : prop =
+  CR.allowed CF.fc sty (CF.xc es) (EWrite (M.Major o) i v) /\
+  U64.v a == Abs.pos (o + 1 + i) /\ w == W.concv v /\
+  Abs.pos o + 8 < heap_size /\ GC.Spec.Fields.scannable (CF.hof (CF.xc es)) (Abs.obj_of o)
+
+/// The barrier remembers the slot.
+let recs (g: SB.heap) (a: hp_addr) (w: U64.t) : GTot bool =
+  W.is_young_w w && not (W.is_young_w (GC.Spec.Heap.read_word g a))
+
+/// The write's facts at the slot (`WriteTable.write_g_any`): with `dk`
+/// marking, the heap, stack and flag the barrier leaves, and the table with
+/// the slot appended when it is remembered, unchanged otherwise.
+#push-options "--z3rlimit 40"
+let slot_write (c: gcs) (sty: style) (es: list event) (a: hp_addr) (w: U64.t) (o i: nat) (v: M.value)
+    (d: minor_heap) (b: U64.t) (tv: Seq.seq U64.t) (n: nat)
+    (st: Seq.seq obj_addr) (ov: bool) (p: MS.mark_pos) (cap: nat)
+  : Lemma (requires CF.good sty es /\ side es d b tv n /\ Seq.length tv == SZ.v c.tcap /\ slot_ok sty es a w o i v /\
+                    MS.mark_cache_ok (CF.hof (CF.xc es)) (FAl.gph (CF.xc es).ph) st ov p /\
+                    MS.scan_of p == FG.spof (scan_of (CF.xc es)) /\ Seq.length st <= cap)
+          (ensures (let g = CF.hof (CF.xc es) in
+                    let dk = T.Marking? (CF.xc es).ph in
+                    let g' = FWr.code_heap dk g st cap a w in
+                    let st' = FWr.code_stack dk g st cap a in
+                    let ov' = FWr.code_ov dk st ov cap in
+                    (recs g a w /\ n < Seq.length tv ==>
+                      written c sty es (L.append es [EWrite (M.Major o) i v]) d b g' st' ov' p (Seq.upd tv n a) (n + 1)) /\
+                    (not (recs g a w) ==> written c sty es (L.append es [EWrite (M.Major o) i v]) d b g' st' ov' p tv n)))
+  = WT.write_g_any sty es o i v tv n st ov p cap;
+    U64.v_inj a (Abs.hp (o + 1 + i));
+    FMi.young_eq w;
+    FMi.young_eq (GC.Spec.Heap.read_word (CF.hof (CF.xc es)) a)
+#pop-options
+
+/// Whether marking is on, from the phase record.
+inline_for_extraction noextract
+fn is_marking (r: R.ref AI.phase_state) (#g: erased SB.heap) (#ph: erased (T.phase U64.t))
+  requires AI.is_phase r g (FAl.gph ph)
+  returns m: bool
+  ensures AI.is_phase r g (FAl.gph ph) ** pure (m == T.Marking? ph)
+{
+  unfold AI.is_phase;
+  let pv = !r;
+  fold (AI.is_phase r g (FAl.gph ph));
+  U64.gte pv.AI.ps_kind 2UL
+}
+
+/// The remembering test: the old value read only when the new one is young.
+inline_for_extraction noextract
+fn rec_test (heap: heap_t) (a: hp_addr) (w: U64.t) (#g: erased SB.heap)
+  requires is_heap heap g
+  returns rc: bool
+  ensures is_heap heap g ** pure (rc == recs g a w)
+{
+  if (TM.young_tr w) {
+    let old = read_word heap a;
+    not (TM.young_tr old)
+  } else {
+    false
+  }
+}
+
+#push-options "--z3rlimit 40"
+/// **The whole write, given the slot**: while marking the old value
+/// darkened, then the store, then the slot appended to the table when it is
+/// remembered.  Only that last case needs room: when the table is full there,
+/// nothing is done and the result is false.  `writegs` calls it for a write
+/// that darkens or remembers; its contract does not ask that.
+///
+/// Kept out of line in C (`KRML_NOINLINE`, through `CPrologue`, as
+/// `GC.Impl.Pages.SweepPage.sweep_slots`).  Inlined, its state is loaded and
+/// registers are saved at every write (measured on a C mock-up,
+/// docs/fix2-fix3-design.md, step 0b).
+[@@FStar.Attributes.CPrologue "KRML_NOINLINE"]
+fn writegs_slow (cp: R.ref gcs) (a: hp_addr) (w: U64.t) (#q: perm) (#c: erased gcs)
+  (#sty: erased style) (#es: erased (list event))
+  (o i: erased nat) (v: erased M.value)
+  requires R.pts_to cp #q c ** crepg c sty es ** pure (slot_ok sty es a w o i v)
+  returns ok: bool
+  ensures R.pts_to cp #q c ** (if ok then crepg c sty (L.append es [EWrite (M.Major o) i v]) else crepg c sty es) **
+          pure ((CF.xc es).w.crem == [] /\ SZ.v (reveal c).tcap > 0 ==> ok)
+{
+  let c = !cp;
+  unfold crepg;
+  with d b tv n. assert (GI.is_gen_heap c.gh d b (CF.hof (CF.xc es)) (CF.sof (CF.xc es)).FAl.fp ** A.pts_to c.tb tv ** R.pts_to c.tn n);
+  unfold GI.is_gen_heap;
+  let rc = rec_test c.gh.GI.major a w;
+  let nv = !c.tn;
+  if (rc && not (SZ.lt nv c.tcap)) {
+    tbl_e_empty tv (SZ.v nv) (CF.xc es).w.crem;
+    fold (GI.is_gen_heap c.gh d b (CF.hof (CF.xc es)) (CF.sof (CF.xc es)).FAl.fp);
+    fold (crepg c sty es);
+    rewrite (crepg c sty es) as (if false then crepg c sty (L.append es [EWrite (M.Major o) i v]) else crepg c sty es);
+    false
+  } else {
+    unfold GI.gen_phase;
+    unfold GI.mark_state;
+    with st ov cc f r mw. assert (is_gray_stack c.gh.GI.mark_stack st ** R.pts_to c.gh.GI.mark_overflow ov **
+      R.pts_to c.gh.GI.mark_cur cc ** R.pts_to c.gh.GI.mark_field f ** R.pts_to c.gh.GI.mark_rescan r **
+      R.pts_to c.gh.GI.mark_words mw);
+    stack_facts c.gh.GI.mark_stack;
+    slot_write c sty es a w o i v d b tv (SZ.v nv) st ov (MSI.pos cc f r) (stack_capacity c.gh.GI.mark_stack);
+    let marking = is_marking c.gh.GI.phase_ref;
+    let old = read_word c.gh.GI.major a;
+    darken_if c.gh.GI.major c.gh.GI.mark_stack c.gh.GI.mark_overflow marking old;
+    with s1 st1 ov1. assert (is_heap c.gh.GI.major s1 ** is_gray_stack c.gh.GI.mark_stack st1 **
+      R.pts_to c.gh.GI.mark_overflow ov1);
+    after_darken marking (CF.hof (CF.xc es)) s1 st st1 ov ov1 (stack_capacity c.gh.GI.mark_stack) a w;
+    write_word c.gh.GI.major a w;
+    if rc {
+      c.tb.(nv) <- a;
+      c.tn := SZ.add nv 1sz;
+      write_done c sty es (L.append es [EWrite (M.Major o) i v]);
+      rewrite (crepg c sty (L.append es [EWrite (M.Major o) i v])) as (if true then crepg c sty (L.append es [EWrite (M.Major o) i v]) else crepg c sty es);
+      true
+    } else {
+      write_done c sty es (L.append es [EWrite (M.Major o) i v]);
+      rewrite (crepg c sty (L.append es [EWrite (M.Major o) i v])) as (if true then crepg c sty (L.append es [EWrite (M.Major o) i v]) else crepg c sty es);
+      true
+    }
+  }
+}
+#pop-options
+
+/// **`EWrite` into a major block, given the slot** (docs/fix2-fix3-design.md,
+/// Fix 2, plan 2A+): `writegr`'s event and post, but
+///   - the block `o` and the field `i` are ghost, as in akhil's
+///     `GC.Gen.Impl.Barrier.modify_field`: the runtime passes the slot's
+///     address `a` and looks no block up;
+///   - that the block is scannable is asked of the caller, where `writegr`
+///     reads the block's tag;
+///   - the table's room is asked only of a write that remembers its slot
+///     (`WriteTable.write_g_any`), so false means that the slot must be
+///     remembered and the table is full;
+///   - a write that darkens or remembers goes to `writegs_slow`, out of
+///     line, before anything is written.
+#push-options "--z3rlimit 40"
+fn writegs (cp: R.ref gcs) (a: hp_addr) (w: U64.t) (#q: perm) (#c: erased gcs)
+  (#sty: erased style) (#es: erased (list event))
+  (o i: erased nat) (v: erased M.value)
+  requires R.pts_to cp #q c ** crepg c sty es **
+           pure (CR.allowed CF.fc sty (CF.xc es) (EWrite (M.Major o) i v) /\
+                 U64.v a == Abs.pos (o + 1 + i) /\ w == W.concv v /\
+                 Abs.pos o + 8 < heap_size /\ GC.Spec.Fields.scannable (CF.hof (CF.xc es)) (Abs.obj_of o))
+  returns ok: bool
+  ensures R.pts_to cp #q c **
+          (if ok then crepg c sty (L.append es [EWrite (M.Major o) i v]) else crepg c sty es) **
+          pure ((CF.xc es).w.crem == [] /\ SZ.v (reveal c).tcap > 0 ==> ok)
+{
+  let c = !cp;
+  unfold crepg;
+  with d b tv n. assert (GI.is_gen_heap c.gh d b (CF.hof (CF.xc es)) (CF.sof (CF.xc es)).FAl.fp ** A.pts_to c.tb tv ** R.pts_to c.tn n);
+  unfold GI.gen_phase;
+  let marking = is_marking c.gh.GI.phase_ref;
+  if marking {
+    fold (GI.gen_phase c.gh (CF.hof (CF.xc es)) (FAl.gph (CF.xc es).ph));
+    fold (crepg c sty es);
+    writegs_slow cp a w o i v
+  } else {
+    unfold GI.is_gen_heap;
+    let rc = rec_test c.gh.GI.major a w;
+    if rc {
+      fold (GI.is_gen_heap c.gh d b (CF.hof (CF.xc es)) (CF.sof (CF.xc es)).FAl.fp);
+      fold (GI.gen_phase c.gh (CF.hof (CF.xc es)) (FAl.gph (CF.xc es).ph));
+      fold (crepg c sty es);
+      writegs_slow cp a w o i v
+    } else {
+      unfold GI.mark_state;
+      with st ov cc f r mw. assert (is_gray_stack c.gh.GI.mark_stack st ** R.pts_to c.gh.GI.mark_overflow ov **
+        R.pts_to c.gh.GI.mark_cur cc ** R.pts_to c.gh.GI.mark_field f ** R.pts_to c.gh.GI.mark_rescan r **
+        R.pts_to c.gh.GI.mark_words mw);
+      stack_facts c.gh.GI.mark_stack;
+      slot_write c sty es a w o i v d b tv (SZ.v n) st ov (MSI.pos cc f r) (stack_capacity c.gh.GI.mark_stack);
+      write_word c.gh.GI.major a w;
+      write_done c sty es (L.append es [EWrite (M.Major o) i v]);
+      rewrite (crepg c sty (L.append es [EWrite (M.Major o) i v]))
+           as (if true then crepg c sty (L.append es [EWrite (M.Major o) i v]) else crepg c sty es);
+      true
+    }
+  }
+}
+#pop-options
 
 /// ---------------------------------------------------------------------------
 /// The minor collection

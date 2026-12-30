@@ -597,6 +597,40 @@ let empty_run (g: heap) (pm: page_map) (h: nat{h < n_pages}) (j: nat{j < n_pages
     assert (freed (lay g pm h) j);
     in_facts pm (lay g pm h) h n j
 
+/// A page of a swept run: its first page or a later one.
+let run_page (pm: page_map) (j: nat{j < n_pages}) : prop =
+  (LargeHead? (entry pm j).kind \/ (entry pm j).kind == LargeCont) /\ (entry pm j).swept == true
+
+/// An address of page `j` in a swept run: `j` is a page of the run.
+let run_page_of (pm: page_map) (j: nat{j < n_pages}) (a: nat) (u: nat{u < n_pages})
+  : Lemma (requires map_ok pm /\ page_base j <= a /\ a < page_base (j + 1) /\
+                    LargeHead? (entry pm u).kind /\ (entry pm u).swept /\
+                    page_base u <= a /\ a < page_base (u + run_len (entry pm u).kind))
+          (ensures run_page pm j)
+  = page_base_lt u (j + 1);
+    page_base_lt j (u + run_len (entry pm u).kind);
+    assert (run_ok pm u)
+
+/// Page `j` lies in the swept run of `u`: so do its addresses.
+let run_page_in (pm: page_map) (j: nat{j < n_pages}) (a: nat) (u: nat{u < n_pages})
+  : Lemma (requires page_base j <= a /\ a < page_base (j + 1) /\ (entry pm u).swept /\ in_run pm u j)
+          (ensures in_swept_run pm a)
+  = page_base_lt j u;
+    page_base_lt (u + run_len (entry pm u).kind) (j + 1)
+
+let run_page_swept (pm: page_map) (j: nat{j < n_pages}) (a: nat)
+  : Lemma (requires map_ok pm /\ page_base j <= a /\ a < page_base (j + 1) /\ run_page pm j)
+          (ensures in_swept_run pm a)
+  = match (entry pm j).kind with
+    | LargeHead m -> run_page_in pm j a j
+    | _ ->
+      assert (cont_ok pm j);
+      eliminate exists (u: nat{u < n_pages}). u < j /\ in_run pm u j
+      with begin
+        assert (run_ok pm u);
+        run_page_in pm j a u
+      end
+
 /// An address of page `j` lies in a swept run exactly when page `j` is a
 /// page of a swept run.
 let in_page_run (pm: page_map) (j: nat{j < n_pages}) (a: nat)
@@ -604,31 +638,8 @@ let in_page_run (pm: page_map) (j: nat{j < n_pages}) (a: nat)
           (ensures in_swept_run pm a <==>
                    ((LargeHead? (entry pm j).kind \/ (entry pm j).kind == LargeCont) /\
                     (entry pm j).swept == true))
-  = let back (u: nat{u < n_pages})
-      : Lemma (requires LargeHead? (entry pm u).kind /\ (entry pm u).swept /\
-                        page_base u <= a /\ a < page_base (u + run_len (entry pm u).kind))
-              (ensures (LargeHead? (entry pm j).kind \/ (entry pm j).kind == LargeCont) /\
-                       (entry pm j).swept == true)
-      = page_base_lt u (j + 1);
-        page_base_lt j (u + run_len (entry pm u).kind);
-        assert (run_ok pm u)
-    in
-    FStar.Classical.forall_intro (FStar.Classical.move_requires back);
-    if (entry pm j).swept then
-      match (entry pm j).kind with
-      | LargeHead m ->
-        assert (run_ok pm j);
-        page_base_lt (j + 1) (j + m);
-        assert (in_run pm j j)
-      | LargeCont ->
-        assert (cont_ok pm j);
-        eliminate exists (u: nat{u < n_pages}). u < j /\ in_run pm u j
-        with begin
-          assert (run_ok pm u);
-          page_base_lt u j;
-          page_base_lt (j + 1) (u + run_len (entry pm u).kind)
-        end
-      | _ -> ()
+  = FStar.Classical.forall_intro (FStar.Classical.move_requires (run_page_of pm j a));
+    FStar.Classical.move_requires (run_page_swept pm j) a
 
 /// The page of a block of the run.
 let blk_page (h n: nat) (x: nat)
@@ -802,7 +813,7 @@ let pages_after (g: heap) (pm: page_map) (h: nat{h < n_pages}) (fp: U64.t) (j: n
                     let pm' = new_map pm fs h n in
                     (entry pm' j).swept == true /\
                     (match (entry pm' j).kind with
-                     | Free -> free_page_shape g' j
+                     | Free -> not (reserved pm' j) /\ free_page_shape g' j
                      | LargeHead m -> j + m <= h + n /\ run_shape g' j m /\ run_swept_ok g' pm' j
                      | LargeCont -> (exists (u: nat{u < n_pages}). h <= u /\ u < j /\ in_run pm' u j)
                      | Pool _ -> False)))
@@ -812,7 +823,9 @@ let pages_after (g: heap) (pm: page_map) (h: nat{h < n_pages}) (fp: U64.t) (j: n
     let pm' = new_map pm fs h n in
     in_facts pm fs h n j;
     match (entry pm' j).kind with
-    | Free -> page_free_after g pm h fp j
+    | Free ->
+      new_map_entry pm fs h n j;
+      page_free_after g pm h fp j
     | LargeHead m -> page_head_after g pm h fp j
     | LargeCont -> cont_head pm fs h n j
     | Pool _ -> ()
