@@ -4,6 +4,10 @@
 stays within about `L·(1 + o/100)` words, `o = space_overhead`.
 
 Status: informal.  Nothing here is proved in F*.  Written 2026-12-24.
+Updated 2026-12-30: §2.3, A4, §5.4 and question 6 corrected.  The
+stop-the-world statement is in `docs/pacing-steady-stw.fst` (not in the
+build).  `AG` lines in §2.3 and §5.4 are at `3e8c2c40`; the others are still
+at `43f7094d`.
 
 **Sources read**
 - `main`: `origin/main` at `43f7094d`.
@@ -127,10 +131,14 @@ it to `budget/page + 1` steps (`AG:2481`), and a step skips free pages
 
 | Rule | `main` |
 |---|---|
-| Sum `P` at each minor collection and each nursery's worth of direct allocation; collect when the sum reaches `0.4·Llast/MW + 0.6·U/H` | `AG:1113-1126` |
-| `Llast` is what the last collection marked; `U` is the words in use 4.14 would have, capped at `H` | `AG:1119-1125`, `3024-3034` |
-| The collection runs at the next minor collection or direct allocation, not at once | `AG:2709-2714`, `2681-2684`, `3249-3250` |
-| Room check: collect unless two promotions still fit | `AG:2679-2687`, `3251-3253` [Akhil] |
+| Sum `P` at each minor collection, and at a direct allocation once a nursery's worth of direct words is pending; the trigger fires when the sum reaches `0.4·Llast/MW + 0.6·min(U,H)/H` | `AG:1113-1126`, `2738`, `3278-3280` |
+| `Llast` is what the last collection marked.  `U = Llast + allocated since + F·(1 − s)`: `F` is what the last collection freed, `s` the share 4.14's sweep would have done | `AG:1114-1125`, `3048-3057` |
+| Fired by a **minor collection**: the collection runs at the next minor collection or direct allocation | `AG:2733-2738`, `2705-2708`, `3273-3274` |
+| Fired by a **direct allocation**: the collection runs **at once**, before the block is allocated | `AG:3278-3280` |
+| That block is then in no `P`: the collection resets the sum, and the block is not made pending | `AG:3055-3056`, `3309-3310` |
+| Room check at a minor collection: collect unless **two promotions** fit (this one and a whole nursery) | `AG:2703-2710` [Akhil] |
+| Room check at a direct allocation: collect unless **the block and one nursery** fit | `AG:3275-3277` [Akhil] |
+| No 0.3 cap and no backlog | `AG:1113-1126` |
 
 ### 2.4 What #68 would change (incremental only)
 
@@ -217,7 +225,8 @@ between EEnd and the next EStart:  A ≤ e
 
 `e` collects the rounding: allocation since the last slice, budget lost at a
 phase change, the idle stretch.  I expect `e` to be a small multiple of `B`,
-scaled by the rates [guess].  It is not computed here.
+scaled by the rates [guess], plus the work carried past the 0.3 cap (A4).
+It is not computed here.
 
 `Mwork` follows the budget's units: a word per field scanned (`MGrey`) and a
 header per object popped (#68 `INT:1057-1060`).  I charge the header at
@@ -233,10 +242,10 @@ block because a large free block costs one step, whatever its size.
 > Let `es` be a legal run of a correct collector (`components_ok`, `run_ok`)
 > that meets assumptions A1-A8.  Then at every event `i`
 >
-> `U(i)  ≤  L·(1 + (14/15)·x)  +  c·B`,  with `x = o/100`
+> `U(i)  ≤  L·(1 + (14/15)·x)  +  c·B + 3·Q`,  with `x = o/100`, `Q` as in A4
 >
 > for a constant `c` that depends only on `o`.  So `U(i) ≤ L·(1 + o/100)`
-> as soon as `c·B ≤ x·L/15`.
+> as soon as `c·B + 3·Q ≤ x·L/15`.
 
 The factor 14/15 and the condition are [derived].  At `o = 120` the bound is
 `2.12·L + c·B`, against the goal's `2.2·L`.  The room left for `c·B` is
@@ -252,11 +261,21 @@ fixed, nor `model_heap`, which never shrinks.
 | A1 | Live data is at most `L` words at every cycle start. | goal; 4.14's "steady state" [4.14] |
 | A2 | The run is paced (§4): each allocated word buys `ρm` words of marking or `ρs` of sweeping, up to `e`. | rates [Akhil] |
 | A3 | Cycles run back to back, up to `e`. | [Akhil] `aa830374`; [main] `AG:2734-2736` |
-| A4 | At most `B` words are allocated between two slices, and `B ≤ 0.2·FM`, so the 0.3 cap on `P` never builds a backlog. | cap [4.14]; the condition is [derived] |
+| A4 | At most `B` words are allocated between two slices, and the work carried past the 0.3 cap on `P` is at most `Q` words of allocation (below). | cap [4.14], `AG:1274-1276`; `Q` is [derived] |
 | A5 | Each object is scanned at most once per cycle: no rescans after a mark-stack overflow. | [derived]; rescans exist (`AG:1247-1248`) |
 | A6 | The swept extent `S_k` is at most `L·(1+x)` words, free blocks included as §4 counts them. | [derived]; 4.14 has `SW = H` |
 | A7 | At every point of a sweep, the words freed so far are at least the words allocated since the sweep began, up to `e`. | [derived]; implicit in "the words in use peak when marking ends" [#61] |
 | A8 | No allocation fails, and `caml_major_window = 1` (the default). | [guess] that this is the right simplification |
+
+**`e` must cover the carried work.**  A slice pays for at most
+`0.3·FM/1.5 = 0.2·FM` allocated words.  The rest is carried to the next slice.
+With `w` words allocated before a slice, the carried words follow
+`Q' = max(0, Q + w − 0.2·FM)` [derived].  So `e` of §4 has a term `ρ·Q`, with
+`ρ` the phase's rate, and the bound of §5.1 gains `3·Q`: `a_m` counts twice
+and `a_s` once.  `Q = 0` if every `w ≤ 0.2·FM`.  One large direct allocation
+breaks that.  `Q` is bounded only if slices get at most `0.2·FM` words on
+average.  On `main` nothing resets the backlog, so it crosses phases and
+cycles.
 
 An early finish (failed allocation, low room, `Gc.full_major`) only shortens a
 cycle, so it should not hurt the bound [guess].  `main`'s cap on `FM` only
@@ -294,18 +313,64 @@ large free block counts for at most one slice's budget, so a heap whose free
 space is in a few large blocks should be fine [guess].  A fragmented one is
 not covered.
 
-### 5.4 Stop-the-world, a simpler first target [derived]
+### 5.4 Stop-the-world, Theorem 1 (steady state)
 
-There is no floating garbage and no sweep in progress, so A2, A3, A5, A6 and
-A7 are not needed.  They are replaced by the trigger of §2.3.
+**In words.**  From some cycle on, live data is `L` words whenever a
+collection starts.  So the words allocated between two collections are the
+words that die between them, and each collection frees exactly those.
 
-- If the model's words in use stay at most `L·(1+x)`, the trigger fires after
-  at most `(4/15)·x·L + (2/5)·x·L = (2/3)·x·L` words.
-- So `U ≤ L·(1 + (2/3)·x)` plus the delay of the trigger, which is a small
-  number of nurseries.  At `o = 120` that is `1.8·L`.
-- If `model_heap` is much larger than `L·(1+x)`, for example after an earlier
-  peak, the words allocated can reach `x·L·(10+4x)/(15+3x)`.  This is still at
-  most `x·L` for `o ≤ 500`.
+> From the end of the first steady cycle, `used ≤ L·(1 + k·x) + e`, with
+>
+> `k = (10 + 4x)/(15 + 3x)`
+>
+> `e = (D·(1+x) + 3·N·(1 + 0.6x)) / (1 + 0.2x)`
+
+`N` is the nursery and `D` the largest direct allocation, in words with
+headers.  At `o = 120`: `k = 0.796`, `used ≤ 1.955·L + e`, and
+`e = 1.77·D + 4.16·N`.  `k ≤ 1` exactly when `o ≤ 500`.
+
+**Derivation.**  `A` is the words allocated since the last collection.
+
+| | Step | From |
+|---|---|---|
+| 1 | `FM = H·x/(1+x)`, `MW = H/(1+x)` | code, `AG:1041-1051` |
+| 2 | A slice adds at least `1.5·w/FM` for `w` words; extra resources only add more | code, `AG:1074-1087` |
+| 3 | `H` never shrinks, so the sum is at least `1.5·(A − d)/FM` with the current `FM` | code, `AG:1054-1066`; arithmetic |
+| 4 | `d ≤ D` is the block whose allocation ran the last collection; it is in no `P` | code, `AG:3278-3280`, `3309-3310` |
+| 5 | Not fired means `1.5·(A − d)/FM < 0.4·L/MW + 0.6·min(U,H)/H` | code, `AG:1122-1125` |
+| 6 | `H` cancels: `A − d < (4/15)·x·L + 0.4·U·x/(1+x)` | arithmetic |
+| 7 | `U ≤ L + A + F`, taking `s = 0` | code, `AG:1119-1120` |
+| 8 | In steady state `F` is the words allocated in the previous cycle | code, `AG:3050-3053`, with **assumed** steadiness |
+| 9 | After the last slice that did not fire, at most `3·N` more words arrive: unsummed direct words, the minor collection that fires, the collection's own minor collection | code, `AG:3278`, `2733-2738`, `2901-2960` |
+| 10 | If `F ≤ k·x·L + e`, steps 6-9 give the same bound for `A` | arithmetic |
+| 11 | The first steady cycle has `F ≤ k·x·L + e` | **assumed** |
+| 12 | Room checks, failed allocations and explicit collections only collect earlier | code, `AG:2705-2707`, `3275-3277`, `3286-3288` |
+
+"Code" means read by hand.  The bridge is C and is not verified.  Rounding in
+the C arithmetic is ignored.
+
+**The draft's `k = 2/3` against the trigger.**  Step 6 is #68's trigger,
+`(4/15)·x·L + 0.4·U·o/(100+o)`.  It is right: it is what the code computes.
+`2/3` is the same formula with `U = L·(1+x)` put in.  That value was assumed,
+not derived.  It is a valid upper bound only while `H ≤ L·(1+x)`, since the
+code caps `U` at `H`.  Nothing keeps `H` there: `H` starts at 126,976 words by
+default and never shrinks.  So the theorem needs `0.796`, not `0.667`, at
+`o = 120`.
+
+| Model heap at `o = 120` | `k` |
+|---|---|
+| `H = U` when the trigger fires, `(10+4x)/(15+9x)` [derived] | 0.574 |
+| `H` grown from the default, `L` = 10M words [simulated] | 0.60 |
+| `H = 50·L` [simulated] | 0.78 |
+| `H` unbounded, `(10+4x)/(15+3x)` [derived] | 0.796 |
+
+"Simulated" is a small Python copy of the policy, not the runtime.  On 1,233
+random steady programs it never exceeded the bound, and came within 0.5% of it.
+
+**Step 11 is needed.**  If live data fell just before, `F` is large, the
+trigger counts it in `U`, and the next cycle is longer.  The excess shrinks by
+`0.4x/(1+0.6x)` each cycle, `0.28` at `o = 120`.  If live data never fell
+before, step 11 holds, by the same induction from the empty heap [derived].
 
 ---
 
@@ -325,8 +390,13 @@ A7 are not needed.  They are replaced by the trigger of §2.3.
 
 5. Which pacing do we state it for: `main`'s, #68's, or `paced` as a
    hypothesis that both should meet?  I suggest the last.
-6. What is `c`?  It depends on the slices per nursery (one on `main`, two in
-   #68), on the budget lost at phase changes, and on idle allocation.
+6. What is `c`?  It depends on the budget lost at phase changes and on idle
+   allocation.  #68's half-nursery trigger does not halve the backlog.  The
+   nursery trips twice, but mid-cycle the half trip runs only a slice and the
+   full trip only a minor collection (4.14 `caml_gc_dispatch`, kept by #68).
+   Promoted words are counted at the minor collection.  So one slice still
+   pays for a whole nursery's promotion, half a nursery later than on `main`,
+   where it follows the minor collection at once.
 7. How should a slice's overshoot of up to one block be treated?  It does
    extra work, so it should help the bound [guess].
 8. `model_heap` never shrinks.  The incremental rates do not depend on it, but
@@ -369,5 +439,5 @@ A7 are not needed.  They are replaced by the trigger of §2.3.
 
 Not from Akhil's notes: the formulas `FM`, `G`, `P`, `MW`, `SW` and the words
 "steady state" (4.14); the model of 4.14's heap and the stop-the-world trigger
-(#61); the bound itself, the constants 14/15, 4/3 and 2/3, and assumptions
+(#61); the bound itself, the constants 14/15, 4/3 and `k` of §5.4, and assumptions
 A4-A7 (derived for this draft).
