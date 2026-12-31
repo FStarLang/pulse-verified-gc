@@ -2874,8 +2874,8 @@ static int vergc_modify_counted(value *fp, value val) {
  * and the full table are the bridge's, out of line.  caml_ref_table is not
  * used for a major slot: returns 0.
  *
- * flatten: writegs is inlined here; its marking and remembering path,
- * writegs_slow, stays a call.
+ * flatten: writegs is inlined here; writegs_slow (the slot is remembered)
+ * and writegs_mark (marking, not remembered) stay calls.
  * noinline: inlined into vergc_modify, the arguments kept for the retry would
  * cost the other modes' writes register saves too. */
 static __attribute__((noinline, flatten)) int ff_write(value *fp, value val) {
