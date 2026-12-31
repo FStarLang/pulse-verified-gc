@@ -2866,9 +2866,32 @@ static int vergc_modify_counted(value *fp, value val) {
     return r;
 }
 
+/* VERGC_FF=1: caml_modify / caml_initialize of a major field is the verified
+ * writegs, called here directly on the bridge's state (the old value darkened
+ * while marking, the value stored, the slot remembered in the state's table
+ * when the value is young and the old one not).  That the block holding the
+ * field is scannable is trusted (the head of ff_bridge.c).  The heap check
+ * and the full table are the bridge's, out of line.  caml_ref_table is not
+ * used for a major slot: returns 0.
+ *
+ * flatten: writegs is inlined here; writegs_slow (the slot is remembered)
+ * and writegs_mark (marking, not remembered) stay calls.
+ * noinline: inlined into vergc_modify, the arguments kept for the retry would
+ * cost the other modes' writes register saves too. */
+static __attribute__((noinline, flatten)) int ff_write(value *fp, value val) {
+    uint64_t a = (uint64_t)(uintptr_t)fp;
+    if (__builtin_expect(heap_check, 0)) vergc_ff_check_write(a);
+    if (__builtin_expect(!GC_Impl_FFGen_writegs(&vergc_ff_c, a, (uint64_t)val), 0))
+        vergc_ff_write_full(a, (uint64_t)val);
+    return 0;
+}
+
+/* aligned: every pointer write of every mode runs this; off a 64-byte
+ * boundary, the default mode's writes were about 7% slower (wmicro). */
+__attribute__((aligned(64)))
 int vergc_modify(value *fp, value val) {
     if (vergc_in_major(fp)) {
-        if (vergc_ff) return vergc_ff_write(fp, val);
+        if (vergc_ff) return ff_write(fp, val);
         if (alloc_pages) return pages_write(fp, val);
         if (__builtin_expect(stats_enabled, 0)) return vergc_modify_counted(fp, val);
         return modify_field(&gc_gen_heap, (uint64_t)(uintptr_t)fp, (uint64_t)val);
@@ -2885,7 +2908,7 @@ int vergc_modify(value *fp, value val) {
  * `initialize_field`. */
 int vergc_initialize(value *fp, value val) {
     if (vergc_in_major(fp)) {
-        if (vergc_ff) return vergc_ff_write(fp, val);
+        if (vergc_ff) return ff_write(fp, val);
         if (alloc_pages) return pages_write(fp, val);
         return initialize_field(&gc_gen_heap, (uint64_t)(uintptr_t)fp, (uint64_t)val);
     }

@@ -40,8 +40,8 @@
 ///   - `writegs`: the same event given the slot's address, the block ghost
 ///     (docs/fix2-fix3-design.md, Fix 2, plan 2A+).  That the block is
 ///     scannable is a precondition; the table's room is asked only when the
-///     slot is remembered; a write that darkens or remembers is done by
-///     `writegs_slow`, out of line in C;
+///     slot is remembered.  Out of line in C: a write that remembers is
+///     done by `writegs_slow`, one that only darkens by `writegs_mark`;
 ///   - `ywriteg`, `ywritegr`: `EWrite` into a young block, the nursery word
 ///     stored;
 ///   - `sliceg`: akhil's mark slice (`MarkSlice.mark_slice`) as one
@@ -1002,7 +1002,7 @@ fn rec_test (heap: heap_t) (a: hp_addr) (w: U64.t) (#g: erased SB.heap)
 /// darkened, then the store, then the slot appended to the table when it is
 /// remembered.  Only that last case needs room: when the table is full there,
 /// nothing is done and the result is false.  `writegs` calls it for a write
-/// that darkens or remembers; its contract does not ask that.
+/// that remembers; its contract does not ask that.
 ///
 /// Kept out of line in C (`KRML_NOINLINE`, through `CPrologue`, as
 /// `GC.Impl.Pages.SweepPage.sweep_slots`).  Inlined, its state is loaded and
@@ -1059,6 +1059,43 @@ fn writegs_slow (cp: R.ref gcs) (a: hp_addr) (w: U64.t) (#q: perm) (#c: erased g
 }
 #pop-options
 
+/// **The write that darkens and does not remember**: marking is on, the old
+/// value is darkened, then the store.  The table is neither read nor written,
+/// so the write always succeeds, whatever the table's room.  This is most
+/// writes while marking; `writegs_slow` would load the table's state and
+/// repeat the tests `writegs` has made (Fix 4B).  Out of line in C, as
+/// `writegs_slow`, so that the darkening's registers are not saved at the
+/// writes made outside marking.
+#push-options "--z3rlimit 40"
+[@@FStar.Attributes.CPrologue "KRML_NOINLINE"]
+fn writegs_mark (cp: R.ref gcs) (a: hp_addr) (w: U64.t) (#q: perm) (#c: erased gcs)
+  (#sty: erased style) (#es: erased (list event))
+  (o i: erased nat) (v: erased M.value)
+  requires R.pts_to cp #q c ** crepg c sty es **
+           pure (slot_ok sty es a w o i v /\ T.Marking? (CF.xc es).ph /\ not (recs (CF.hof (CF.xc es)) a w))
+  ensures R.pts_to cp #q c ** crepg c sty (L.append es [EWrite (M.Major o) i v])
+{
+  let c = !cp;
+  unfold crepg;
+  with d b tv n. assert (GI.is_gen_heap c.gh d b (CF.hof (CF.xc es)) (CF.sof (CF.xc es)).FAl.fp ** A.pts_to c.tb tv ** R.pts_to c.tn n);
+  unfold GI.is_gen_heap;
+  unfold GI.gen_phase;
+  unfold GI.mark_state;
+  with st ov cc f r mw. assert (is_gray_stack c.gh.GI.mark_stack st ** R.pts_to c.gh.GI.mark_overflow ov **
+    R.pts_to c.gh.GI.mark_cur cc ** R.pts_to c.gh.GI.mark_field f ** R.pts_to c.gh.GI.mark_rescan r **
+    R.pts_to c.gh.GI.mark_words mw);
+  stack_facts c.gh.GI.mark_stack;
+  slot_write c sty es a w o i v d b tv (SZ.v n) st ov (MSI.pos cc f r) (stack_capacity c.gh.GI.mark_stack);
+  let old = read_word c.gh.GI.major a;
+  darken_if c.gh.GI.major c.gh.GI.mark_stack c.gh.GI.mark_overflow true old;
+  with s1 st1 ov1. assert (is_heap c.gh.GI.major s1 ** is_gray_stack c.gh.GI.mark_stack st1 **
+    R.pts_to c.gh.GI.mark_overflow ov1);
+  after_darken true (CF.hof (CF.xc es)) s1 st st1 ov ov1 (stack_capacity c.gh.GI.mark_stack) a w;
+  write_word c.gh.GI.major a w;
+  write_done c sty es (L.append es [EWrite (M.Major o) i v])
+}
+#pop-options
+
 /// **`EWrite` into a major block, given the slot** (docs/fix2-fix3-design.md,
 /// Fix 2, plan 2A+): `writegr`'s event and post, but
 ///   - the block `o` and the field `i` are ghost, as in akhil's
@@ -1069,8 +1106,9 @@ fn writegs_slow (cp: R.ref gcs) (a: hp_addr) (w: U64.t) (#q: perm) (#c: erased g
 ///   - the table's room is asked only of a write that remembers its slot
 ///     (`WriteTable.write_g_any`), so false means that the slot must be
 ///     remembered and the table is full;
-///   - a write that darkens or remembers goes to `writegs_slow`, out of
-///     line, before anything is written.
+///   - whether the slot is remembered is tested first; a write that
+///     remembers goes to `writegs_slow` and one that only darkens to
+///     `writegs_mark`, both out of line, before anything is written.
 #push-options "--z3rlimit 40"
 fn writegs (cp: R.ref gcs) (a: hp_addr) (w: U64.t) (#q: perm) (#c: erased gcs)
   (#sty: erased style) (#es: erased (list event))
@@ -1087,20 +1125,23 @@ fn writegs (cp: R.ref gcs) (a: hp_addr) (w: U64.t) (#q: perm) (#c: erased gcs)
   let c = !cp;
   unfold crepg;
   with d b tv n. assert (GI.is_gen_heap c.gh d b (CF.hof (CF.xc es)) (CF.sof (CF.xc es)).FAl.fp ** A.pts_to c.tb tv ** R.pts_to c.tn n);
-  unfold GI.gen_phase;
-  let marking = is_marking c.gh.GI.phase_ref;
-  if marking {
-    fold (GI.gen_phase c.gh (CF.hof (CF.xc es)) (FAl.gph (CF.xc es).ph));
+  unfold GI.is_gen_heap;
+  let rc = rec_test c.gh.GI.major a w;
+  if rc {
+    fold (GI.is_gen_heap c.gh d b (CF.hof (CF.xc es)) (CF.sof (CF.xc es)).FAl.fp);
     fold (crepg c sty es);
     writegs_slow cp a w o i v
   } else {
-    unfold GI.is_gen_heap;
-    let rc = rec_test c.gh.GI.major a w;
-    if rc {
+    unfold GI.gen_phase;
+    let marking = is_marking c.gh.GI.phase_ref;
+    if marking {
       fold (GI.is_gen_heap c.gh d b (CF.hof (CF.xc es)) (CF.sof (CF.xc es)).FAl.fp);
       fold (GI.gen_phase c.gh (CF.hof (CF.xc es)) (FAl.gph (CF.xc es).ph));
       fold (crepg c sty es);
-      writegs_slow cp a w o i v
+      writegs_mark cp a w o i v;
+      rewrite (crepg c sty (L.append es [EWrite (M.Major o) i v]))
+           as (if true then crepg c sty (L.append es [EWrite (M.Major o) i v]) else crepg c sty es);
+      true
     } else {
       unfold GI.mark_state;
       with st ov cc f r mw. assert (is_gray_stack c.gh.GI.mark_stack st ** R.pts_to c.gh.GI.mark_overflow ov **

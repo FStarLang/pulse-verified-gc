@@ -345,6 +345,10 @@ KRML_NOINLINE
 
 bool GC_Impl_FFGen_writegs_slow(GC_Impl_FFGen_gcs *cp, uint64_t a, uint64_t w);
 
+KRML_NOINLINE
+
+void GC_Impl_FFGen_writegs_mark(GC_Impl_FFGen_gcs *cp, uint64_t a, uint64_t w);
+
 bool GC_Impl_FFGen_writegs(GC_Impl_FFGen_gcs *cp, uint64_t a, uint64_t w);
 
 bool
