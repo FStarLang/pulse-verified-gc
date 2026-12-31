@@ -8,10 +8,10 @@ into Pulse.
 mode shares the C code and will call the same four functions, but no result is
 claimed for it (§5 says why).
 
-Status: design only, 2026-12-30.  Nothing is proved.  The signatures of §1
-passed a `--lax` check; so did an earlier `bridge_trigger`, but §3's now has
-`s0` and `pf` and has not been checked again.  Line numbers are `alloc_gen.c`
-at `bbc5eac0`.
+Status, 2026-12-30: step T1 is done.  `GC.Spec.Pacing.Trigger`, `Bridge` and
+`BridgeWitness` prove §3's lemma, with `calls_ok` as hypothesis.  No Pulse and
+no C yet: the Pulse signatures of §1 have only passed a `--lax` check.  Line
+numbers are `alloc_gen.c` at `bbc5eac0`.
 
 **Decided 2026-12-30**
 
@@ -225,9 +225,12 @@ every point.  No violation.  Dropping `runner`, or letting the counter exceed
 live words, gives violations at once.  That was for the earlier statement,
 with one `o` for the whole run.
 
-**Vacuity.**  The witness is step 3's toy run (`GC.Spec.Pacing.Witness`, 36
-events) with concrete `choices`, checked by normalisation.  It must include a
-test that does not fire and one that does.
+**Vacuity.**  `GC.Spec.Pacing.BridgeWitness`: a run of 19 events on the toy
+collector, with concrete `choices`, checked by normalisation.  Three tests do
+not fire and one does; `o` changes once, before `s0`.  Step 3's toy run
+(`GC.Spec.Pacing.Witness`) cannot serve: it meets `trigger_rule`, but these
+functions would have asked for a collection at its first event, where `live`
+is 0, and at its event 16.
 
 ## 4. Changes in `alloc_gen.c`
 
