@@ -1,17 +1,19 @@
-name: Integration tests, VERGC_FF=1
+name: Integration tests, VERGC_FF=1 and VERGC_ALLOC=pages
 
 # The integration tests (generational/ocaml-integration/tests: `make test`,
 # bytecode, and `make test-native`) with VERGC_FF=1: the first-fit collector
 # driven through the verified FFGen/FFRt wrappers (design doc §18.31, route D).
-# The default stays VERGC_FF=0, which testsuite.yml covers (the same tests,
-# then OCaml's testsuite); this job adds the VERGC_FF=1 runs, in both major
-# modes.
+# The same tests also run with VERGC_ALLOC=pages.  Both in both major modes.
+#
+# testsuite.yml runs these tests too, in every mode, before OCaml's testsuite;
+# these jobs skip the compiler build, so they report much sooner.
 #
 # VERGC_FF=1 refuses finalisers, weak references and ephemerons when they are
 # created (FFGen's model has none).  ci/expected-failures-ff1.txt lists the
 # tests that stop on such a refusal, each with its message;
 # ci/run-ff1-integration.sh runs every test (make -i) and fails on any other
-# failure, or on a listed one that no longer happens.
+# failure, or on a listed one that no longer happens.  VERGC_ALLOC=pages has no
+# expected failures.
 #
 # Like testsuite.yml, it needs no F*: the runtime compiles from the committed
 # generational/snapshot/*.c.
@@ -24,15 +26,16 @@ on:
 
 jobs:
   ff1-integration:
-    name: integration VERGC_FF=1 (${{ matrix.mode }})
+    name: integration ${{ matrix.gc == 'pages' && 'VERGC_ALLOC=pages' || 'VERGC_FF=1' }} (${{ matrix.mode }})
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
+        gc: [ff1, pages]
         mode: [stw, incremental]
     concurrency:
-      group: ff1-integration-${{ github.ref }}-${{ matrix.mode }}
+      group: ff1-integration-${{ github.ref }}-${{ matrix.gc }}-${{ matrix.mode }}
       cancel-in-progress: true
     env:
       VERGC_MAJOR: ${{ matrix.mode }}
@@ -44,18 +47,21 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq build-essential
 
-      # The trees are built with the default VERGC_FF=0; VERGC_FF=1 is set
-      # only for the tests (ci/run-ff1-integration.sh).
+      # The trees are built with the default collector; VERGC_FF=1 or
+      # VERGC_ALLOC=pages is set only for the tests.
       - name: Build both OCaml trees (stock + verified GC)
         run: make -C generational/ocaml-integration setup
 
-      - name: Integration tests with VERGC_FF=1
-        run: sh ci/run-ff1-integration.sh ff1-logs
+      # The script sets VERGC_FF=1 itself unless VERGC_ALLOC=pages.
+      - name: Integration tests
+        env:
+          VERGC_ALLOC: ${{ matrix.gc == 'pages' && 'pages' || 'firstfit' }}
+        run: sh ci/run-ff1-integration.sh integration-logs
 
       - name: Upload logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ff1-integration-logs-${{ matrix.mode }}
-          path: ff1-logs/
+          name: ${{ matrix.gc }}-integration-logs-${{ matrix.mode }}
+          path: integration-logs/
           if-no-files-found: ignore
