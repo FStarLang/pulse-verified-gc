@@ -411,6 +411,8 @@ let n_field (r: unit{InfixMajor.spot_infix_room})
     nursery_read r n_obj
 #pop-options
 
+private let nat_lt_one (j: nat) : Lemma (requires j < 1) (ensures j == 0) = ()
+
 /// The filler's fields are zeros; `N`'s only field is `H`.
 #push-options "--z3rlimit 20 --fuel 0 --ifuel 0"
 let nursery_field (r: unit{InfixMajor.spot_infix_room}) (obj: U64.t) (j: nat)
@@ -430,7 +432,7 @@ let nursery_field (r: unit{InfixMajor.spot_infix_room}) (obj: U64.t) (j: nat)
       assert (minor_scan_wosize (nursery r) n_obj == 1);
       assert (minor_scan_wosize (nursery r) obj == 1);
       assert (j < 1);
-      assert (j == 0);
+      nat_lt_one j;
       n_field r
     end else begin
       assert (obj == 8UL);

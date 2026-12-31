@@ -181,6 +181,24 @@ let walk_two (ms: minor_state)
   = walk_two_objs ms;
     FStar.Classical.forall_intro mem_two
 
+#push-options "--z3rlimit 40 --fuel 0 --ifuel 0"
+/// The walk of a nursery with one one-field object, at 8, laid out to 16.
+let walk_one_objs (ms: minor_state)
+  : Lemma (requires U64.v ms.bump == 16 /\ minor_wosize ms 8UL == 1 /\ minor_tag ms 8UL == 0)
+          (ensures minor_wf ms /\ minor_objects ms `Seq.equal` Seq.cons 8UL Seq.empty)
+  = room ();
+    assert (U64.v ms.bump % 8 == 0);
+    minor_objects_from_zero ms;
+    minor_chain_walk_step ms.data 0 16 16;
+    minor_chain_walk_stop ms.data 16 16
+#pop-options
+
+let walk_one (ms: minor_state)
+  : Lemma (requires U64.v ms.bump == 16 /\ minor_wosize ms 8UL == 1 /\ minor_tag ms 8UL == 0)
+          (ensures nursery_one ms)
+  = walk_one_objs ms;
+    Seq.mem_cons 8UL (Seq.empty #U64.t)
+
 #push-options "--z3rlimit 40"
 let ms1_facts () : Lemma (nursery_one (r1_ ()).memory.nursery) =
   room ();
@@ -201,11 +219,7 @@ let ms1_facts () : Lemma (nursery_one (r1_ ()).memory.nursery) =
   assert (ms1.data == d1);
   assert (minor_wosize ms1 8UL == 1);
   assert (minor_tag ms1 8UL == 0);
-  minor_objects_from_zero ms1;
-  minor_chain_walk_step d1 0 16 16;
-  minor_chain_walk_stop d1 16 16;
-  assert (minor_objects ms1 `Seq.equal` Seq.cons 8UL Seq.empty);
-  Seq.mem_cons 8UL (Seq.empty #U64.t)
+  walk_one ms1
 #pop-options
 
 #push-options "--z3rlimit 40"

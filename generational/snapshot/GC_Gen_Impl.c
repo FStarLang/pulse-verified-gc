@@ -250,8 +250,8 @@ resume_cur(
     scan_fields(heap, stk, ovr, c, f, n);
     uint64_t hdr1 = read_word(heap, hd_of(c));
     blacken(heap, c, hdr1);
-    uint64_t __anf0 = *mw;
-    *mw = __anf0 + (n + 1ULL);
+    uint64_t mw_val = *mw;
+    *mw = mw_val + (n + 1ULL);
     *curr = 0ULL;
     *fldr = n + 1ULL;
     return avail;
@@ -286,8 +286,8 @@ pop_entry(
     if (getTag(hdr) >= no_scan_tag || n == 0ULL)
     {
       blacken(heap, x, hdr);
-      uint64_t __anf0 = *mw;
-      *mw = __anf0 + (n + 1ULL);
+      uint64_t mw_val = *mw;
+      *mw = mw_val + (n + 1ULL);
       return 1ULL;
     }
     else if (unlimited || n < rem)
@@ -295,8 +295,8 @@ pop_entry(
       scan_fields(heap, stk, ovr, x, 1ULL, n);
       uint64_t hdr1 = read_word(heap, hd_of(x));
       blacken(heap, x, hdr1);
-      uint64_t __anf0 = *mw;
-      *mw = __anf0 + (n + 1ULL);
+      uint64_t mw_val = *mw;
+      *mw = mw_val + (n + 1ULL);
       return n + 1ULL;
     }
     else
@@ -1955,14 +1955,14 @@ find_fit(heap_t heap, uint64_t fp, uint64_t w)
   }
   if (found)
   {
-    uint64_t __anf1 = prev;
-    uint64_t __anf0 = cur;
+    uint64_t prev_val = prev;
+    uint64_t cur_val = cur;
     return
       (
         (FStar_Pervasives_Native_tuple3__bool_uint64_t_uint64_t){
           ._1 = true,
-          ._2 = __anf1,
-          ._3 = __anf0
+          ._2 = prev_val,
+          ._3 = cur_val
         }
       );
   }
@@ -2666,8 +2666,8 @@ sweep_slots(heap_t heap, uint64_t i, uint64_t cl, uint64_t ns)
       if (vlast == 0ULL)
         hd = l;
       last = l;
-      uint64_t __anf0 = cnt;
-      cnt = __anf0 + 1ULL;
+      uint64_t cnt_val = cnt;
+      cnt = cnt_val + 1ULL;
       k = vk + 1ULL;
     }
   }
@@ -2675,15 +2675,15 @@ sweep_slots(heap_t heap, uint64_t i, uint64_t cl, uint64_t ns)
   if (vlast != 0ULL)
   {
     write_word(heap, vlast, 0ULL);
-    uint64_t __anf1 = hd;
-    uint64_t __anf0 = cnt;
-    return ((FStar_Pervasives_Native_tuple2__uint64_t_uint64_t){ ._1 = __anf1, ._2 = __anf0 });
+    uint64_t hd_val = hd;
+    uint64_t cnt_val = cnt;
+    return ((FStar_Pervasives_Native_tuple2__uint64_t_uint64_t){ ._1 = hd_val, ._2 = cnt_val });
   }
   else
   {
-    uint64_t __anf1 = hd;
-    uint64_t __anf0 = cnt;
-    return ((FStar_Pervasives_Native_tuple2__uint64_t_uint64_t){ ._1 = __anf1, ._2 = __anf0 });
+    uint64_t hd_val = hd;
+    uint64_t cnt_val = cnt;
+    return ((FStar_Pervasives_Native_tuple2__uint64_t_uint64_t){ ._1 = hd_val, ._2 = cnt_val });
   }
 }
 
