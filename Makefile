@@ -111,6 +111,9 @@ ROOT_MODULES = \
   mark-and-sweep/spec/GC.Spec.Pacing.WitnessTwo.fst \
   mark-and-sweep/spec/GC.Spec.Pacing.WitnessFF.fst \
   mark-and-sweep/spec/GC.Spec.Pacing.WitnessPages.fst \
+  mark-and-sweep/spec/GC.Spec.Pacing.Trigger.fst \
+  mark-and-sweep/spec/GC.Spec.Pacing.Bridge.fst \
+  mark-and-sweep/spec/GC.Spec.Pacing.BridgeWitness.fst \
   mark-and-sweep/spec/GC.Spec.Allocator.Oom.fst \
   mark-and-sweep/impl/GC.Impl.MarkBoundedRootLemmas.fsti \
   mark-and-sweep/impl/GC.Impl.MarkBoundedRootLemmas.fst \
