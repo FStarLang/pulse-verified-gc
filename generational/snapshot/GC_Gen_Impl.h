@@ -731,6 +731,10 @@ KRML_NOINLINE
 
 bool GC_Impl_Pages_TopMark_write3s_slow(GC_Impl_Pages_TopMark_pcs *cp, uint64_t a, uint64_t w);
 
+KRML_NOINLINE
+
+void GC_Impl_Pages_TopMark_write3s_mark(GC_Impl_Pages_TopMark_pcs *cp, uint64_t a, uint64_t w);
+
 bool GC_Impl_Pages_TopMark_write3s(GC_Impl_Pages_TopMark_pcs *cp, uint64_t a, uint64_t w);
 
 bool

@@ -187,8 +187,10 @@ extern size_t queue_size_sz;
  * barrier directly. */
 gen_heap_t          gc_gen_heap;
 /* Pages mode: the pages collector's state (GC.Impl.Pages.TopMark.pcs),
- * passed by value to every wrapper; see "Pages mode" below. */
+ * passed by value to every wrapper but the barrier; see "Pages mode" below. */
 static GC_Impl_Pages_TopMark_pcs vergc_pc;
+/* Its nursery record is gc_gen_heap.minor: after every change to that. */
+static inline void pages_sync_nursery(void) { vergc_pc.mh = gc_gen_heap.minor; }
 static void pages_init(void);
 static void barrier_stats_init(void);   /* VERGC_BARRIER_STATS (measurement) */
 static void pages_measure_space(void);  /* pages: the space in use, after a full collection */
@@ -1686,6 +1688,7 @@ static void native_window_open(void) {
     *gc_gen_heap.minor.bump_ref = bump;
     krmlinit_globals();
     if (vergc_ff) vergc_ff_sync_heap();
+    if (alloc_pages) pages_sync_nursery();
 }
 
 /* The whole nursery again.  The collection emptied it (bump 0); young_ptr
@@ -1702,6 +1705,7 @@ static void native_window_close(void) {
     *gc_gen_heap.minor.bump_ref = 0;
     krmlinit_globals();
     if (vergc_ff) vergc_ff_sync_heap();
+    if (alloc_pages) pages_sync_nursery();
 }
 #endif
 
@@ -1929,9 +1933,11 @@ static bool run_minor_collect(uint64_t *roots, size_t nroots,
  * incremental, start3 to start a cycle (pages_start_cycle), slice3 for a
  * mark slice and sweep_rt for a sweep slice (pages_major_slice), at
  * 4.14's pacing (paced_slice) as in first-fit mode.  Each is passed the
- * state by value, but write3s by address; the bridge keeps it in vergc_pc and refreshes its nursery
- * record from gc_gen_heap.minor before each call (native code narrows the
- * nursery to the used window during a collection).
+ * state by value, but write3s by address.  The bridge keeps it in vergc_pc;
+ * its nursery record is gc_gen_heap.minor, copied when that changes
+ * (pages_sync_nursery: start-up, and native code's nursery window, narrowed
+ * during a collection and restored after).  VERGC_CHECK_HEAP=1 compares the
+ * two at every write.
  *
  * What the bridge owes in this mode (trusted, as with first-fit):
  *   - the start state: init_rt requires a zero heap (the heap is calloc'd;
@@ -1991,7 +1997,7 @@ static void pages_init(void) {
     vergc_pc.t.tw = (uint64_t *)calloc(VERGC_PAGES_W_LEN, sizeof(uint64_t));
     vergc_pc.pr = (uint8_t *)calloc(1, sizeof(uint8_t));
     vergc_pc.cr = (uint64_t *)calloc(1, sizeof(uint64_t));
-    vergc_pc.mh = gc_gen_heap.minor;
+    pages_sync_nursery();
     vergc_pc.tcap = VERGC_PAGES_TBL0;
     vergc_pc.tb = (uint64_t *)calloc(VERGC_PAGES_TBL0, sizeof(uint64_t));
     vergc_pc.tn = (size_t *)calloc(1, sizeof(size_t));
@@ -2017,19 +2023,6 @@ static void pages_init(void) {
     if (!GC_Impl_Pages_TopRt_init_rt(vergc_pc))
         caml_fatal_error("verified gen GC: VERGC_ALLOC=pages: init_rt found no page");
     barrier_stats_init();
-}
-
-/* The state as the wrappers are given it: the nursery record of the moment. */
-static inline GC_Impl_Pages_TopMark_pcs pages_pcs(void) {
-    vergc_pc.mh = gc_gen_heap.minor;
-    return vergc_pc;
-}
-
-/* The same state by address, for write3s (the barrier): no 160-byte copy
- * per write (design doc §18.28). */
-static inline GC_Impl_Pages_TopMark_pcs *pages_pcp(void) {
-    vergc_pc.mh = gc_gen_heap.minor;
-    return &vergc_pc;
 }
 
 /* The first-field address of the block holding the major field at `a`
@@ -2098,9 +2091,12 @@ static void pages_check_field(uint64_t a, uint64_t obj) {
 }
 
 /* VERGC_CHECK_HEAP=1, before a major write: the block holding the field,
- * looked up and checked. */
+ * looked up and checked, and the state's nursery record. */
 static __attribute__((noinline)) void pages_check_write(uint64_t a) {
     pages_check_field(a, pages_block_of(a));
+    if (memcmp(&vergc_pc.mh, &gc_gen_heap.minor, sizeof vergc_pc.mh) != 0)
+        caml_fatal_error("verified gen GC: pages heap check: the state's nursery record "
+                         "is not gc_gen_heap.minor");
 }
 
 /* The remembered table is full: a table twice its size (grow_rt copies it;
@@ -2110,7 +2106,7 @@ static void pages_grow_table(void) {
     uint64_t *nt = (uint64_t *)malloc(ncap * sizeof(uint64_t));
     uint64_t *old = vergc_pc.tb;
     if (!nt) caml_fatal_error("verified gen GC: cannot grow the pages remembered table");
-    vergc_pc = GC_Impl_Pages_TopRt_grow_rt(pages_pcs(), nt, ncap);
+    vergc_pc = GC_Impl_Pages_TopRt_grow_rt(vergc_pc, nt, ncap);
     free(old);
 }
 
@@ -2123,6 +2119,7 @@ static uint64_t stat_pages_writes = 0, stat_pages_grows = 0;
  * reading pair, measured at start-up, is printed too, so it can be
  * subtracted. */
 static int      barrier_stats = 0;
+static int      pages_write_slow = 0;   /* barrier_stats or heap_check: pages_write_checked */
 static uint64_t bar_lookup_ns = 0, bar_write_ns = 0, bar_clock_ns = 0;
 
 static void print_barrier_stats(void) {
@@ -2193,8 +2190,9 @@ static int pages_room_low(uint64_t bump) {
 
 static void barrier_stats_init(void) {
     const char *e = getenv("VERGC_BARRIER_STATS");
+    pages_write_slow = heap_check;
     if (!(e && *e && strcmp(e, "0") != 0)) return;
-    barrier_stats = 1;
+    barrier_stats = pages_write_slow = 1;
     uint64_t t0 = now_ns(), t1 = t0;
     int i;
     for (i = 0; i < 100000; i++) t1 = now_ns();
@@ -2202,41 +2200,53 @@ static void barrier_stats_init(void) {
     atexit(print_barrier_stats);
 }
 
+/* write3s did nothing and returned false, which it does only when the slot
+ * must be remembered and the table is full: the table grows and write3s
+ * runs again. */
+static __attribute__((noinline, cold)) void pages_write_full(uint64_t a, uint64_t w) {
+    do {
+        stat_pages_grows++;
+        pages_grow_table();
+    } while (!GC_Impl_Pages_TopMark_write3s(&vergc_pc, a, w));
+}
+
+/* The whole write when VERGC_CHECK_HEAP=1 or VERGC_BARRIER_STATS=1: the
+ * check, then write3s, timed when statistics are on. */
+static __attribute__((noinline, cold)) int pages_write_checked(uint64_t a, uint64_t w) {
+    uint64_t t0 = barrier_stats ? now_ns() : 0;
+    if (heap_check) pages_check_write(a);
+    uint64_t t1 = barrier_stats ? now_ns() : 0;
+    if (!GC_Impl_Pages_TopMark_write3s(&vergc_pc, a, w)) pages_write_full(a, w);
+    if (barrier_stats) {
+        uint64_t t2 = now_ns();
+        stat_pages_writes++;
+        bar_lookup_ns += t1 - t0;
+        bar_write_ns += t2 - t1;
+    }
+    return 0;
+}
+
 /* caml_modify / caml_initialize of a major field: write3s, given the
  * state's address and the field's (the old value darkened while marking, the
  * value stored, the slot remembered in the state's table when the value is
  * young and the old one not).  That the block holding the field is scannable
  * is trusted, as in first-fit mode (ff_bridge.c, the head of the file).
- * write3s does nothing and returns false only when the slot must be
- * remembered and the table is full: then the table grows and it runs again.
- * The runtime's caml_ref_table is not used: returns 0. */
-static int pages_write(value *fp, value val) {
+ * The rare parts are above, out of line, to keep their register saves and
+ * stack off the common write.  The runtime's caml_ref_table is not used:
+ * returns 0.
+ *
+ * flatten, noinline: as ff_write, below. */
+static __attribute__((noinline, flatten)) int pages_write(value *fp, value val) {
     uint64_t a = (uint64_t)(uintptr_t)fp;
-    if (__builtin_expect(barrier_stats, 0)) {
-        uint64_t t0 = now_ns();
-        if (heap_check) pages_check_write(a);
-        uint64_t t1 = now_ns();
-        while (!GC_Impl_Pages_TopMark_write3s(pages_pcp(), a, (uint64_t)val)) {
-            stat_pages_grows++;
-            pages_grow_table();
-        }
-        uint64_t t2 = now_ns();
-        stat_pages_writes++;
-        bar_lookup_ns += t1 - t0;
-        bar_write_ns += t2 - t1;
-        return 0;
-    }
-    if (__builtin_expect(heap_check, 0)) pages_check_write(a);
-    while (!GC_Impl_Pages_TopMark_write3s(pages_pcp(), a, (uint64_t)val)) {
-        stat_pages_grows++;
-        pages_grow_table();
-    }
+    if (__builtin_expect(pages_write_slow, 0)) return pages_write_checked(a, (uint64_t)val);
+    if (__builtin_expect(!GC_Impl_Pages_TopMark_write3s(&vergc_pc, a, (uint64_t)val), 0))
+        pages_write_full(a, (uint64_t)val);
     return 0;
 }
 
 /* A major allocation: alloc_rt, every field Val_unit; 0 when no room. */
 static inline uint64_t pages_alloc(mlsize_t wosize, uint8_t tag) {
-    return GC_Impl_Pages_TopRt_alloc_rt(pages_pcs(), (uint64_t)wosize, (uint64_t)tag,
+    return GC_Impl_Pages_TopRt_alloc_rt(vergc_pc, (uint64_t)wosize, (uint64_t)tag,
                                         (uint64_t)Val_unit);
 }
 
@@ -2380,7 +2390,7 @@ static bool compare_pages_minor(size_t k0) {
     memset(gc_fwd_arr, 0, (size_t)queue_size_sz * sizeof(uint64_t));
 
     /* Ours. */
-    bool ok = GC_Impl_Pages_TopRt_minor_rt(pages_pcs(), gc_fwd_arr, gc_queue, py_vals, k0);
+    bool ok = GC_Impl_Pages_TopRt_minor_rt(vergc_pc, gc_fwd_arr, gc_queue, py_vals, k0);
 
     if (ok != ok_a) compare_fail("ok flag", (uint64_t)ok);
     if (!ok) { stat_compares++; return ok; }
@@ -2433,7 +2443,7 @@ static bool pages_minor(void) {
         ok = compare_pages_minor(k0);
         break;
     default:
-        ok = GC_Impl_Pages_TopRt_minor_rt(pages_pcs(), gc_fwd_arr, gc_queue, py_vals, k0);
+        ok = GC_Impl_Pages_TopRt_minor_rt(vergc_pc, gc_fwd_arr, gc_queue, py_vals, k0);
     }
     if (time_minor) pause_add(&pause_mcall, now_ns() - t0);
     if (ok)
@@ -2475,7 +2485,7 @@ static void pages_start_cycle(void) {
 #endif
     nursery_begin();
     zero_fwd_for_call();
-    bool ok = GC_Impl_Pages_TopMark_start3(pages_pcs(), gc_fwd_arr, gc_queue, &no_young, 0,
+    bool ok = GC_Impl_Pages_TopMark_start3(vergc_pc, gc_fwd_arr, gc_queue, &no_young, 0,
                                            pm_vals, km);
     nursery_end();
     if (!ok) fatal_promotion_failed();
@@ -2500,11 +2510,11 @@ static int pages_major_slice(uint64_t budget) {
     int fin = 0;
     PROF_START(major_gc);
     if (was_marking) {
-        (void)GC_Impl_Pages_TopMark_slice3(pages_pcs(), budget);
+        (void)GC_Impl_Pages_TopMark_slice3(vergc_pc, budget);
     } else {
         uint64_t steps = budgeted ? budget / (VERGC_PAGE_BYTES / 8) + 1 : (uint64_t)pages_np + 1;
         if (steps > (uint64_t)pages_np + 1) steps = (uint64_t)pages_np + 1;
-        fin = GC_Impl_Pages_TopRt_sweep_rt(pages_pcs(), steps);
+        fin = GC_Impl_Pages_TopRt_sweep_rt(vergc_pc, steps);
     }
     PROF_END(major_gc);
     if (stats_enabled) pause_add(was_marking ? &pause_mark : &pause_sweep, now_ns() - t0);
@@ -2985,7 +2995,7 @@ static void do_full_gc_stw(void) {
         size_t km = pages_major_roots();
         uint64_t no_young = 0;
         zero_fwd_for_call();
-        if (!GC_Impl_Pages_TopRt_full_rt(pages_pcs(), gc_fwd_arr, gc_queue, &no_young, 0,
+        if (!GC_Impl_Pages_TopRt_full_rt(vergc_pc, gc_fwd_arr, gc_queue, &no_young, 0,
                                          pm_vals, km)) {
             free(roots_for_gc);
             in_full_gc = 0;
