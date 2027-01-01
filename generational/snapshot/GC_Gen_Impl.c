@@ -4491,25 +4491,38 @@ bool GC_Impl_FFGen_writegs_slow(GC_Impl_FFGen_gcs *cp, uint64_t a, uint64_t w)
   }
 }
 
+KRML_NOINLINE
+
+void GC_Impl_FFGen_writegs_mark(GC_Impl_FFGen_gcs *cp, uint64_t a, uint64_t w)
+{
+  GC_Impl_FFGen_gcs c = cp[0U];
+  uint64_t old = read_word(c.gh.major, a);
+  GC_Impl_FFGen_darken_if(c.gh.major, c.gh.mark_stack, c.gh.mark_overflow, true, old);
+  write_word(c.gh.major, a, w);
+}
+
 bool GC_Impl_FFGen_writegs(GC_Impl_FFGen_gcs *cp, uint64_t a, uint64_t w)
 {
   GC_Impl_FFGen_gcs c = cp[0U];
-  phase_state pv = c.gh.phase_ref[0U];
-  bool marking = pv.ps_kind >= 2ULL;
-  if (marking)
+  bool rc;
+  if (GC_Impl_Pages_TopMinor_young_tr(w))
+  {
+    uint64_t old = read_word(c.gh.major, a);
+    rc = !GC_Impl_Pages_TopMinor_young_tr(old);
+  }
+  else
+    rc = false;
+  if (rc)
     return GC_Impl_FFGen_writegs_slow(cp, a, w);
   else
   {
-    bool rc;
-    if (GC_Impl_Pages_TopMinor_young_tr(w))
+    phase_state pv = c.gh.phase_ref[0U];
+    bool marking = pv.ps_kind >= 2ULL;
+    if (marking)
     {
-      uint64_t old = read_word(c.gh.major, a);
-      rc = !GC_Impl_Pages_TopMinor_young_tr(old);
+      GC_Impl_FFGen_writegs_mark(cp, a, w);
+      return true;
     }
-    else
-      rc = false;
-    if (rc)
-      return GC_Impl_FFGen_writegs_slow(cp, a, w);
     else
     {
       write_word(c.gh.major, a, w);
@@ -5621,25 +5634,38 @@ bool GC_Impl_Pages_TopMark_write3s_slow(GC_Impl_Pages_TopMark_pcs *cp, uint64_t 
   }
 }
 
+KRML_NOINLINE
+
+void GC_Impl_Pages_TopMark_write3s_mark(GC_Impl_Pages_TopMark_pcs *cp, uint64_t a, uint64_t w)
+{
+  GC_Impl_Pages_TopMark_pcs c = cp[0U];
+  uint64_t old = read_word(c.heap, a);
+  GC_Impl_Pages_TopMark_darken_if(c.heap, c.stk, c.ovr, true, old);
+  write_word(c.heap, a, w);
+}
+
 bool GC_Impl_Pages_TopMark_write3s(GC_Impl_Pages_TopMark_pcs *cp, uint64_t a, uint64_t w)
 {
   GC_Impl_Pages_TopMark_pcs c = cp[0U];
-  uint8_t pcode = c.pr[0U];
-  bool marking = pcode == 1U;
-  if (marking)
+  bool rc;
+  if (GC_Impl_Pages_TopMinor_young_tr(w))
+  {
+    uint64_t old = read_word(c.heap, a);
+    rc = !GC_Impl_Pages_TopMinor_young_tr(old);
+  }
+  else
+    rc = false;
+  if (rc)
     return GC_Impl_Pages_TopMark_write3s_slow(cp, a, w);
   else
   {
-    bool rc;
-    if (GC_Impl_Pages_TopMinor_young_tr(w))
+    uint8_t pcode = c.pr[0U];
+    bool marking = pcode == 1U;
+    if (marking)
     {
-      uint64_t old = read_word(c.heap, a);
-      rc = !GC_Impl_Pages_TopMinor_young_tr(old);
+      GC_Impl_Pages_TopMark_write3s_mark(cp, a, w);
+      return true;
     }
-    else
-      rc = false;
-    if (rc)
-      return GC_Impl_Pages_TopMark_write3s_slow(cp, a, w);
     else
     {
       write_word(c.heap, a, w);

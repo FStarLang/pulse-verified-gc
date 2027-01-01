@@ -111,7 +111,8 @@ void vergc_ff_read_mode(int incremental) {
 
 /* --- The state the wrappers are given --- */
 
-#define FF_TBL0 1024                    /* the remembered table's first capacity */
+#define FF_TBL0 1024                    /* the remembered table's first capacity
+                                         * (the threshold, if that is smaller) */
 
 static int       ff_heap_check = 0;     /* VERGC_CHECK_HEAP */
 static int       ff_stats = 0;          /* VERGC_MAJOR_STATS: vergc-ff-minor */
@@ -121,14 +122,14 @@ static uint64_t  fm_n, fm_select, fm_minor_rt, fm_writeback, fm_record, fm_fsz, 
  * (vergc_ff_sync_heap after alloc_gen.c changes it: start-up, and native
  * code's nursery window, narrowed during a collection and restored after),
  * tb/tcap the remembered table (grow_rt's result), tn its count.  The
- * barrier passes its address (writegs); the other wrappers, called far less
- * often, take it by value.  VERGC_CHECK_HEAP=1 checks gh against
- * gc_gen_heap at every write. */
-static GC_Impl_FFGen_gcs ff_c;
+ * barrier (alloc_gen.c's ff_write) passes its address to writegs; the other
+ * wrappers, called far less often, take it by value.  VERGC_CHECK_HEAP=1
+ * checks gh against gc_gen_heap at every write. */
+GC_Impl_FFGen_gcs vergc_ff_c;
+#define ff_c vergc_ff_c
 
 /* Fix B (the barrier, below): mode 0's ref_table threshold. */
 static size_t ff_rt_threshold;          /* minor_heap_wsz / 8 */
-static int    ff_rt_crossed = 0;        /* the request made */
 
 void vergc_ff_sync_heap(void) { ff_c.gh = gc_gen_heap; }
 
@@ -317,10 +318,10 @@ static void print_ff_stats(void) {
  * precondition, a zero heap, is the trusted part). */
 void vergc_ff_init(void) {
     ff_heap_check = env_on("VERGC_CHECK_HEAP");
-    ff_c.tcap = FF_TBL0;
+    ff_rt_threshold = (size_t)(Caml_state->_minor_heap_wsz / 8);
+    ff_c.tcap = ff_rt_threshold < FF_TBL0 ? ff_rt_threshold : FF_TBL0;
     ff_c.tb = (uint64_t *)calloc(ff_c.tcap, sizeof(uint64_t));
     ff_c.tn = (size_t *)calloc(1, sizeof(size_t));
-    ff_rt_threshold = (size_t)(Caml_state->_minor_heap_wsz / 8);
     vergc_ff_sync_heap();
     if (ff_heap_check) {
         ff_heap_words = (heap_size_u64 - zero_addr) / 8;
@@ -371,19 +372,6 @@ uint64_t vergc_ff_yalloc(uint64_t wosize, uint64_t tag) {
 
 /* --- The barrier --- */
 
-/* The table is full: one twice its size (grow_rt copies it; the old one is
- * the bridge's again). */
-static void ff_grow_table(void) {
-    size_t ncap = ff_c.tcap * 2;
-    uint64_t *nt = (uint64_t *)malloc(ncap * sizeof(uint64_t));
-    uint64_t *old = ff_c.tb;
-    if (!nt) caml_fatal_error("verified gen GC: cannot grow the VERGC_FF remembered table");
-    GC_Impl_FFGen_gcs c = GC_Impl_FFRt_grow_rt(ff_c, nt, ncap);
-    ff_c.tb = c.tb;
-    ff_c.tcap = c.tcap;
-    free(old);
-}
-
 /* The remembered table's threshold, as mode 0 has it (Fix B, §18.31).
  * In mode 0, caml_modify fills caml_ref_table: 4.14's realloc_generic_table
  * allocates it at the first entry with size minor_heap_wsz / 8 and limit
@@ -399,37 +387,52 @@ static void ff_grow_table(void) {
  * per run, when tn first exceeds minor_heap_wsz / 8 (_minor_heap_wsz is
  * set once, before vergc_ff_init).  Only when the program will next poll
  * does the collection run; the table keeps growing until then (grow_rt).
- * ff_rt_threshold and ff_rt_crossed are declared with ff_c. */
-
+ *
+ * No write tests for it: the table's capacity starts at most at the
+ * threshold (vergc_ff_init), never shrinks, and ff_grow_table stops at the
+ * threshold on its way up.  So tn first exceeds the threshold at the write
+ * that finds a table of exactly that capacity full, and that capacity is
+ * grown from once. */
 static void ff_rt_cross(void) {
-    ff_rt_crossed = 1;
     CAML_EV_COUNTER (EV_C_REQUEST_MINOR_REALLOC_REF_TABLE, 1);
     caml_gc_message (0x08, "ref_table threshold crossed\n");
     caml_request_minor_gc ();
 }
 
+/* The table is full: one twice its size, or of the threshold's if that lies
+ * between (grow_rt copies it, and requires only that the new one is no
+ * smaller; the old one is the bridge's again).  Growing from the threshold
+ * makes the request above. */
+static void ff_grow_table(void) {
+    size_t cap = ff_c.tcap, ncap = cap * 2;
+    if (cap < ff_rt_threshold && ff_rt_threshold < ncap) ncap = ff_rt_threshold;
+    uint64_t *nt = (uint64_t *)malloc(ncap * sizeof(uint64_t));
+    uint64_t *old = ff_c.tb;
+    if (!nt) caml_fatal_error("verified gen GC: cannot grow the VERGC_FF remembered table");
+    GC_Impl_FFGen_gcs c = GC_Impl_FFRt_grow_rt(ff_c, nt, ncap);
+    ff_c.tb = c.tb;
+    ff_c.tcap = c.tcap;
+    free(old);
+    if (cap == ff_rt_threshold) ff_rt_cross();
+}
+
+/* The write itself is alloc_gen.c's ff_write: writegs, given the state's
+ * address and the field's.  Its two rare parts are here, out of line, to
+ * keep their register saves off the common write. */
+
 /* VERGC_CHECK_HEAP=1, before a major write: the block holding the field,
  * looked up and checked, and the state's heap record. */
-static __attribute__((noinline)) void ff_check_write(uint64_t a) {
+void vergc_ff_check_write(uint64_t a) {
     ff_check_field(a, ff_block_of(a));
     ff_check_sync();
 }
 
-/* caml_modify / caml_initialize of a major field: writegs, given the
- * state's address and the field's (the old value darkened while marking, the
- * value stored, the slot remembered in the state's table when the value is
- * young and the old one not).  That the block holding the field is scannable
- * is trusted (the head of this file).  writegs does nothing and returns
- * false only when the slot must be remembered and the table is full: then
- * the table grows and writegs runs again.  caml_ref_table is not used for a
- * major slot: returns 0. */
-int vergc_ff_write(value *fp, value val) {
-    uint64_t a = (uint64_t)(uintptr_t)fp;
-    if (__builtin_expect(ff_heap_check, 0)) ff_check_write(a);
-    while (!GC_Impl_FFGen_writegs(&ff_c, a, (uint64_t)val))
-        ff_grow_table();
-    if (!ff_rt_crossed && *ff_c.tn > ff_rt_threshold) ff_rt_cross();
-    return 0;
+/* writegs did nothing and returned false, which it does only when the slot
+ * must be remembered and the table is full: the table grows and writegs
+ * runs again. */
+void vergc_ff_write_full(uint64_t a, uint64_t w) {
+    do ff_grow_table();
+    while (!GC_Impl_FFGen_writegs(&ff_c, a, w));
 }
 
 /* --- Collections --- */
