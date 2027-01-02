@@ -2216,7 +2216,20 @@ static void print_barrier_stats(void) {
  * demand takes nearly all of them before the next collection, and a class
  * whose live blocks grow later has none left: it then calls for collections
  * alone, while the first class's slots stay free (livegraph: arrays, then
- * boxed floats).  This only adds collections, so the argument above stands.
+ * boxed floats).
+ *
+ * stw also collects when the free pages are fewer than RESERVE + PAGES_AHEAD
+ * times NEED, that is, would not hold PAGES_AHEAD nurseries like this one,
+ * if some class is short of slots that was not just after the last whole
+ * collection.  With few pages free after a collection, 1/PAGES_KEEP of them
+ * is less than the two nurseries' WORST above; without this a class whose
+ * slots had just run out took its last pages before the next collection, for
+ * good, and a tight heap failed (livegraph).  NEED, not WORST: when a nursery
+ * opens few pages the collection would be wasted.  And if every short class
+ * was short already, its slots hold live blocks: collecting then as well made
+ * a tight heap fail that had finished without it (binarytrees).
+ *
+ * Both only add collections, so the argument above stands.
  *
  * The first version of this check (design doc §18.24) also counted free
  * slots and failed: it counted them for all classes together, as words, and
@@ -2235,6 +2248,7 @@ static uint32_t pages_short_after = 0;  /* the classes short of slots just after
 #define PAGES_KEEP 4
 static uint64_t pages_keep = 0;         /* stw: below this many free pages, no new page
                                          * without a whole collection (0: no limit) */
+#define PAGES_AHEAD 3                   /* stw: the nurseries like this one to have pages for */
 static int      pages_full = 0;         /* the last whole collection run for a direct
                                          * allocation did not restore (R) */
 
@@ -2314,8 +2328,9 @@ static uint64_t pages_need(const uint64_t *q, const uint64_t *e, uint64_t *free_
  * first (the rules above).  First with WORST for NEED, which a heap with room
  * passes after reading a few hundred page records. */
 static int pages_room_low(uint64_t bump) {
-    uint64_t most = pages_worst(bump / 8) + pages_reserve, free_pages, need;
-    uint32_t slots_short;
+    const uint64_t ahead = major_incremental ? 1 : PAGES_AHEAD;
+    uint64_t most = ahead * pages_worst(bump / 8) + pages_reserve, free_pages, need;
+    uint32_t slots_short, new_short;
     if (most < pages_keep) most = pages_keep;
     if (pages_free_upto(most) >= most) { pages_full = 0; pages_short_after = 0; return 0; }
 #ifdef NATIVE_CODE
@@ -2327,10 +2342,12 @@ static int pages_room_low(uint64_t bump) {
 #endif
     if (free_pages >= pages_reserve) pages_full = 0;
     if (pages_fresh) { pages_short_after = slots_short; return 0; }
+    new_short = slots_short & ~pages_short_after;
     return free_pages < need + pages_reserve
         || (free_pages < pages_keep && need > 0)
+        || (free_pages < ahead * need + pages_reserve && new_short != 0)
         || (free_pages < pages_worst((bump + nursery_bytes) / 8)
-            && (need > 0 || (slots_short & ~pages_short_after) != 0));
+            && (need > 0 || new_short != 0));
 }
 
 /* Whether a direct allocation of `wh` words may leave fewer free pages than

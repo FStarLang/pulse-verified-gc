@@ -8519,24 +8519,87 @@ binarytrees 3%.  A quarter is the largest fraction measured that slows no
 benchmark program by more than 3%.
 
 The limit.  The rule spreads the pages out over time; it cannot take a page
-back from a class.  When the heap is so tight that few pages are free after a
-whole collection, a quarter of them is little: at 14.2 and 14.7 M words
-livegraph runs as many collections as without the rule (29 and 25).  It can
-also collect when it was not needed: count_change with 19.0 M words (it fails
-at 18.0 M) runs 12 collections instead of 11 and marks 42% more, and
-binarytrees 14 with 14.0 M words marks 20% more.  Incremental mode does not
-use the rule.
+back from a class.  It can also collect when it was not needed: count_change
+with 19.0 M words (it fails at 18.0 M) runs 12 collections instead of 11 and
+marks 42% more, and binarytrees 14 with 14.0 M words marks 20% more.  And when
+few pages are free after a whole collection, a quarter of them is little: at
+14.2 and 14.7 M words livegraph ran as many collections as without the rule (29
+and 25), and at 13.63 and 13.76 M words it ended with "promotion failed",
+where it had finished without it.  The next rule is for that case.
+Incremental mode uses neither rule.
 
-It also raises the smallest heap livegraph can run in, by about 2%.  In steps
-of 0.13 M words, the first heap that works moves from 13.63 to 13.89 M words;
-at 13.63 and 13.76 M words the run now ends with "promotion failed", where it
-finished before.  A third still finished at 13.63 M.  The cause was not traced.
-The smallest heap of livemap (17.3 M) and of count_change (18.35 M) did not
-move, in steps of 0.26 M; binarytrees 14 runs on both builds at every size
-tried, 12.1 to 14.7 M.
+*Pages, stw: pages for three nurseries (2027-01-02).*  A fourth reason to
+collect, stw only.  A whole collection also runs if the free pages are fewer
+than RESERVE + 3 NEED (`PAGES_AHEAD`) and some class is short of slots that was
+not short just after the last whole collection.
 
-Tests, on the build with the rule: the integration tests (three modes, stw and
-incremental, bytecode and native; pages also with `VERGC_CHECK_HEAP=1`),
+Why the quarter alone failed.  livegraph's 5-word class never gave a page back
+in these runs, so a run finishes only if the most pages that class ever holds
+leave enough for the 2-word class, which grows last.  Traced at 13.63 M words:
+
+| | off | 1/4 | 1/3 |
+|---|---|---|---|
+| collection 6: minor, free pages before > after | 70, 301 > 264 | 67, 412 > 375 | 64, 522 > 486 |
+| started by | pacing | the quarter rule | the third rule |
+| collection 7: minor, free pages before | 83, 164 | 84, 160 | 80, 222 |
+| 5-word pages at the end | 1659 | 1670 | 1644 |
+| result | finishes, 1 page free | fails at collection 32: 1 free, 3 needed | finishes, 17 free |
+
+The quarter rule started collection 6 three minor collections earlier.  That
+left 375 free pages, so its limit became 103 + (375 - 103) / 4 = 171, less than
+the 174 pages (WORST of two nurseries) at which the older check acts: the rule
+did nothing for collection 7.  The 5-word class then used up its free slots and
+took 64 more pages before collection 7 and 26 during it.  It ended with 11
+pages more than without the rule, and the run without it had 1 to spare.  At
+13.76 M words the same happens (1696 pages against 1659).  A third kept a
+higher limit and collected in time.
+
+Why 3, and why only for a newly short class.  Collections (pages, stw):
+
+| | off | 1/4 | 1/4 + 2 NEED, any class | 1/4 + 2 NEED | 1/4 + 3 NEED |
+|---|---|---|---|---|---|
+| livegraph, 13.24 M | fails | fails | 37 | 37 | 37 |
+| livegraph, 13.63 M | 36 | fails | 35 | 35 | 33 |
+| livegraph, 14.68 M | 25 | 25 | 26 | 26 | 15 |
+| livegraph, 16.8 M | 9 | 8 | 8 | 8 | 8 |
+| livemap, 17.04 M | fails | fails | fails | fails | 101 |
+| count_change, 18.87 M | 12 | 13 | 16 | 13 | 13 |
+| binarytrees 14, 9.44 M | 66 | 73 | fails | 74 | 74 |
+
+Without the condition on the class the rule costs count_change three more
+collections and makes binarytrees fail where it had finished.  A fixed limit of
+3 to 5 nurseries was also tried: it fixes the smallest heap but brings back
+livegraph's ninth collection at 16.8 M.  The rule only adds collections, so the
+argument for NEED and RESERVE is unchanged.
+
+The smallest heap that works, in M words (steps of 0.13 M; binarytrees 0.03 M):
+
+| | off | 1/4 | 1/4 + 3 NEED |
+|---|---|---|---|
+| livegraph | 13.63 | 13.89 | 13.24 |
+| livemap | 17.30 | 17.30 | 17.04 |
+| count_change | 18.35 | 18.35 | 18.35 |
+| binarytrees 14 | 9.40 (fails again at 9.47) | 9.40 | 9.40 |
+
+Wall time, median of 12 interleaved runs, seconds, off > 1/4 > 1/4 + 3 NEED:
+
+| | pages, stw | pages, inc. | default, stw (not changed) |
+|---|---|---|---|
+| livegraph | 2.815 > 2.581 > 2.591 | 5.111 > 5.113 > 5.114 | 2.605 > 2.606 > 2.605 |
+| count_change | 0.900 > 0.897 > 0.908 | 0.928 > 0.937 > 0.930 | 0.980 > 0.979 > 0.985 |
+
+At the benchmark heap sizes the new rule does not act: the collector counters of
+all 8 programs, stw and incremental, are the same as with the quarter alone.
+In the default mode and with `VERGC_FF=1` they are the same as before both
+rules.  The integration tests and `VERGC_CHECK_HEAP=1` runs listed below pass on
+this build too.  The stress test, stw only (900 runs), passes 412 runs, 45.8%,
+against 398, 44.2%, before both rules: +1.6 points (95% interval +0.2 to +2.9);
+26 runs now pass that failed, and 12 now fail that passed.  So near the
+smallest heap single runs can still go either way.
+
+Tests, on the build with the quarter rule alone: the integration tests (three
+modes, stw and incremental, bytecode and native; pages also with
+`VERGC_CHECK_HEAP=1`),
 `VERGC_CHECK_HEAP=1` on livegraph, livemap and binarytrees in every mode, and
 slices of 200, 2000 and 20000 words all pass.  The stress test (300 seeds, 3
 heaps, stw and incremental) passes 860 of 1800 runs, 47.8% [45.5, 50.1], and
