@@ -8483,6 +8483,87 @@ in a random stress test (1 M live words, heaps of 3.7, 4.0 and 4.3 M words,
 47.0% with the old check; the difference is +0.8 points (95% interval -0.2
 to +1.7).
 
+*Pages, stw: keeping a quarter for later (2027-01-02).*  A third reason to
+collect, stw only.  A whole collection runs if this nursery would open a page
+and the free pages are fewer than RESERVE + (F - RESERVE) / 4, where F is the
+free pages just after the last whole collection (`pages_keep`, `PAGES_KEEP`).
+
+Why.  A free page serves every class; once opened it serves one, until all
+its blocks are dead.  On livegraph (16.8 M words) the 5-word class (arrays)
+took most of the 1032 free pages between collections 6 and 7.  The live
+2-word blocks (boxed floats) kept growing after that and had no pages left, so
+collections 8 and 9 ran for that class alone (NEED 0, 130 pages free), with
+411 and 519 thousand 5-word slots free.  The default mode has no classes and
+ran 8 collections, two of them for room, against 9 and three.  Collecting
+while pages are left reuses the first class's garbage and keeps pages for the
+next class.  The rule only adds collections, so the argument for NEED and
+RESERVE is unchanged.
+
+The fraction, measured with one binary (pages, stw; words marked in
+millions):
+
+| | off | 1/4 | 1/3 | 1/2 |
+|---|---|---|---|---|
+| livegraph, 16.8 M: collections, wall | 9, 2.87 s | 8, 2.66 s | 8, 2.65 s | 8, 2.63 s |
+| livegraph, 15.5 M: collections | 14 | 12 | 10 | 9 |
+| livegraph, 14.7 M: collections | 25 | 25 | 21 | 13 |
+| binarytrees 16, 67.1 M: marked, wall | 1386, 10.40 s | 1387, 10.48 s | 1384, 10.52 s | 1520, 10.74 s |
+| binarytrees 14, 16.8 M: marked | 238 | 237 | 235 | 283 |
+| binarytrees 14, 14.0 M: marked | 235 | 281 | 272 | 249 |
+| livemap, 19.0 M: collections | 66 | 66 | 61 | 49 |
+| count_change, 20.0 M: collections, wall | 11, 0.92 s | 11, 0.92 s | 12, 1.03 s | 12, 1.02 s |
+
+A third and a half help the tight livegraph and livemap heaps more, but each
+adds a collection to count_change, 11 to 12% of its time, and a half costs
+binarytrees 3%.  A quarter is the largest fraction measured that slows no
+benchmark program by more than 3%.
+
+The limit.  The rule spreads the pages out over time; it cannot take a page
+back from a class.  When the heap is so tight that few pages are free after a
+whole collection, a quarter of them is little: at 14.2 and 14.7 M words
+livegraph runs as many collections as without the rule (29 and 25).  It can
+also collect when it was not needed: count_change with 19.0 M words (it fails
+at 18.0 M) runs 12 collections instead of 11 and marks 42% more, and
+binarytrees 14 with 14.0 M words marks 20% more.  Incremental mode does not
+use the rule.
+
+It also raises the smallest heap livegraph can run in, by about 2%.  In steps
+of 0.13 M words, the first heap that works moves from 13.63 to 13.89 M words;
+at 13.63 and 13.76 M words the run now ends with "promotion failed", where it
+finished before.  A third still finished at 13.63 M.  The cause was not traced.
+The smallest heap of livemap (17.3 M) and of count_change (18.35 M) did not
+move, in steps of 0.26 M; binarytrees 14 runs on both builds at every size
+tried, 12.1 to 14.7 M.
+
+Tests, on the build with the rule: the integration tests (three modes, stw and
+incremental, bytecode and native; pages also with `VERGC_CHECK_HEAP=1`),
+`VERGC_CHECK_HEAP=1` on livegraph, livemap and binarytrees in every mode, and
+slices of 200, 2000 and 20000 words all pass.  The stress test (300 seeds, 3
+heaps, stw and incremental) passes 860 of 1800 runs, 47.8% [45.5, 50.1], and
+every seed ends as on the build before; but the rule seldom acts there (the
+number of collections differs in 2 of the 398 stw runs that pass), so it says
+little about the rule.  In the default mode and with `VERGC_FF=1` the collector
+counters are the same on both builds for all 8 programs.
+
+Wall time, median of 6 interleaved runs, seconds, build before > with the rule
+(livemap `VERGC_FF=1` stw: 8 runs of that pair alone):
+
+| | default, stw | FF, stw | pages, stw | default, inc. | FF, inc. | pages, inc. |
+|---|---|---|---|---|---|---|
+| livegraph | 2.886 > 2.889 | 2.936 > 2.925 | 3.094 > 2.857 | 5.647 > 5.611 | 5.341 > 5.318 | 5.780 > 5.797 |
+| count_change | 0.978 > 0.979 | 0.883 > 0.888 | 0.895 > 0.899 | 0.943 > 0.939 | 0.885 > 0.872 | 0.924 > 0.919 |
+| quicksort | 2.820 > 2.825 | 2.772 > 2.763 | 2.750 > 2.775 | 2.834 > 2.834 | 2.866 > 2.871 | 2.860 > 2.868 |
+| wmicro | 1.070 > 1.030 | 1.006 > 1.003 | 1.012 > 1.008 | 1.077 > 1.046 | 1.048 > 1.051 | 1.043 > 1.046 |
+| nbodies | 1.093 > 1.092 | 1.091 > 1.091 | 1.093 > 1.090 | 1.094 > 1.089 | 1.097 > 1.094 | 1.093 > 1.092 |
+| fasta | 0.444 > 0.446 | 0.444 > 0.442 | 0.441 > 0.441 | 0.444 > 0.446 | 0.443 > 0.445 | 0.444 > 0.441 |
+| livemap | 16.36 > 16.47 | 17.81 > 17.78 | 4.494 > 4.531 | 21.15 > 21.06 | 21.02 > 19.72 | 4.822 > 4.928 |
+| binarytrees | 13.82 > 13.86 | 13.10 > 13.16 | 12.15 > 12.37 | 12.78 > 12.69 | 12.13 > 12.12 | 11.16 > 11.19 |
+
+livegraph pages stw is 7.7% faster, and 1% faster than the default (it was 7%
+slower).  No pages program is more than 3% slower; the largest rise is 2.2%,
+livemap incremental, which does not use the rule.  livemap's rows are noisy
+(runs up to 33% apart); its instruction counts are equal.
+
 **2. Pages, incremental: a sweep slice is charged for the pages its cursor
 passes.**  Before, a run of many pages counted as one step.
 

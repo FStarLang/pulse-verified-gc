@@ -2210,6 +2210,14 @@ static void print_barrier_stats(void) {
  * The check before this one collected in all those cases and also when every
  * class had slots enough.
  *
+ * stw: a collection runs earlier still, if this nursery would open a page and
+ * fewer than RESERVE + 1/PAGES_KEEP of the pages above RESERVE that the last
+ * whole collection left are free (pages_keep).  Otherwise the class in most
+ * demand takes nearly all of them before the next collection, and a class
+ * whose live blocks grow later has none left: it then calls for collections
+ * alone, while the first class's slots stay free (livegraph: arrays, then
+ * boxed floats).  This only adds collections, so the argument above stands.
+ *
  * The first version of this check (design doc §18.24) also counted free
  * slots and failed: it counted them for all classes together, as words, and
  * kept no reserve for the collection's own minor collection.
@@ -2224,6 +2232,9 @@ static uint64_t pages_spare = 0;        /* at least this many free pages above R
 static int      pages_fresh = 0;        /* nothing promoted or allocated since a whole
                                          * collection */
 static uint32_t pages_short_after = 0;  /* the classes short of slots just after it */
+#define PAGES_KEEP 4
+static uint64_t pages_keep = 0;         /* stw: below this many free pages, no new page
+                                         * without a whole collection (0: no limit) */
 static int      pages_full = 0;         /* the last whole collection run for a direct
                                          * allocation did not restore (R) */
 
@@ -2254,6 +2265,12 @@ static uint64_t pages_free_upto(uint64_t limit) {
     for (i = (size_t)vergc_pc.t.tw[VERGC_PAGES_O_HINT]; i < pages_np && n < limit; i++)
         if (tpm[i].pcode == 0) n++;
     return n;
+}
+
+/* stw, after a whole collection: the free pages to keep until the next one. */
+static void pages_keep_set(void) {
+    uint64_t n = pages_free_upto(UINT64_MAX);
+    pages_keep = n > pages_reserve ? pages_reserve + (n - pages_reserve) / PAGES_KEEP : 0;
 }
 
 /* NEED for the young blocks laid end to end in [q, e); *free_pages: the free
@@ -2299,6 +2316,7 @@ static uint64_t pages_need(const uint64_t *q, const uint64_t *e, uint64_t *free_
 static int pages_room_low(uint64_t bump) {
     uint64_t most = pages_worst(bump / 8) + pages_reserve, free_pages, need;
     uint32_t slots_short;
+    if (most < pages_keep) most = pages_keep;
     if (pages_free_upto(most) >= most) { pages_full = 0; pages_short_after = 0; return 0; }
 #ifdef NATIVE_CODE
     need = pages_need((const uint64_t *)Caml_state->_young_ptr,
@@ -2310,6 +2328,7 @@ static int pages_room_low(uint64_t bump) {
     if (free_pages >= pages_reserve) pages_full = 0;
     if (pages_fresh) { pages_short_after = slots_short; return 0; }
     return free_pages < need + pages_reserve
+        || (free_pages < pages_keep && need > 0)
         || (free_pages < pages_worst((bump + nursery_bytes) / 8)
             && (need > 0 || (slots_short & ~pages_short_after) != 0));
 }
@@ -3216,6 +3235,7 @@ static void do_full_gc_stw(void) {
             fatal_promotion_failed();
         }
         pages_fresh = 1;
+        pages_keep_set();
     } else if (vergc_ff || minor_mode == MINOR_AKHIL) {
         /* VERGC_FF=1 (full_rt), or akhil's minor collection (VERGC_MINOR
          * unset or akhil): one extracted full_gc, as on ff-runtime.
