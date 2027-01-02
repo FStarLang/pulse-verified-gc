@@ -193,8 +193,10 @@ static GC_Impl_Pages_TopMark_pcs vergc_pc;
 static inline void pages_sync_nursery(void) { vergc_pc.mh = gc_gen_heap.minor; }
 static void pages_init(void);
 static void barrier_stats_init(void);   /* VERGC_BARRIER_STATS (measurement) */
-static void pages_measure_space(void);  /* pages: the space in use, after a full collection */
 static int  pages_room_low(uint64_t bump);
+static void pages_room_for_alloc(uint64_t wh);  /* before a direct major allocation */
+static int  pages_start_full(void);             /* before a cycle starts */
+static void pages_cycle_ended(void);
 static void pages_start_cycle(void);            /* incremental: start3 */
 static int  pages_major_slice(uint64_t budget); /* incremental: slice3 / sweep_rt */
 static uint64_t    *gc_fwd_arr;
@@ -1315,7 +1317,7 @@ static void cycle_ended(void) {
     cycle_rec_print(cyc_full_inc ? "inc-full" : "inc", cycle_marked);
     if (heap_walk_every) heap_census("end");
     stat_cycles_done++;
-    if (alloc_pages) pages_measure_space();
+    if (alloc_pages) pages_cycle_ended();
     if (count_cycle_end) Caml_state->_stat_major_collections++;
     occ_end = cycle_marked + in_cycle;
     since_end = 0;
@@ -1976,6 +1978,9 @@ static bool run_minor_collect(uint64_t *roots, size_t nroots,
  * n_small + 1 = 17, small_max = 128: o_at 31, o_lg 62, o_mt 79, o_cf 81,
  * o_cl 210, o_ns 241. */
 #define VERGC_PAGES_W_LEN   272
+#define VERGC_PAGES_O_HINT  79         /* o_mt: no page below it is free */
+#define VERGC_PAGES_O_EPOCH 80         /* o_mt + 1: a page swept in this sweep has sep = it */
+#define VERGC_PAGES_O_LARGE 62         /* o_lg: the list of free chunks in runs */
 #define VERGC_PAGE_BYTES    32768ULL   /* page_wsize 4096 words */
 #define VERGC_PAGES_TBL0    1024       /* the remembered table's first capacity */
 
@@ -1987,6 +1992,8 @@ static const uint64_t vergc_page_cls[31] = {
 static size_t    pages_np;          /* n_pages */
 static uint32_t *pages_run_head;    /* VERGC_CHECK_HEAP=1 only: a cache of each run
                                      * continuation's head page (pages_block_of) */
+
+static void pages_room_init(void);
 
 static void pages_init(void) {
     if (heap_size_u64 - zero_addr < 16 + VERGC_PAGE_BYTES)
@@ -2009,6 +2016,7 @@ static void pages_init(void) {
     vergc_pc.mfld = gc_gen_heap.mark_field;
     vergc_pc.mrc = gc_gen_heap.mark_rescan;
     vergc_pc.mwr = gc_gen_heap.mark_words;
+    pages_room_init();
     if (heap_check) pages_run_head = (uint32_t *)calloc(pages_np, sizeof(uint32_t));
     if (!vergc_pc.t.tpm || !vergc_pc.t.tw || !vergc_pc.pr || !vergc_pc.cr ||
         !vergc_pc.tb || !vergc_pc.tn || (heap_check && !pages_run_head))
@@ -2129,62 +2137,206 @@ static void print_barrier_stats(void) {
             (unsigned long)bar_write_ns, (unsigned long)bar_clock_ns);
 }
 
-/* Pages mode's room for a promotion (policy; trusted like all policy: the
- * wrappers' theorems hold for every order of events).  A promotion that
- * finds no room is the model's OutOfRoom, fatal at run time, so before a
- * minor collection the bridge makes sure the page heap can hold it.
- * Words are not space in a page heap: a slot rounds a block up to its
- * class (at most 1.11 times: 9 words in a 10-word slot), a page's tail past
- * its last slot is unused (at most 3%), each class has a page in use that
- * is only partly filled, and a free slot serves its own class only (a heap
- * can be full of free 6-word slots while 3-word blocks find no page).  And
- * a collection that frees space starts with a minor collection, which
- * needs room itself.  So the room asked for is that of two nurseries:
- * this minor collection's and that of the collection that may have to run
- * before the next one (need2: twice 1.15 times the nursery, plus a page
- * per class once: the second collection fills the pages the first one
- * started):
- *   - cheap test: the pages in use (pages_space, every page not free, no
- *     credit for free slots), measured after each full collection (stw) or
- *     cycle end (incremental), plus 1.15 times the words promoted or
- *     allocated directly since, plus need2: if that fits, there is room;
- *   - otherwise, exact: the pages free now (a scan of the page records)
- *     must hold need2 (free pages serve every class; free slots are not
- *     counted).
- * Low: stw runs a full collection first (not right after one); incremental
- * finishes the cycle in progress and, still low, runs a whole collection
- * (do_minor_gc), which also frees what the finished cycle could not: what
- * was promoted while it marked (black, floating garbage until the next
- * cycle).  When the check last passed, the free pages held need2, and one
- * minor collection used at most half of it, so the collection's own minor
- * collection finds room. */
-static uint64_t pages_space = 0;    /* words; 0 at start (every page free) */
+/* --- Pages mode's room for a promotion --- */
+/*
+ * A promotion that finds no room is the model's OutOfRoom, fatal at run time
+ * (policy, so trusted: the wrappers' theorems hold for every order of
+ * events).  This check keeps it from happening, as follows.
+ *
+ * What the allocator can use (the page invariant, GC.Spec.Pages.Inv):
+ *   - a block of at most 128 words (header included) takes a slot of its
+ *     class: a free slot of a swept page of that class if there is one
+ *     (avail_ok), otherwise a slot of any free page, which then holds
+ *     ns = 4096 / cls slots of the class;
+ *   - a larger young block (at most Max_young_whsize = 257 words) is carved
+ *     from a listed free chunk if one is large enough, otherwise from any
+ *     free page, whose rest is then listed.
+ * Free pages serve every class, in every phase; a free slot serves its own
+ * class only, and, mid-sweep, only once the sweep has passed its page (the
+ * sweep's start empties the lists; the old count stays in the record).
+ *
+ * NEED(nursery), an upper bound on the free pages a minor collection takes.
+ * It promotes each young block at most once, at its own size.  So with n_c
+ * the nursery's blocks of class c, and f_c the free slots of c in swept
+ * pages, class c takes at most ceil((n_c - f_c) / ns_c) pages.  The large
+ * ones, L words in all, take at most ceil(L / 3840): a further page is
+ * started only when the last one's chunk is smaller than the block, at most
+ * 256 words, so at least 3840 words of it are in use.  (Listed chunks are
+ * not counted.)
+ *
+ * WORST(w), NEED for any nursery of w words, with no free slot counted: a
+ * page that is used up holds at least pages_min_fill words of blocks (3681,
+ * of 9-word blocks in 10-word slots), and each of the 31 classes and the
+ * large blocks may start one page it does not use up: w / pages_min_fill +
+ * 32.
+ *
+ * RESERVE = WORST(a whole nursery).  The invariant kept between events:
+ *
+ *     (R)  the free pages are at least RESERVE.
+ *
+ *   - A minor collection runs only if the free pages are at least NEED +
+ *     RESERVE (pages_room_low): it cannot fail, and (R) holds after it.
+ *   - Otherwise a collection runs: mid-cycle the cycle is finished, which
+ *     promotes nothing and only frees pages, and if that is not enough a
+ *     whole collection.  Its own minor collection takes at most WORST <=
+ *     RESERVE pages, so by (R) it cannot fail.
+ *   - A minor collection that only starts a cycle (pages_start_full) is
+ *     checked in the same way.
+ *   - A direct major allocation runs only if it leaves (R)
+ *     (pages_room_for_alloc), or after a whole collection.
+ *   - Marking, sweeping and a cycle's start take no page (start3's own
+ *     minor collection has an empty nursery).
+ *
+ * So a promotion can fail only if a whole collection leaves fewer free pages
+ * than RESERVE and the next nursery's NEED (RESERVE is 103 pages, 3.2 MB,
+ * for the default nursery): the heap, which does not grow, is full of live
+ * blocks and of pages partly used by them.  Nothing can then be promised.
+ * The minor collection right after a whole one, with nothing promoted or
+ * allocated directly between, runs without a further collection: that would
+ * promote the same nursery first and find next to nothing to free.  The one
+ * after it is checked again.
+ *
+ * Keeping pages.  A sweep gives back many slots but few whole pages, so a
+ * page opened for a class is mostly lost to the others.  Waiting for (R)
+ * alone let the free pages drain away, class by class, while slots full of
+ * garbage were waiting for a collection; then whole collections could not
+ * restore (R) (livegraph).  So when the free pages would not hold WORST of
+ * this nursery and the next together, a collection also runs
+ *   - if this nursery would open a page (NEED > 0), or
+ *   - one step earlier, while it still opens none: if some class could not
+ *     hold two nurseries like this one in its free slots, and could just
+ *     after the last whole collection (otherwise its blocks are live, and a
+ *     collection would not help).
+ * The check before this one collected in all those cases and also when every
+ * class had slots enough.
+ *
+ * The first version of this check (design doc §18.24) also counted free
+ * slots and failed: it counted them for all classes together, as words, and
+ * kept no reserve for the collection's own minor collection.
+ *
+ * VERGC_CHECK_HEAP=1 checks NEED at every minor collection (pages_minor). */
 
-static void pages_measure_space(void) {
-    uint64_t used = 0;
-    size_t i;
-    for (i = 0; i < pages_np; i++)
-        if (vergc_pc.t.tpm[i].pcode != 0) used += VERGC_PAGE_BYTES / 8;
-    pages_space = used;
+static uint8_t  pages_cls_of[129];      /* the class of a block of so many words */
+static uint64_t pages_min_fill;
+static uint64_t pages_reserve;          /* RESERVE */
+static uint64_t pages_spare = 0;        /* at least this many free pages above RESERVE;
+                                         * 0 after a minor collection (not known) */
+static int      pages_fresh = 0;        /* nothing promoted or allocated since a whole
+                                         * collection */
+static uint32_t pages_short_after = 0;  /* the classes short of slots just after it */
+static int      pages_full = 0;         /* the last whole collection run for a direct
+                                         * allocation did not restore (R) */
+
+static inline uint64_t pages_worst(uint64_t words) { return words / pages_min_fill + 32; }
+
+static void pages_room_init(void) {
+    const uint64_t page_w = VERGC_PAGE_BYTES / 8;
+    uint64_t w;
+    int c = 0;
+    for (w = 0; w <= 128; w++) {
+        while (vergc_page_cls[c] < w) c++;
+        pages_cls_of[w] = (uint8_t)c;
+    }
+    pages_min_fill = page_w - (Max_young_whsize - 1);
+    for (c = 0; c < 31; c++) {
+        uint64_t least = c == 0 ? 2 : vergc_page_cls[c - 1] + 1;
+        uint64_t fill = page_w / vergc_page_cls[c] * least;
+        if (fill < pages_min_fill) pages_min_fill = fill;
+    }
+    pages_reserve = pages_worst(nursery_bytes / 8);
 }
 
-static int pages_room_low(uint64_t bump) {
-    /* Words promoted or allocated directly since the space was measured:
-     * stw, since the last full collection; incremental, since the last
-     * cycle ended, this cycle's garbage counted as in use. */
-    uint64_t since = major_incremental ? since_end : stw_since;
-    const uint64_t page_w = VERGC_PAGE_BYTES / 8;
-    uint64_t nw = bump / 8;
-    /* two nurseries at 1.15 times, the partly filled page per class once
-     * (the second collection fills the pages the first one started) */
-    uint64_t need2 = 2 * (nw + nw / 8 + nw / 32) + 31 * page_w;
-    uint64_t est = pages_space + since + since / 8 + since / 32 + need2;
-    if (est <= heap_words()) return 0;
-    uint64_t free_w = 0;
+/* The free pages, counted up to `limit` (from the hint: none is below it). */
+static uint64_t pages_free_upto(uint64_t limit) {
+    const GC_Impl_Pages_State_prec *tpm = vergc_pc.t.tpm;
+    uint64_t n = 0;
     size_t i;
-    for (i = 0; i < pages_np && free_w < need2; i++)
-        if (vergc_pc.t.tpm[i].pcode == 0) free_w += page_w;
-    return free_w < need2;
+    for (i = (size_t)vergc_pc.t.tw[VERGC_PAGES_O_HINT]; i < pages_np && n < limit; i++)
+        if (tpm[i].pcode == 0) n++;
+    return n;
+}
+
+/* NEED for the young blocks laid end to end in [q, e); *free_pages: the free
+ * pages now; *slots_short: the classes (bits) with too few free slots for
+ * twice their blocks.  Blocks that do not parse (memprof can collect in the
+ * middle of a reservation, which the collection itself does not allow
+ * either): WORST. */
+static uint64_t pages_need(const uint64_t *q, const uint64_t *e, uint64_t *free_pages,
+                           uint32_t *slots_short) {
+    const GC_Impl_Pages_State_prec *tpm = vergc_pc.t.tpm;
+    const uint64_t epoch = vergc_pc.t.tw[VERGC_PAGES_O_EPOCH];
+    const uint64_t worst = pages_worst((uint64_t)(e - q));
+    uint64_t slots[31] = {0}, blocks[31] = {0}, large = 0, n = 0, need;
+    size_t i;
+    int c;
+    for (i = 0; i < pages_np; i++) {
+        if (tpm[i].pcode == 0) n++;
+        else if (tpm[i].pcode == 1 && tpm[i].sep == epoch) slots[tpm[i].parg] += tpm[i].pnfree;
+    }
+    *free_pages = n;
+    *slots_short = 0;
+    while (q < e) {
+        uint64_t wh = (*q >> 10) + 1;
+        if (wh < 2 || wh > Max_young_whsize || wh > (uint64_t)(e - q)) return worst;
+        if (wh <= 128) blocks[pages_cls_of[wh]]++; else large += wh;
+        q += wh;
+    }
+    const uint64_t large_fill = VERGC_PAGE_BYTES / 8 - (Max_young_whsize - 1);
+    need = (large + large_fill - 1) / large_fill;
+    for (c = 0; c < 31; c++) {
+        if (2 * blocks[c] > slots[c]) *slots_short |= 1u << c;
+        if (blocks[c] > slots[c]) {
+            uint64_t ns = VERGC_PAGE_BYTES / 8 / vergc_page_cls[c];
+            need += (blocks[c] - slots[c] + ns - 1) / ns;
+        }
+    }
+    return need < worst ? need : worst;
+}
+
+/* Before a minor collection of `bump` bytes: whether a collection runs
+ * first (the rules above).  First with WORST for NEED, which a heap with room
+ * passes after reading a few hundred page records. */
+static int pages_room_low(uint64_t bump) {
+    uint64_t most = pages_worst(bump / 8) + pages_reserve, free_pages, need;
+    uint32_t slots_short;
+    if (pages_free_upto(most) >= most) { pages_full = 0; pages_short_after = 0; return 0; }
+#ifdef NATIVE_CODE
+    need = pages_need((const uint64_t *)Caml_state->_young_ptr,
+                      (const uint64_t *)Caml_state->_young_alloc_end, &free_pages, &slots_short);
+#else
+    need = pages_need((const uint64_t *)minor_base,
+                      (const uint64_t *)(minor_base + bump), &free_pages, &slots_short);
+#endif
+    if (free_pages >= pages_reserve) pages_full = 0;
+    if (pages_fresh) { pages_short_after = slots_short; return 0; }
+    return free_pages < need + pages_reserve
+        || (free_pages < pages_worst((bump + nursery_bytes) / 8)
+            && (need > 0 || (slots_short & ~pages_short_after) != 0));
+}
+
+/* Whether a direct allocation of `wh` words may leave fewer free pages than
+ * RESERVE.  A small one takes a page only if its class has no free slot; a
+ * large one is counted as all its pages, unless a listed chunk holds it. */
+static int pages_alloc_low(uint64_t wh) {
+    const uint64_t page_w = VERGC_PAGE_BYTES / 8;
+    uint64_t k = 1, n;
+    if (wh > 128) k = (wh + page_w - 1) / page_w;
+    else if (vergc_pc.t.tw[pages_cls_of[wh]] != 0) return 0;
+    if (k > pages_spare) {
+        n = pages_free_upto(pages_reserve + k + 256);
+        pages_spare = n > pages_reserve ? n - pages_reserve : 0;
+        if (k > pages_spare) {
+            uint64_t p = wh > 128 ? vergc_pc.t.tw[VERGC_PAGES_O_LARGE] : 0;
+            while (p != 0) {
+                if ((*(const uint64_t *)(uintptr_t)(p - 8) >> 10) + 1 >= wh) return 0;
+                p = *(const uint64_t *)(uintptr_t)p;
+            }
+            return 1;
+        }
+        pages_full = 0;
+    }
+    pages_spare -= k;
+    return 0;
 }
 
 
@@ -2246,6 +2398,7 @@ static __attribute__((noinline, flatten)) int pages_write(value *fp, value val) 
 
 /* A major allocation: alloc_rt, every field Val_unit; 0 when no room. */
 static inline uint64_t pages_alloc(mlsize_t wosize, uint8_t tag) {
+    pages_fresh = 0;
     return GC_Impl_Pages_TopRt_alloc_rt(vergc_pc, (uint64_t)wosize, (uint64_t)tag,
                                         (uint64_t)Val_unit);
 }
@@ -2421,7 +2574,7 @@ static bool compare_pages_minor(size_t k0) {
  * the forwarding array zeroed: the young roots handed to minor_rt (or the
  * test-only reference), then written back to their slots.  False is the
  * model's OutOfRoom (the state is then stopped). */
-static bool pages_minor(void) {
+static bool pages_minor_run(void) {
     size_t i, k0 = 0;
     py_reserve((size_t)root_count + 1);
     for (i = 0; i < root_count; i++) {
@@ -2449,6 +2602,26 @@ static bool pages_minor(void) {
     if (ok)
         for (i = 0; i < k0; i++)
             if (py_locs[i] != NULL) *py_locs[i] = (value)(uintptr_t)py_vals[i];
+    return ok;
+}
+
+/* pages_minor_run, and with VERGC_CHECK_HEAP=1 the bound the room check
+ * rests on: it takes at most NEED free pages (pages_need). */
+static bool pages_minor(void) {
+    uint64_t need = 0, before = 0;
+    uint32_t slots_short;
+    pages_spare = 0;
+    pages_fresh = 0;
+    if (heap_check)
+        need = pages_need((const uint64_t *)minor_base,
+                          (const uint64_t *)(minor_base + *gc_gen_heap.minor.bump_ref), &before,
+                          &slots_short);
+    bool ok = pages_minor_run();
+    if (heap_check && ok && pages_free_upto(before) + need < before)
+        caml_fatal_error("verified gen GC: pages heap check: a minor collection took more "
+                         "free pages than its bound (%lu before, %lu after, bound %lu)",
+                         (unsigned long)before, (unsigned long)pages_free_upto(before),
+                         (unsigned long)need);
     return ok;
 }
 
@@ -2491,12 +2664,50 @@ static void pages_start_cycle(void) {
     if (!ok) fatal_promotion_failed();
 }
 
+/* A cycle ended: if it was a whole collection's, nothing is promoted or
+ * allocated since. */
+static void pages_cycle_ended(void) {
+    if (cyc_full_inc) pages_fresh = 1;
+}
+
+/* Before the minor collection that starts a cycle (not a whole
+ * collection's): the room check (pages_room_low).  If there is too little, a
+ * whole collection runs instead; returns whether it did. */
+static int pages_start_full(void) {
+#ifdef NATIVE_CODE
+    vergc_sync_bump_ref_from_young_ptr();
+#endif
+    if (!pages_room_low(*gc_gen_heap.minor.bump_ref)) return 0;
+    do_full_gc(&stat_full_room);
+    return 1;
+}
+
+/* Pages mode, before a direct major allocation of `wh` words: if it may
+ * leave fewer free pages than RESERVE (pages_alloc_low), finish the cycle in
+ * progress and, if that is not enough, run a whole collection.  When not
+ * even that restored the reserve the live data fill the heap; the next one
+ * for a direct allocation then waits for a nursery's worth of words, so that
+ * a program filling the heap does not collect at every allocation. */
+static void pages_room_for_alloc(uint64_t wh) {
+    if (!pages_alloc_low(wh)) return;
+    if (pages_full && (major_incremental ? since_end : stw_since) < nursery_bytes / 8) return;
+    if (!vergc_idle()) {
+        finish_cycle_now(&stat_finish_alloc);
+        if (!pages_alloc_low(wh)) return;
+    }
+    do_full_gc(&stat_full_room);
+    pages_full = pages_alloc_low(wh);
+}
+
 /* One major slice of the page collector, not idle (budget UINT64_MAX: a
  * finish).  Marking: slice3 with the budget in words of marking work (an
  * unbounded budget ends marking: TopMark.slice3's GI.unbounded); when it
- * ends marking it hands over, and the sweep starts.  Sweeping: sweep_rt
- * with the budget in pages (a step sweeps a page or a run; budget / 4096
- * + 1 steps, more than n_pages for a finish, which then ends the sweep).
+ * ends marking it hands over, and the sweep starts.  Sweeping: sweep_rt, a
+ * step at a time, until the cursor has passed the budget in pages (budget /
+ * 4096 + 1).  A step sweeps one page or one whole run, so it is charged for
+ * the pages it passes, a run's and the free ones before it, and a slice goes
+ * over by at most one step, as 4.14's goes over by at most one block.  A
+ * finish: more than n_pages steps, which ends the sweep.
  * Returns whether the collector is idle afterwards; the statistics are
  * run_major_slice's. */
 static int pages_major_slice(uint64_t budget) {
@@ -2511,10 +2722,12 @@ static int pages_major_slice(uint64_t budget) {
     PROF_START(major_gc);
     if (was_marking) {
         (void)GC_Impl_Pages_TopMark_slice3(vergc_pc, budget);
+    } else if (budgeted) {
+        uint64_t pages = budget / (VERGC_PAGE_BYTES / 8) + 1;
+        do fin = GC_Impl_Pages_TopRt_sweep_rt(vergc_pc, 1);
+        while (!fin && *vergc_pc.cr - c0 < pages);
     } else {
-        uint64_t steps = budgeted ? budget / (VERGC_PAGE_BYTES / 8) + 1 : (uint64_t)pages_np + 1;
-        if (steps > (uint64_t)pages_np + 1) steps = (uint64_t)pages_np + 1;
-        fin = GC_Impl_Pages_TopRt_sweep_rt(vergc_pc, steps);
+        fin = GC_Impl_Pages_TopRt_sweep_rt(vergc_pc, (uint64_t)pages_np + 1);
     }
     PROF_END(major_gc);
     if (stats_enabled) pause_add(was_marking ? &pause_mark : &pause_sweep, now_ns() - t0);
@@ -2678,6 +2891,7 @@ static void start_major_cycle(void) {
  * when the nursery is empty: it gathers the roots start_cycle darkens. */
 static void begin_cycle_now(void) {
     ensure_heap();
+    if (alloc_pages && !cyc_full_inc && pages_start_full()) return;
     in_full_gc = 1;
 #ifdef NATIVE_CODE
     vergc_sync_bump_ref_from_young_ptr();
@@ -2714,7 +2928,7 @@ static void do_minor_gc(void) {
         uint64_t bump = *gc_gen_heap.minor.bump_ref;
         if (stw_due || (stw_live + stw_since) * 8 + bump + nursery_bytes
                          > heap_size_u64 - zero_addr
-            || (alloc_pages && stw_since != 0 && pages_room_low(bump))) {
+            || (alloc_pages && pages_room_low(bump))) {
             do_full_gc(stw_due ? &stat_full_paced : &stat_full_room);
             if (*gc_gen_heap.minor.bump_ref == 0) return;
         }
@@ -3001,7 +3215,7 @@ static void do_full_gc_stw(void) {
             in_full_gc = 0;
             fatal_promotion_failed();
         }
-        pages_measure_space();
+        pages_fresh = 1;
     } else if (vergc_ff || minor_mode == MINOR_AKHIL) {
         /* VERGC_FF=1 (full_rt), or akhil's minor collection (VERGC_MINOR
          * unset or akhil): one extracted full_gc, as on ff-runtime.
@@ -3238,6 +3452,7 @@ static void *verified_allocate_incremental(mlsize_t wosize, uint8_t tag) {
     }
     if (vergc_marking()) stat_alloc_mid_mark++;
     else if (vergc_sweeping()) stat_alloc_mid_sweep++;
+    if (alloc_pages && !in_full_gc) pages_room_for_alloc(words);
     uint64_t result = allocate_timed(wosize, tag);
     if (result == 0 && !vergc_idle() && !in_full_gc) {
         finish_cycle_now(&stat_finish_alloc);
@@ -3312,6 +3527,7 @@ void *verified_allocate(mlsize_t wosize, uint8_t tag) {
             sliced = 1;
             if (stw_slice(words)) do_full_gc(&stat_full_paced);
         }
+        if (alloc_pages) pages_room_for_alloc(words);
     }
 
     uint64_t result = allocate_timed(wosize, tag);

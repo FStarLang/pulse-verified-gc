@@ -5626,6 +5626,9 @@ ratio says little.  The pages minor collection's mean pause is 18-29%
 above first-fit's on bdd and minilight (as its GC time is in stw,
 §18.23), equal on bt16.
 
+(2027-01-01: the room check and the sweep slice's charge described here were
+replaced: §18.32.)
+
 ### 18.25 Where pages' extra GC time went, and the bridge fixes (2026-12-08)
 
 After checkpoint 4, pages' GC time was 18-23% above first-fit's on bdd
@@ -8417,3 +8420,97 @@ load 2.8–3.5):
     locally at each checkpoint;
   - the benchmarks.
 
+### 18.32 Pages: room check per class, and the sweep slice's charge (Fix 5, 2027-01-01)
+
+All in the bridge (`alloc_gen.c`); no F* module and no extracted code
+changed.  Only pages mode changes: default and `VERGC_FF=1` run as before.
+
+**1. Pages: the room check.**  §18.24's check asked for 178 whole free
+pages before a minor collection and ignored free slots.  livegraph (stw)
+kept 130 pages free and 4.7 M words of free slots, and ran a whole
+collection at every second minor collection.  The check now counts, for
+each size class, the nursery's blocks against the class's free slots, and
+keeps whole pages only for the next collection's own minor collection.  The
+argument is in the comment above `pages_room_init`; in short:
+
+- NEED, the pages this minor collection can take: for each class, the
+  nursery's blocks less the free slots, in pages of that class; for blocks
+  over 128 words, their words / 3840.
+- RESERVE, the same for the worst nursery of full size with no free slot:
+  words / 3681 + 32 (103 pages for the default nursery).
+- (R): the free pages are at least RESERVE between events.  A minor
+  collection runs only if NEED + RESERVE pages are free; otherwise a
+  collection runs, whose own minor collection fits in RESERVE.
+
+What §18.23's withdrawn version got wrong, and how this one differs:
+
+| withdrawn version | now |
+|---|---|
+| free slots counted for all classes together | each class against its own slots |
+| room for one nursery, none for the collection's own minor collection | NEED + RESERVE |
+| no check right after a collection | no check only right after a *whole* collection, for one minor collection, if nothing was allocated directly since: another would free next to nothing |
+
+Three more cases are covered that §18.24's check missed:
+- mid-sweep, a page not yet swept keeps its old count of free slots, but
+  the allocator cannot use them (the sweep's start empties the lists): only
+  pages swept in the current epoch count;
+- a direct major allocation takes pages between two checks:
+  `pages_room_for_alloc` keeps (R) there;
+- the minor collection that starts a cycle from a direct allocation or
+  `Gc.major_slice` was not checked: `pages_start_full`, at the top of
+  `begin_cycle_now`.
+
+The limit: if a whole collection leaves fewer free pages than RESERVE and
+the next nursery's NEED, nothing can be promised for an arbitrary nursery.
+The heap does not grow and blocks do not move.
+
+*Keeping pages.*  (R) alone was not enough.  A sweep gives back slots, and
+few whole pages.  Waiting for (R) to be at risk let each class open new
+pages while its garbage waited for a collection, and the free pages drained
+for good: livegraph stw went only from 7.3 to 6.9 s, and livemap (25 M
+words, incremental, 2000-word slices), which the old check completes, failed
+a promotion.  So when pages are tight (fewer than WORST of two nurseries,
+174), a collection also runs if this nursery would open a page, or one step
+earlier, if a class could not hold two nurseries like this one in its free
+slots and could after the last whole collection.
+
+`VERGC_CHECK_HEAP=1` checks at every minor collection that it took at most
+NEED pages.
+
+Near the smallest heap the new check fails no more often than the old one:
+in a random stress test (1 M live words, heaps of 3.7, 4.0 and 4.3 M words,
+300 seeds, stw and incremental, 1800 runs each) 47.8% of the runs pass, and
+47.0% with the old check; the difference is +0.8 points (95% interval -0.2
+to +1.7).
+
+**2. Pages, incremental: a sweep slice is charged for the pages its cursor
+passes.**  Before, a run of many pages counted as one step.
+
+**Found, not fixed here: incremental pacing after a big first allocation
+(every mode).**  `paced_slice` sizes a slice on the model of 4.14's heap
+before the model has grown to hold the words in use; it grows only when
+marking ends.  (stw's `stw_slice` grows it first.)  So a big first
+allocation is paced on 4.14's initial heap size: P comes out too large, the
+part over 0.3 goes to the backlog, and the backlog runs cycles back to back,
+about 20 of them on livegraph.
+
+Calling `model_heap_fit(occupancy_now())` before P is computed was tried and
+measured (incremental, seconds):
+
+| program | default | `VERGC_FF=1` |
+|---|---|---|
+| livegraph | 5.61 to 3.55 (-37%) | 5.36 to 3.56 (-34%) |
+| binarytrees | 12.85 to 12.27 (-5%) | 12.17 to 11.67 (-4%) |
+| count_change | 0.93 to 0.94 (+2%) | level |
+| livemap | 19.8 to 21.8 (+10%) | 19.7 to 21.6 (+9%) |
+
+It was left out because of livemap: 22 cycles instead of 25, less marking
+and sweeping, but minor collections 9% longer (56.3 to 61.2 ms), likely from
+longer free-list searches (not counted).  In pages mode it also raised
+livegraph's smallest incremental heap by about 6% (at most 13.4 M to 14.2 M
+words).
+
+PR #68 (at 89f276cf) replaces `paced_slice` with 4.14's own pacing code, but
+by reading it has the same cause: that code takes the heap size from
+`vergc_pacing_heap_wsz`, which returns the same model, and in incremental
+mode the model still grows only when marking ends.  Not measured there.
