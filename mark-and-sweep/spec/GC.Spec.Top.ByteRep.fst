@@ -46,9 +46,17 @@ let byte_rep : R.rep heap minor_state = {
 let byte_rich () : Lemma (R.rich byte_rep)
   = base_facts ();
     assert (byte_rep.R.size_ok msize /\ byte_rep.R.ysize_ok ywords);
-    FStar.Classical.forall_intro (FStar.Classical.move_requires odd_storable);
-    FStar.Classical.forall_intro (FStar.Classical.move_requires major_storable);
-    FStar.Classical.forall_intro (FStar.Classical.move_requires young_storable)
+    let odd (n: nat) : Lemma (requires n < pow2 64 /\ n % 2 == 1) (ensures byte_rep.R.storable (M.VInt n))
+      = odd_storable n in
+    let major (n a: nat) : Lemma (requires byte_rep.R.size_ok n /\ a + 1 < n)
+                                 (ensures byte_rep.R.storable (M.VPtr (M.Major a)))
+      = major_storable a in
+    let young (n a: nat) : Lemma (requires byte_rep.R.ysize_ok n /\ a + 1 < n)
+                                 (ensures byte_rep.R.storable (M.VPtr (M.Young a)))
+      = young_storable a in
+    FStar.Classical.forall_intro (FStar.Classical.move_requires odd);
+    FStar.Classical.forall_intro_2 (fun n -> FStar.Classical.move_requires (major n));
+    FStar.Classical.forall_intro_2 (fun n -> FStar.Classical.move_requires (young n))
 
 let byte_major_reads (m: M.mheap) (g: heap)
   : Lemma (requires byte_rep.R.repr m g)

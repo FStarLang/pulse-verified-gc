@@ -185,6 +185,12 @@ let idle (_: unit) : Lemma (ishape init_heap init_fp)
     reveal_opaque (`%ishape) (ishape init_heap init_fp)
 #pop-options
 
+let init_post_intro (n: nat) (h: heap) (s: ffst) (m: M.mheap)
+  : Lemma (requires m.M.size == n /\ M.well_formed m /\ ffinv T.Idle h s /\
+                    (forall (o: nat). T.in_use ffa s h m o == false))
+          (ensures T.init_post ffa n h s m)
+  = ()
+
 /// **The initial heap meets the contract.**
 #push-options "--z3rlimit 40"
 let init_ok (n: nat) : Lemma (T.init_at byte_rep ffa n)
@@ -206,6 +212,6 @@ let init_ok (n: nat) : Lemma (T.init_at byte_rep ffa n)
           end in
       FStar.Classical.forall_intro nu;
       brepr_cabs h;
-      assert (T.init_post ffa n h s (cabs h))
+      init_post_intro n h s (cabs h)
     end
 #pop-options

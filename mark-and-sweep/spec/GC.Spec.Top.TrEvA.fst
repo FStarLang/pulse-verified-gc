@@ -134,6 +134,19 @@ let flds_same (#c: comps) (x: config c) (e: event) (rn: renaming) (r: rstore) (p
 /// Pieces
 /// ---------------------------------------------------------------------------
 
+/// What a step that keeps every visible block in place must show.
+let gen_ip (rn: renaming) (nk: nat) (nw: option ptr) (w w': world) (r r': rstore)
+  : Lemma (requires ip_ctx rn w w' r /\ roots_corr (rn_step rn pid nk nw) w' r' /\
+                    (forall (k: nat). {:pattern (rn k)}
+                       Some? (rn k) ==> Some? (r'.objs k) /\
+                                        ocorr (rn_step rn pid nk nw) w' (pid (Some?.v (rn k))) (Some?.v (r'.objs k))) /\
+                    (Some? nw ==> nk == r.next /\ ~(visible w (Some?.v nw)) /\ Some? (r'.objs nk) /\
+                                  ocorr (rn_step rn pid nk nw) w' (Some?.v nw) (Some?.v (r'.objs nk))) /\
+                    (forall (y i: nat) (q: ptr). ptr_field w'.yng y i /\ target w' (field w'.yng y i) == Some q /\ Major? q ==>
+                       img w pid nw q))
+          (ensures gen_hyps rn pid nk nw w w' r r')
+  = ()
+
 /// The old roots keep their correspondence.
 let root_keep (rn: renaming) (nk: nat) (nw: option ptr) (w w': world) (r: rstore) (j: nat)
   : Lemma (requires ip_ctx rn w w' r /\ (Some? nw ==> nk == r.next) /\ j < L.length w.roots)

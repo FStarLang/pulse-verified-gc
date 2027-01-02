@@ -125,6 +125,7 @@ let sim_coll (#c: comps) (x: config c) (e: event) (rn: renaming) (r: rstore)
     yrefs_same rn None w w' r;
     C.forall_intro_2 (fun (p: ptr) (j: nat) -> C.move_requires (flds_same x e rn r p) j);
     objs_same rn r.next None w w' r r;
+    gen_ip rn r.next None w w' r r;
     finish rn r.next None w w' r r;
     post_of x' r
 
@@ -194,6 +195,7 @@ let read_ref (rn: renaming) (w w': world) (r: rstore) (p: ptr) (i: nat)
     roots_push rn r.next None w w' r r' (fld w p i) (ro.rf i);
     yrefs_same rn None w w' r;
     objs_same rn r.next None w w' r r';
+    gen_ip rn r.next None w w' r r';
     finish rn r.next None w w' r r'
 
 /// **A read.**
@@ -257,6 +259,7 @@ let roots_ref (rn: renaming) (w w': world) (r: rstore) (rs: list value)
     assert (roots_corr (rn_step rn pid r.next None) w' r');
     yrefs_same rn None w w' r;
     objs_same rn r.next None w w' r r';
+    gen_ip rn r.next None w w' r r';
     finish rn r.next None w w' r r'
 
 /// **A change of the roots.**

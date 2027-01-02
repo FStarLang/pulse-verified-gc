@@ -908,6 +908,8 @@ private let mark_step_bounded_preserves_gbr_gen
     end
 #pop-options
 
+private let nat_pred (n: nat) : Lemma (n <> 0 ==> n - 1 >= 0) = ()
+
 /// Combined gray-or-black backward invariant for mark_inner_loop
 val mark_inner_loop_gray_or_black_backward :
   (h_init: heap) -> (g: heap) -> (st: seq obj_addr) -> (cap: nat) -> (fuel: nat) ->
@@ -931,6 +933,7 @@ val mark_inner_loop_gray_or_black_backward :
 let rec mark_inner_loop_gray_or_black_backward h_init g st cap fuel graph roots' =
   if fuel = 0 || Seq.length st = 0 then ()
   else begin
+    nat_pred fuel;
     let (g', st') = mark_step_bounded g st cap in
     mark_step_bounded_preserves_objects g st cap;
     mark_step_bounded_preserves_gbr_gen h_init g st cap graph roots';

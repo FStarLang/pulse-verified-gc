@@ -150,6 +150,24 @@ let write_body_keeps_objects ms o s v =
   end
 #pop-options
 
+/// An offset in the body of the object at `pos + 8` is not in an object after it.
+let body_before (pos wz v1 k1 v2 k2: nat)
+  : Lemma (requires v1 == pos + 8 /\ k1 < wz /\ v2 >= pos + (wz + 1) * 8 + 8)
+          (ensures v1 + 8 * k1 <> v2 + 8 * k2)
+  = ()
+
+/// The step of the walk to the next header.
+let step_bounds (pos: nat{pos % 8 == 0}) (wz: nat{wz > 0}) (bump: nat{bump <= minor_heap_size})
+  : Lemma (let next = pos + (wz + 1) * 8 in
+           next >= 0 /\ next % 8 == 0 /\
+           (next <= bump ==> pos + 8 < minor_heap_size /\ (bump - next) << (bump - pos)))
+  = mod8_step pos wz
+
+let wosize_at (ms: minor_state) (pos: nat{pos % 8 == 0 /\ pos + 8 < minor_heap_size})
+  : Lemma (minor_wosize ms (U64.uint_to_t (pos + 8)) ==
+           U64.v (U64.shift_right (minor_read_word ms.data (U64.uint_to_t pos)) 10ul))
+  = ()
+
 /// Two objects of the walk from `pos` whose bodies meet are the same.
 #push-options "--fuel 1 --ifuel 0 --z3rlimit 20 --using_facts_from '* -FStar.UInt.to_vec -FStar.UInt.from_vec -FStar.BitVector'"
 let rec bodies_disjoint_from (ms: minor_state) (pos: nat{pos % 8 == 0})
@@ -168,7 +186,7 @@ let rec bodies_disjoint_from (ms: minor_state) (pos: nat{pos % 8 == 0})
       let wz = U64.v (U64.shift_right hdr 10ul) in
       if wz = 0 then ()
       else begin
-        mod8_step pos wz;
+        step_bounds pos wz bump;
         let next = pos + (wz + 1) * 8 in
         if next > bump then ()
         else begin
@@ -177,15 +195,15 @@ let rec bodies_disjoint_from (ms: minor_state) (pos: nat{pos % 8 == 0})
           assert (minor_objects_aux ms.data pos bump == Seq.cons first tail);
           Seq.Properties.mem_cons first tail;
           assert (U64.v first == pos + 8);
-          assert (U64.v first - 8 == pos);
-          assert (U64.uint_to_t (U64.v first - 8) == U64.uint_to_t pos);
-          assert (minor_wosize ms first == wz);
+          wosize_at ms pos;
           if o1 = first && o2 = first then ()
-          else if o1 = first then objects_after ms.data next bump o2
+          else if o1 = first then begin
+            objects_after ms.data next bump o2;
+            body_before pos wz (U64.v o1) k1 (U64.v o2) k2
+          end
           else if o2 = first then begin
             objects_after ms.data next bump o1;
-            assert (minor_wosize ms o2 == wz);
-            assert (U64.v o2 + 8 * k2 < next)
+            body_before pos wz (U64.v o2) k2 (U64.v o1) k1
           end
           else bodies_disjoint_from ms next bump o1 o2 k1 k2
         end

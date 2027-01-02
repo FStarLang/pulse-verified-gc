@@ -532,12 +532,6 @@ let region_one (h: mheap) (st: tstate) (pe: tprog) (o: nat)
       assert (covers h o o)
     end
 
-let tstep_local (pe: tprog) (h: mheap) (st: tstate) (o: nat)
-  : Lemma (requires tiled h /\ tglob (Sweeping pe) h st /\ tlocal (Sweeping pe) h st o /\ fst pe < snd pe /\
-                    (forall (x: nat). is_block h x /\ region tk pe (fst pe + wz_of h (fst pe) + 1, snd pe) x ==> x == fst pe))
-          (ensures (let (pe', h', st', _) = tstep pe h st in tlocal (Sweeping pe') h' st' o))
-  = ()
-
 /// The step's context: the region holds one block, the one at `p`.
 let sctx (pe: tprog) (h: mheap) : prop =
   tiled h /\ fst pe < snd pe /\ is_block h (fst pe) /\
@@ -560,6 +554,18 @@ let step_shape (pe: tprog) (h: mheap) (st: tstate) (o: nat)
                     (in_use toy st h h o /\ o = p /\ col_of h o == Black ==> col_of h' o == White) /\
                     (o = p ==> (tfree st' h' p == (tfree st h p || col_of h p = White)))))
   = ()
+
+let tstep_local (pe: tprog) (h: mheap) (st: tstate) (o: nat)
+  : Lemma (requires tiled h /\ tglob (Sweeping pe) h st /\ tlocal (Sweeping pe) h st o /\ fst pe < snd pe /\
+                    (forall (x: nat). is_block h x /\ region tk pe (fst pe + wz_of h (fst pe) + 1, snd pe) x ==> x == fst pe))
+          (ensures (let (pe', h', st', _) = tstep pe h st in tlocal (Sweeping pe') h' st' o))
+  = step_shape pe h st o;
+    let p = fst pe in
+    if o = p then ()
+    else begin
+      if is_block h o && p < o && o <= p + wz_of h p then assert (covers h p o /\ covers h o o);
+      assert (tfree (s_st pe h st) (s_heap pe h st) o == tfree st h o)
+    end
 
 let step_words (pe: tprog) (h: mheap) (st: tstate) (w: nat)
   : Lemma (requires sctx pe h)

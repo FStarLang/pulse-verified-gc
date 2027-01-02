@@ -249,6 +249,7 @@ let same_ref (rn: renaming) (w w': world) (r: rstore)
   = roots_same rn r.next None w w' r;
     yrefs_same rn None w w' r;
     objs_same rn r.next None w w' r r;
+    gen_ip rn r.next None w w' r r;
     finish rn r.next None w w' r r
 
 /// **A minor collection out of room**: no world changes.

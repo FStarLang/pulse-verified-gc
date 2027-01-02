@@ -957,6 +957,17 @@ let target_bytes (g: heap) (t: nat)
     assert (M.col_of (cabs g) t == abs_col c);
     assert (abs_col c == M.Grey <==> c == GC.Lib.Header.Gray)
 
+let same_but_cols_trans (h1 h2 h3: M.mheap)
+  : Lemma (requires same_but_cols h1 h2 /\ same_but_cols h2 h3) (ensures same_but_cols h1 h3)
+  = ()
+
+#push-options "--fuel 1"
+let scan_from_unfold (g: heap) (x: obj_addr) (k: Prims.pos) (wz: nat)
+  : Lemma (requires k <= wz /\ k < pow2 64)
+          (ensures scan_from g x k wz == scan_from (S.scan_field g x (U64.uint_to_t k)) x (k + 1) wz)
+  = ()
+#pop-options
+
 /// The grey moves over the fields `k ..` of `t`.
 #push-options "--fuel 1 --z3rlimit 40"
 let rec scan_moves (g: heap) (t: nat) (k: Prims.pos) (wz: nat)
@@ -982,6 +993,8 @@ let rec scan_moves (g: heap) (t: nat) (k: Prims.pos) (wz: nat)
       scan_ok_cols (cabs g) (cabs g1) t;
       assert (M.col_of (cabs g1) t == M.Grey);
       scan_moves g1 t (k + 1) wz;
+      scan_from_unfold g x k wz;
+      same_but_cols_trans (cabs g) (cabs g1) (cabs (scan_from g x k wz));
       S.mark_steps_trans g g1 (scan_from g x k wz) sp sp1 ({ MP.cur = x; MP.fld = wz + 1 })
     end
 #pop-options

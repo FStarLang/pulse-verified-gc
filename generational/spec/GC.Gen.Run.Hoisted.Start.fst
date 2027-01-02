@@ -185,6 +185,11 @@ let field_in_heap (g: heap) (u: obj_addr) (j: nat)
           (ensures U64.v u + 8 * j + 8 <= heap_size)
   = hd_address_spec u
 
+let major_block_field (m: real_memory) (u: obj_addr) (j: nat)
+  : Lemma (requires U64.v u + 8 * j + 8 <= heap_size /\ (U64.v u + 8 * j) % 8 == 0)
+          (ensures block_field m (Major u) j == read_word m.major (U64.uint_to_t (U64.v u + 8 * j)))
+  = ()
+
 #push-options "--z3rlimit 60 --fuel 1 --ifuel 1"
 let edge_held (m: real_memory) (h: cycle_history) (im: I.ideal_memory) (ids: block_id_map) (u v: obj_addr)
   : Lemma (requires start_facts m h im ids /\ held_reachable ids im u /\ MP.field_edge m.major u v)
@@ -211,7 +216,7 @@ let edge_held (m: real_memory) (h: cycle_history) (im: I.ideal_memory) (ids: blo
           assert (I.field_at o j == I.FValue (Seq.index vs j));
           assert (content_rep ids (I.field_at o j) (block_field m (Major u) j));
           field_in_heap g u j;
-          assert (block_field m (Major u) j == fv);
+          major_block_field m u j;
           assert (I.field_values o == vs);
           assert (I.valid_value im (Seq.index (I.field_values o) j));
           ptr_target m h im ids (Seq.index vs j) fv;

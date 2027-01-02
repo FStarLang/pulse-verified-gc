@@ -259,6 +259,13 @@ let sl_live1 (#c: comps) (x x': config c) (h': c.t) (m': mheap) (o: nat)
           (ensures iu x' m' o)
   = reveal_opaque (`%r_live) (r_live #c)
 
+let scan_ok_union (#c: comps) (x: config c) (m: mheap)
+  : Lemma (scan_ok x m <==> MM.mscan_ok m (scan_of x) (union x.snap x.allocd))
+  = let lv (o: nat) : Lemma (union x.snap x.allocd o <==> live x o) = () in
+    match scan_of x with
+    | Some (o, _) -> lv o
+    | None -> ()
+
 /// The marking invariant of the run, on the model with the scan.
 let minv_of (#c: comps) (x: config c)
   : Lemma (requires has_view x /\ Marking? x.ph /\ free_white_at c.r c.a x.ph x.w.cmaj x.ast /\
@@ -266,7 +273,10 @@ let minv_of (#c: comps) (x: config c)
           (ensures MM.minv (mj x) (scan_of x) x.snap x.allocd)
   = marking_tricolour x;
     reveal_opaque (`%r_heap) (r_heap #c);
-    reveal_opaque (`%r_col) (r_col #c)
+    reveal_opaque (`%r_col) (r_col #c);
+    let lv (o: nat) : Lemma (union x.snap x.allocd o <==> live x o) = () in
+    C.forall_intro lv;
+    scan_ok_union x (mj x)
 
 /// The allocator's invariant through a slice.
 let sl_frame (#c: comps) (x: config c) (h': c.t) (m': mheap)
@@ -290,7 +300,7 @@ let sl_inv (#c: comps) (x x': config c) (h': c.t) (m': mheap)
     let lv (o: nat) : Lemma (union x.snap x.allocd o <==> live x' o) = () in
     C.forall_intro lv;
     assert (tri_iu x' m');
-    assert (scan_ok x' m');
+    scan_ok_union x' m';
     assert (closed m' (union x'.snap x'.allocd));
     reveal_opaque (`%r_col) (r_col #c);
     assert (r_col x' w');

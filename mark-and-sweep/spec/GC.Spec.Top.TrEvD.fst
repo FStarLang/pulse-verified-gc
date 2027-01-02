@@ -91,6 +91,7 @@ let alloc_ref (rn: renaming) (w w': world) (r: rstore) (np: ptr) (young: bool) (
       = match rn k with Some p -> assert (k < r.next) | None -> () in
     C.forall_intro old;
     objs_same rn nk nw w w' r r';
+    gen_ip rn nk nw w w' r r';
     finish rn nk nw w w' r r'
 
 /// ---------------------------------------------------------------------------

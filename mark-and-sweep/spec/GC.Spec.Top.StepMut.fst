@@ -328,8 +328,11 @@ let ywrite_fields (w w': world) (o i: nat) (v: value) (y j: nat)
                       (ptr_field w.yng y j /\ field w.yng y j == VPtr (Major a)) \/
                       (forall (o': nat). resolve w.maj a == Some o' ==> reachable w o')))
   = C.forall_intro (set_field_resolve w.yng o i v);
-    if y = o && j = i then ()
-    else begin
+    if y = o && j = i then begin
+      value_resolves w v;
+      resolves_kept w w' v;
+      assert (field w'.yng y j == v)
+    end else begin
       set_field_other w.yng o i y j v;
       res_yng w y j;
       resolves_kept w w' (field w.yng y j)

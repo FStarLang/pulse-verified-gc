@@ -708,6 +708,20 @@ let pre2_at (x: config fc) (d: dsc)
   = holds_def x d;
     FM2.pre2_def x.w.cyng vK2 iw x.w.cmaj (x.ast <: ffst).fp (mk d.dst) d.dst.f
 
+/// Representing a heap is about its reading alone.
+let brepr_to (m m': M.mheap)
+  : Lemma (requires R.heq m m') (ensures forall (g: GC.Spec.Base.heap). brepr m g ==> brepr m' g)
+  = ()
+
+/// The copies at 12, read off the closed form.
+let reads10 (_: unit)
+  : Lemma (requires ff_room)
+          (ensures M.col_of (mk st10) xP1 == M.Black /\ M.col_of (mk st10) xP2 == M.Black /\
+                   M.field (mk st10) xP1 0 == M.infix_word 2 /\
+                   M.field (mk st10) xP2 0 == M.VPtr (M.Major (xK + 2)))
+  = xs ();
+    assert_norm (st10.cp1 == Some M.Black /\ st10.cp2 == Some M.Black)
+
 /// **The collection at 12, computed**: `Done`; Y2 promoted once to P1 and Y1
 /// to P2 through first-fit, both black (marking); P1's field is Y2's integer,
 /// unchanged, P2's the infix pointer into K; the roots Y2, Y1 rewritten to
@@ -734,7 +748,9 @@ let promoted_12 ()
     assert ((mk st9).M.hd 0 == Some (GC.Spec.Top.FFWAlloc.free_hdr st9.f));
     pre2_at x d;
     FM2.pcollect_two x.ph x.ast x.w vK2 iw (mk st9) st9.f [vD; vA];
-    FM2.roots_fwd x.w.cyng vK2 iw st9.f [vD; vA]
+    FM2.roots_fwd x.w.cyng vK2 iw st9.f [vD; vA];
+    brepr_to (FM2.m2 x.ph vK2 iw (mk st9) st9.f) (mk st10);
+    reads10 ()
 #pop-options
 
 /// ---------------------------------------------------------------------------
@@ -842,6 +858,10 @@ let d0_frame (st: wst) (v: M.value)
   = let st' = { st with d0 = v } in
     assert (forall (y: nat). (mk st').M.hd y == (mk st).M.hd y)
 
+let d0_read (st: wst)
+  : Lemma (requires ff_room /\ Some? st.cd) (ensures (mk st).M.body (xD + 1) == st.d0)
+  = xs ()
+
 /// The changed word: D's field, D live, not a closure, the new value storable.
 let rel20_d () : Lemma (requires ff_room)
   (ensures (let ph = T.Sweeping (FWS.cur xP2) in
@@ -853,6 +873,7 @@ let rel20_d () : Lemma (requires ff_room)
   = h19 (); xs ();
     holds_def (ci 19) d19;
     blk st15 xK; blk st14 xK; res_k2 st15;
+    d0_read st15;
     snd_ptr (ci 19) d19 (mk st15) (xK + 2) xK;
     IV.in_use_model (ci 19) d19 xD;
     FWS.cur_v xP2
@@ -930,6 +951,7 @@ let promoted_22 ()
     pre2_at x d;
     FM2.pcollect_two x.ph x.ast x.w vK2 iw (mk st15) st15.f (vE :: rs13);
     FM2.roots_fwd x.w.cyng vK2 iw st15.f (vE :: rs13);
+    brepr_to (FM2.m2 x.ph vK2 iw (mk st15) st15.f) (mk st16);
     reads16 ()
 #pop-options
 

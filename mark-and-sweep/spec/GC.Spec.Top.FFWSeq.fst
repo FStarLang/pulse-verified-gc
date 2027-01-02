@@ -673,6 +673,14 @@ let seq_minor_phases ()
 /// Non-triviality
 /// ---------------------------------------------------------------------------
 
+/// K is reachable from A through the infix pointer.
+let k_from_a (w: M.world) (st: wst)
+  : Lemma (requires ff_room /\ Some? st.ca /\ Some? st.ck /\ st.a1 == vK2 /\ w.M.maj == mk st /\ M.reachable w xA)
+          (ensures M.reachable w xK)
+  = xs ();
+    blk st xA; res_k2 st;
+    reach_edge w xA 1 (xK + 2) xK
+
 /// **At the cycle's start: a root, the reachable A, B (through the root
 /// read from A.0) and K (only through A's infix pointer), and C, in use and
 /// unreachable.**
@@ -688,10 +696,10 @@ let seq_nontrivial ()
     let w0 = wd d8 in
     views_wd x d8;
     holds_def x d8;
-    blk st6 xA; blk st6 xB; blk st6 xC; res_k2 st6;
+    blk st6 xA; blk st6 xB; blk st6 xC;
     reach_root w0 xA xA;
     reach_root w0 xB xB;
-    reach_edge w0 xA 1 (xK + 2) xK;
+    k_from_a w0 st6;
     SS.roots_two (); SS.empty_ywords ();
     SS.c_unreachable st6 ym0 [vB; vA];
     reachable_wheq w0 (vw x) xA;

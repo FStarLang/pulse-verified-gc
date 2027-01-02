@@ -37,6 +37,10 @@ module PWP = GC.Spec.Top.PWPages
 let recol (d: dsc) (f: nat -> bd -> GTot bd) : nat -> GTot (option bd) =
   fun (y: nat) -> match d.db y with Some b -> Some (f y b) | None -> None
 
+let recol_at (d: dsc) (f: nat -> bd -> GTot bd) (y: nat)
+  : Lemma (recol d f y == (match d.db y with Some b -> Some (f y b) | None -> None))
+  = ()
+
 /// Recolouring keeps the shape; in use is read from the headers.
 let recol_iu (x x': config pc) (y: nat)
   : Lemma (requires stx x' == stx x /\ M.is_block (mx x') y == M.is_block (mx x) y /\
@@ -147,6 +151,7 @@ let start_blk (x: config pc) (d: dsc) (y: nat)
     assert (b'.bc == (if og then M.Grey else M.White));
     assert (hcol x' b' y == b'.bc);
     assert (forall (i: nat). M.field (mx x') y i == M.field (mx x) y i);
+    recol_at d (gstart x d) y;
     assert ((dstart x d).db y == Some b');
     let d' = dstart x d in
     let m1 = mx x' in
@@ -166,7 +171,8 @@ let step_start (x: config pc) (d: dsc)
       = if Some? (d.db y) then start_blk x d y in
     FStar.Classical.forall_intro bl;
     let des (y: nat) : Lemma (iu x' y == true ==> Some? (d'.db y))
-      = if iu x y then holds_iu x d y in
+      = recol_at d (gstart x d) y;
+        if iu x y then holds_iu x d y in
     FStar.Classical.forall_intro des;
     mk_intro x x' d d'
 
@@ -256,6 +262,7 @@ let slice_blk (x: config pc) (d: dsc) (y: nat)
     assert (x'.ph == x.ph);
     assert (hcol x' b' y == b'.bc);
     assert (forall (i: nat). M.field m1 y i == M.field (mx x) y i);
+    recol_at d (gslice x t) y;
     assert (d'.db y == Some b');
     assert (usable d' b' ==> iu x' y == true);
     assert (iu x' y == true ==> m1.M.hd y == Some ({ M.wz = b'.bw; M.tag = b'.bt; M.col = hcol x' b' y }));
@@ -282,7 +289,8 @@ let step_slice (x: config pc) (d: dsc)
       = if Some? (d.db y) then slice_blk x d y in
     FStar.Classical.forall_intro bl;
     let des (y: nat) : Lemma (iu x' y == true ==> Some? (d'.db y))
-      = if iu x y then holds_iu x d y in
+      = recol_at d (gslice x (fg x)) y;
+        if iu x y then holds_iu x d y in
     FStar.Classical.forall_intro des;
     holds_elim x d;
     slice_keeps x (slm x);

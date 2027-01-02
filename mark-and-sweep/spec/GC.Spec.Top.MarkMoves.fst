@@ -250,6 +250,19 @@ let black_h2 (m: mheap) (sc: scan) (lv: nat -> prop) (o y z: nat)
       step_lr (set_col m o Black) (black_scan sc o) lv y z
     end
 
+let black_mscan (m: mheap) (sc: scan) (lv: nat -> prop) (o: nat)
+  : Lemma (requires mscan_ok m sc lv /\ move_ok m sc (MBlack o))
+          (ensures mscan_ok (set_col m o Black) (black_scan sc o) lv)
+  = match sc with
+    | Some (c, _) -> black_col m o c
+    | None -> ()
+
+let black_dec (m: mheap) (sc: scan) (lv: nat -> prop) (o: nat)
+  : Lemma (requires is_block m o /\ col_of m o == Grey /\ lv o)
+          (ensures mark_dec m sc (set_col m o Black) (black_scan sc o) lv)
+  = C.forall_intro (black_col m o);
+    assert (grey_live m lv o /\ ~(grey_live (set_col m o Black) lv o))
+
 let black_ok (m: mheap) (sc: scan) (s a: nat -> prop) (o: nat)
   : Lemma (requires minv m sc s a /\ move_ok m sc (MBlack o))
           (ensures (let m' = set_col m o Black in
@@ -272,9 +285,9 @@ let black_ok (m: mheap) (sc: scan) (s a: nat -> prop) (o: nat)
     assert (forall (x: nat). is_block m' x /\ dark (col_of m' x) ==> lv x);
     assert (forall (x: nat). a x ==> col_of m' x == Black);
     assert (forall (x: nat). s x /\ col_of m' x == White ==> live_reached m' sc' lv x);
-    assert (mscan_ok m' sc' lv);
+    black_mscan m sc lv o;
     assert (darken_only m m');
-    assert (grey_live m lv o /\ ~(grey_live m' lv o))
+    black_dec m sc lv o
 
 /// ---------------------------------------------------------------------------
 /// One move, then a slice

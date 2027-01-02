@@ -111,6 +111,7 @@ let write_ref (rn: renaming) (w w': world) (r: rstore) (p: ptr) (i: nat) (v: val
                  ocorr (rn_step rn pid r.next None) w' (pid (Some?.v (rn k'))) (Some?.v (r'.objs k')))
       = if Some? (rn k') then write_obj rn w w' r p i v k k' in
     C.forall_intro f;
+    gen_ip rn r.next None w w' r r';
     finish rn r.next None w w' r r'
 
 /// ---------------------------------------------------------------------------
